@@ -30,12 +30,12 @@ Check that the candidate comes from `get.vastdevelopmentmethod.com` and the matc
 
 ### Desktop application and CLI: install the package
 
-Download an installable package from the public [latest release](https://github.com/octoleo/octoshield/releases/latest). No GitHub account or source checkout is needed. The v1.3.4 downloads are listed below.
+Download an installable package from the public [latest release](https://github.com/octoleo/octoshield/releases/latest). No GitHub account or source checkout is needed. The v1.3.5 downloads are listed below.
 
-| Ubuntu / architecture | Download | Package install command for version 1.3.4 |
+| Ubuntu / architecture | Download | Package install command for version 1.3.5 |
 | --- | --- | --- |
-| Ubuntu 24.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.3.4/octoshield_1.3.4_ubuntu24.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.3.4/SHA256SUMS-ubuntu24.04) | `sudo apt install ./octoshield_1.3.4_ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.3.4/octoshield_1.3.4_ubuntu26.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.3.4/SHA256SUMS-ubuntu26.04) | `sudo apt install ./octoshield_1.3.4_ubuntu26.04_amd64.deb` |
+| Ubuntu 24.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.3.5/octoshield_1.3.5_ubuntu24.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.3.5/SHA256SUMS-ubuntu24.04) | `sudo apt install ./octoshield_1.3.5_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.3.5/octoshield_1.3.5_ubuntu26.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.3.5/SHA256SUMS-ubuntu26.04) | `sudo apt install ./octoshield_1.3.5_ubuntu26.04_amd64.deb` |
 
 Choose the package matching **both your Ubuntu release and CPU architecture**:
 
