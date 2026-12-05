@@ -48,7 +48,7 @@ equal "$(xmllint --xpath 'string(/component/id)' "$metadata")" io.vdm.OctoShield
 equal "$(xmllint --xpath 'string(/component/name)' "$metadata")" OctoShield 'application display name'
 equal "$(xmllint --xpath 'string(/component/developer/@id)' "$metadata")" io.vdm 'developer identity'
 equal "$(xmllint --xpath 'string(/component/developer/name)' "$metadata")" 'Vast Development Method' 'application developer'
-equal "$(xmllint --xpath 'string(/component/url[@type="homepage"])' "$metadata")" https://www.vdm.io 'company homepage'
+equal "$(xmllint --xpath 'string(/component/url[@type="homepage"])' "$metadata")" https://github.com/octoleo/octoshield 'AppStream project homepage'
 equal "$(xmllint --xpath 'string(/component/launchable[@type="desktop-id"])' "$metadata")" io.vdm.OctoShield.desktop 'desktop launchable identity'
 equal "$(xmllint --xpath 'count(/component/screenshots/screenshot)' "$metadata")" 6 'store screenshot catalog'
 equal "$(xmllint --xpath 'count(/component/screenshots/screenshot[@type="default"])' "$metadata")" 1 'one default store screenshot'
@@ -310,6 +310,7 @@ if (($# == 0)); then exit 0; fi
 archive=$1
 [[ -f $archive ]] || fail "archive does not exist: $archive"
 equal "$(dpkg-deb --field "$archive" Package)" octoshield 'binary package identity'
+equal "$(dpkg-deb --field "$archive" Homepage)" https://github.com/octoleo/octoshield 'binary package homepage'
 dependencies=$(dpkg-deb --field "$archive" Depends)
 [[ $dependencies == *'coreutils (<< 9.5) | gnu-coreutils'* ]] || fail 'missing explicit GNU timeout runtime dependency'
 if grep -Eq '(^|,)[[:space:]]*(usbguard|ufw|apparmor|unattended-upgrades)([[:space:],(]|$)' <<<"$dependencies"; then
