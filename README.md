@@ -15,14 +15,27 @@ The GTK4/libadwaita desktop application and Whiptail CLI share named security pr
 
 Read the [feature guide](docs/features.md) for the complete capability overview and [distribution guide](docs/distribution.md) for permissions, upgrades, removal, and release preparation. The package retains its native application description, developer details, icon, and AppStream metadata. An optional signed APT repository lets Ubuntu's package tools deliver future updates after you explicitly add its source; see [repository updates](docs/distribution.md#updates-through-a-signed-apt-repository).
 
+### Subscribe to the OctoLeo APT feed
+
+After the first VDM publication, the [OctoLeo installation page](https://get.vastdevelopmentmethod.com/assets/install.html?owner=octoleo) lists `octoshield` for Ubuntu 24.04 (`noble`) and 26.04 (`resolute`), both `amd64`. OctoVault and OctoShield share this subscription. Configure it once using the installation page or run the following from an OctoShield checkout containing the publishing workflow. The setup checks the registry key against the [fingerprint in this repository](.github/vdm-apt-fingerprint) and selects the suite for the installed OS.
+
+```bash
+sudo bash scripts/configure-vdm-apt.sh
+sudo apt update
+apt-cache policy octoshield
+sudo apt install octoshield
+```
+
+Check that the candidate comes from `get.vastdevelopmentmethod.com` and the matching Ubuntu suite. Launch `octoshield-gtk` from your user session. Later, use `sudo apt update && sudo apt install --only-upgrade octoshield` to update, or `sudo apt remove octoshield` to remove the application. Keep the OctoLeo source if another installed package uses it.
+
 ### Desktop application and CLI: install the package
 
-Download an installable package from the public [latest release](https://github.com/octoleo/octoshield/releases/latest). No GitHub account or source checkout is needed. Version 1.3.3 is published after this release branch merges and its checks pass. Its release provides these packages:
+Download an installable package from the public [latest release](https://github.com/octoleo/octoshield/releases/latest). No GitHub account or source checkout is needed. The v1.3.4 downloads are listed below.
 
-| Ubuntu / architecture | Download | Package install command for version 1.3.3 |
+| Ubuntu / architecture | Download | Package install command for version 1.3.4 |
 | --- | --- | --- |
-| Ubuntu 24.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.3.3/octoshield_1.3.3_ubuntu24.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.3.3/SHA256SUMS-ubuntu24.04) | `sudo apt install ./octoshield_1.3.3_ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.3.3/octoshield_1.3.3_ubuntu26.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.3.3/SHA256SUMS-ubuntu26.04) | `sudo apt install ./octoshield_1.3.3_ubuntu26.04_amd64.deb` |
+| Ubuntu 24.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.3.4/octoshield_1.3.4_ubuntu24.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.3.4/SHA256SUMS-ubuntu24.04) | `sudo apt install ./octoshield_1.3.4_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.3.4/octoshield_1.3.4_ubuntu26.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.3.4/SHA256SUMS-ubuntu26.04) | `sudo apt install ./octoshield_1.3.4_ubuntu26.04_amd64.deb` |
 
 Choose the package matching **both your Ubuntu release and CPU architecture**:
 
@@ -46,7 +59,7 @@ fi
 
 Open **OctoShield** from GNOME's application launcher, or run `octoshield-gtk`. No reboot is required. Run it as your normal desktop user: the system administrator dialog unlocks the application once, and its authenticated session lasts until the window closes. You can then refresh status and review changes without entering a password for every action. Locking the application or desktop also ends the authorization and requires another unlock. The GTK process still runs as your own user; only the fixed system-control helper receives administrator privileges. Installation starts the background status observer, but does not apply hardening, enroll USB devices, select a profile, or enable security-event collection automatically.
 
-To upgrade an existing 1.0.0, 1.1.0, 1.2.0, 1.2.1, 1.2.2, 1.3.0, 1.3.1 or 1.3.2 installation, download the matching 1.3.3 package and open it with your desktop's Debian package installer, or use the same `sudo apt install ./...deb` command. The package manager requests administrator permission and upgrades the existing `octoshield` package in place. Policies, profile settings, user preferences and recovery snapshots are retained; installation does not switch you into a new protection profile. If your desktop does not associate `.deb` files with an installer, use APT. The application offers **Check for updates**; the equivalent CLI command is `octoshield updates check`. This checks the fixed official GitHub release source on request and offers the matching download; installation remains a package-manager operation.
+To upgrade an existing installation from a direct download, get the newer package for the same Ubuntu release and open it with your desktop's Debian package installer, or use the same `sudo apt install ./...deb` command. The package manager requests administrator permission and upgrades the existing `octoshield` package in place. Policies, profile settings, user preferences and recovery snapshots are retained; installation does not switch you into a new protection profile. If your desktop does not associate `.deb` files with an installer, use APT. The application offers **Check for updates**; the equivalent CLI command is `octoshield updates check`. This checks the fixed official GitHub release source on request and offers the matching download; installation remains a package-manager operation.
 
 Version 1.2.1 fixes upgrades incorrectly blocked by background status inspection. The installer pauses that observer before acquiring its replacement lock and restores its previous running state afterward. An older package may print a failed `prerm` warning before dpkg automatically recovers using the new package's script. You do not need to uninstall first or delete a lock file. A real protection change must finish before replacement; the installer waits briefly and safely refuses if that operation is still busy. See [upgrade troubleshooting](docs/distribution.md#upgrade-troubleshooting).
 
@@ -295,7 +308,7 @@ make ui-test
 
 On a review branch, increment the version with `bash scripts/version.sh --bump patch` (or `minor` / `major`), review the generated release notes and run `bash scripts/version.sh --check`. For an exact version, use `--set X.Y.Z`. Merge the reviewed change into `main`: once all tests and package checks pass, CI creates the version tag and publishes the Debian packages under [Releases](https://github.com/octoleo/octoshield/releases). A version that is already published is left unchanged.
 
-To retry publication of the current version, open **Actions → Test lint and package → Run workflow**, choose `main`, and enable `publish`. Leaving `publish` disabled runs tests and produces review artifacts only. GitHub supplies the release token automatically; no custom release secret is needed. Optional signed APT hosting has separate configuration. See the [release procedure](docs/distribution.md#versions-and-release-publication) for commands and safeguards.
+To retry publication of the current version, open **Actions → Test lint and package → Run workflow**, choose `main`, and enable `publish`. Leaving `publish` disabled runs tests and produces review artifacts only. GitHub supplies the release token automatically; no custom release secret is needed. For the shared OctoLeo feed, configure the [VDM publisher](docs/distribution.md#publish-to-the-vdm-registry). See the [release procedure](docs/distribution.md#versions-and-release-publication) for commands and safeguards.
 
 Native interfaces: [NetworkManager configuration](https://networkmanager.dev/docs/api/latest/NetworkManager.conf.html), [nmcli](https://networkmanager.dev/docs/api/latest/nmcli.html), [Ubuntu automatic updates](https://ubuntu.com/server/docs/how-to/software/automatic-updates/), and [USBGuard documentation](https://usbguard.github.io/documentation/).
 

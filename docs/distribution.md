@@ -133,6 +133,22 @@ bash scripts/release-assets.sh dist/release-assets
 
 For native package build commands and lifecycle tests, see [packaging](packaging.md) and [testing](testing.md). The installed application and standalone CLI remain Bash and C; repository/catalogue preparation adds no Python runtime dependency to the product.
 
+## Publish to the VDM registry
+
+In the OctoLeo organization, open **Settings → Secrets and variables → Actions** and grant the following entries access to the pilot repositories `octoshield` and `octovault`.
+
+| Name | Type | Value |
+| --- | --- | --- |
+| `VDM_PACKAGES_URL` | Organization variable | `https://get.vastdevelopmentmethod.com`. Setting this enables the VDM job. |
+| `VDM_PACKAGES_USER` | Organization variable | The Gitea publisher account with package write access to `octoleo`. |
+| `VDM_PACKAGES_TOKEN` | Organization secret | That account’s Gitea personal access token with `write:package` scope. |
+
+Set up the `vdm-packages` deployment environment in each participating repository and restrict its deployment branch to `main`. Organization secrets are accessible to workflows in every repository granted access, so choose the repositories deliberately. The workflow uses GitHub’s repository owner as the registry owner. Gitea signs its APT metadata. The independently pinned registry key is in [`.github/vdm-apt-fingerprint`](../.github/vdm-apt-fingerprint).
+
+The first eligible publication is the next stable application version released from `main` after setup. The publisher reads the existing GitHub release, routes the Ubuntu-specific DEBs to `noble/main` and `resolute/main`, and checks both anonymous downloads against the release files. The workflow attests the downloaded bytes and exercises a signed APT install and a real upgrade from v1.3.4 on each Ubuntu VM. It checks desktop discovery, launches GTK, compares UFW configuration and status, and verifies that the systemd observer runs after the upgrade. The workflow run contains the release tag, commit, URLs and SHA-256 results.
+
+To resume an interrupted publication, re-run the failed jobs in the original Actions run. A matching package is reused and a conflicting digest fails the job. Existing GitHub release downloads and optional Pages subscriptions continue to work.
+
 ## Publisher setup for optional APT hosting
 
 Normal builds always work without a signing key. They create an **unsigned test repository** to validate layout and hashes. It contains an `UNSIGNED-TEST-ONLY` marker and no enrollment templates or release signatures. Do not deploy it as a trusted update service.
