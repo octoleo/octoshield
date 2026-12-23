@@ -425,3 +425,15 @@ fixture_config() {
         [ "$status" -ne 0 ]
     done
 }
+
+@test 'temporary withdrawal matches both kernel deadlines and never reloads unrelated rules on failure' {
+    local expires stop
+    expires=$(($(date +%s) + 3600))
+    stop=$(date -u --date="@$((expires - 1))" +%Y-%m-%dT%H:%M:%S)
+    TEST_FAIL_IPV6=yes
+    run profile_firewall::temporary_apply "$(fixture_config any eth0 tcp 443 "$expires")" delete
+    [ "$status" -ne 0 ]
+    [ "$(wc -l <"$TEST_MUTATIONS")" -eq 2 ]
+    grep -Fx "iptables -w 5 -D ufw-user-input -i eth0 -p tcp --dport 443 -m time --datestop $stop -j ACCEPT" "$TEST_MUTATIONS"
+    grep -Fx "ip6tables -w 5 -D ufw6-user-input -i eth0 -p tcp --dport 443 -m time --datestop $stop -j ACCEPT" "$TEST_MUTATIONS"
+}

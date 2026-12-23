@@ -155,6 +155,21 @@ fixture() {
     [ "$status" -eq 0 ]
     jq -e '.controls.firewall.state == "partial" and .controls.usb.state == "partial" and (.controls.firewall.summary | contains("failed"))' <<<"$output"
 }
+@test 'CLI and sanitized cache distinguish failed, unverified and skipped switch work from overrides' {
+    profiles::public_status() {
+        printf '%s\n' '{"global":"conference","active":{"services":"office"},"overrides":{},"catalog":[],"results":{},
+            "switch":{"firewall":"verified","usb":"failed","network":"unverified","services":"skipped","monitor":"PRIVATE","private":"skipped"}}'
+    }
+    fixture
+    run status::read
+    [ "$status" -eq 0 ]
+    jq -e '.profiles.switch == {firewall:"verified",usb:"failed",network:"unverified",services:"skipped"} and
+        .controls.firewall.state=="active" and .controls.usb.state=="partial" and .controls.network.state=="partial" and .controls.services.state=="partial"' <<<"$output"
+    source "$BATS_TEST_DIRNAME/../src/lib/cli.sh"
+    run cli::main status
+    [ "$status" -eq 0 ]
+    [[ $output == *'Switch incomplete'*'conference'*'firewall verified'*'usb failed'*'network unverified'*'services skipped'* ]]
+}
 
 @test 'unreadable saved profile state is unknown even when native checks pass' {
     profiles::public_status() { return 1; }

@@ -268,6 +268,9 @@ setup() {
 }
 
 @test "blocking is confirmed and temporary" {
+    # The synthetic keyboard supplies no storage. Mounted and swap devices
+    # have dedicated inventories and safety checks in usb-profiles.bats.
+    lsblk() { printf '%s\n' '{"blockdevices":[]}'; }
     run usb::block 7
     [ "$status" -eq 0 ]
     grep -Fx 'usbguard block-device 7' "$TEST_CALLS"

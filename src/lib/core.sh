@@ -35,7 +35,10 @@ core::confirm() {
     local answer
     printf '\n%s\nType yes to continue: ' "$*" >/dev/tty || return 1
     IFS= read -r answer </dev/tty || return 1
-    [[ $answer == yes ]]
+    if [[ $answer != yes ]]; then
+        CORE_DECLINED=true
+        return 1
+    fi
 }
 
 core::supported_os() {
@@ -198,7 +201,11 @@ core::_begin() {
 
 # Full background inspections are supervised for at most 60 seconds, with a
 # three-second kill grace. Leave time for their descriptors to drain normally.
-core::begin() { core::_begin 1 70 "$@"; }
+core::begin() {
+    CORE_PARTIAL=unknown
+    CORE_DECLINED=false
+    core::_begin 1 70 "$@"
+}
 
 # Background expiry bookkeeping is opportunistic. It never queues for a lock,
 # and releases admission once it owns the exclusive operation lock. This lets
@@ -250,6 +257,48 @@ core::refresh_status() {
 core::record() {
     [[ -n $CORE_TRANSACTION ]] || return 0
     printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >>"$CORE_STATE/backups/$CORE_TRANSACTION/actions.log"
+}
+
+# Use the same outcome in the terminal, desktop helper and private action log.
+# Taking a lock starts a transaction, not necessarily a native change. Only
+# actions tracking their first write can positively report no changes.
+core::finish_change() {
+    local code=$1 record message='' partial=${CORE_PARTIAL:-unknown}
+    if ((code == 0)); then
+        record=COMPLETE
+    elif [[ ${CORE_DECLINED:-false} == true ]]; then
+        if [[ $partial == true ]]; then
+            code=4 record='PARTIAL later step declined'
+            message='Later step declined. Earlier changes remain in effect. Review the completed steps before retrying.'
+        else
+            code=3 record=DECLINED
+            message='Review declined. The proposed step was not applied.'
+        fi
+    elif ((code == 5)); then
+        record='UNVERIFIED inspect actual settings before retrying'
+        message='The change could not be verified. Check the current settings and recovery record.'
+    elif [[ $partial == true ]]; then
+        record="PARTIAL exit=$code; inspect completed steps before retrying"
+        code=4
+        message='The change stopped after work began. Inspect the affected settings before retrying or restoring.'
+    elif [[ $partial == false ]]; then
+        record="FAILED before changes exit=$code"
+        code=6
+        message='The operation failed before any protection changes started.'
+    else
+        # EOF or a malformed reply is not an explicit decision.
+        if ((code == 3 || code == 4 || code == 6)); then code=1; fi
+        record="FAILED exit=$code; inspect changes before retrying"
+        message='Operation failed. Inspect the change record and run octoshield recovery.'
+    fi
+    if ! core::record "$record"; then
+        core::log 'Could not save the final outcome. Inspect current settings before retrying.' || :
+        code=1
+    fi
+    if [[ -n $message ]]; then core::log "$message" || code=1; fi
+    core::log "Saved change record: $CORE_STATE/backups/$CORE_TRANSACTION" || code=1
+    core::end
+    return "$code"
 }
 
 core::valid_path() {

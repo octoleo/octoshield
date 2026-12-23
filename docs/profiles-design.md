@@ -19,6 +19,23 @@ configuration is executed. Mutation uses the existing operation lock,
 administrator authorization, change previews, and private transaction records.
 Existing 1.0 policies remain in place until an administrator chooses a change.
 
+### Interrupted switches
+
+The global profile is the requested destination. Each control keeps its last
+verified assignment until the native adapter confirms the change. During a
+global switch an optional `switch` map in the existing schema 1 document
+records each step as skipped, applying, verified, failed or unverified. A
+skipped step retains its earlier operation result and recovery history.
+Overview and `octoshield status` show the incomplete switch separately from
+explicit overrides. A refresh alone cannot dismiss it.
+
+Applying the same destination again rechecks completed steps, then reviews
+only the unfinished work. A completed step that can no longer be verified
+requires individual review before continuing. A later explicit assignment to
+another profile or restoration of an individual control removes it from this
+retry. A fresh switch to another profile reviews all five controls. Once all
+steps are resolved, the temporary map is removed.
+
 ## Enforcement and recovery
 
 UFW denies unsolicited incoming and routed traffic across IPv4 and IPv6 while

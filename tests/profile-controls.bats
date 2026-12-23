@@ -831,3 +831,17 @@ RULES
     run profile_controls::_firewall_restore_verified "$original"
     [ "$status" -ne 0 ]
 }
+
+@test 'service restore retains the original baseline if systemd reports success without restoring it' {
+    printf '{"cups.service":{"enabled":"enabled","active":"active"}}' >"$UNITS"
+    profile_controls::apply services conference
+    local before
+    before=$(profile_controls::_read services | jq -c .before)
+    FAIL=false-success
+    run profile_controls::restore services
+    [ "$status" -eq 5 ]
+    [ "$(profile_controls::_read services | jq -c .before)" = "$before" ]
+    FAIL=''
+    profile_controls::restore services
+    [ ! -e "$(profile_controls::_directory)/services.json" ]
+}

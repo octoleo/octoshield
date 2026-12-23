@@ -262,9 +262,9 @@ profile_controls::remember_desired() {
     profile_controls::_write "$control" "$saved"
 }
 profile_controls::_record_actual() {
-    local control=$1 saved current
+    local control=$1 saved current=${2-}
     saved=$(profile_controls::_read "$control") || return 1
-    current=$(profile_controls::snapshot "$control") || return 1
+    [[ -n $current ]] || current=$(profile_controls::snapshot "$control") || return 1
     saved=$(jq -c --arg expected "$(profile_controls::_hash <<<"$current")" --argjson observed "$current" '.expected=$expected|.observed=$observed' <<<"$saved") || return 1
     profile_controls::_write "$control" "$saved"
 }
@@ -274,7 +274,8 @@ profile_controls::preflight() {
     case "$control" in
         firewall)
             if ! command -v ufw >/dev/null 2>&1 || ! command -v iptables-save >/dev/null 2>&1 || ! command -v ip6tables-save >/dev/null 2>&1; then
-                core::confirm "Prepare firewall profiles by installing the missing UFW package? Policy changes require the next separate confirmation." || return 1
+                core::confirm "Prepare firewall profiles by installing the missing UFW package? Policy changes require the next separate confirmation." || return 3
+                CORE_PARTIAL=true
                 core::install_packages ufw || return 1
             fi
             for command in ufw iptables ip6tables iptables-save ip6tables-save; do command -v "$command" >/dev/null 2>&1 || return 1; done
@@ -308,11 +309,30 @@ profile_controls::preflight() {
     profile_controls::snapshot "$control" >/dev/null || return 1
     profile_controls::conflict "$control"
 }
+profile_controls::_permanent_rules() {
+    local profile=$1 config=$2 identifier port protocol source interface expiry
+    local -a args=()
+    while IFS=$'\t' read -r identifier port protocol source interface expiry; do
+        [[ -n $port ]] || continue
+        # Finite permissions are added directly to runtime chains after reload;
+        # UFW's persistent files must never reopen an expired port at boot.
+        ((expiry == 0)) || continue
+        profiles::valid_port "$port" && profiles::valid_source "$source" && profiles::valid_interface "$interface" || return 1
+        args=(allow in)
+        [[ $interface == any ]] || args+=(on "$interface")
+        args+=(proto "$protocol" from "$source" to any port "$port")
+        if [[ ${3-} == delete ]]; then
+            args=(--force delete "${args[@]}")
+        else
+            args+=(comment "OctoShield:$profile:$identifier")
+        fi
+        ufw "${args[@]}" || return 1
+    done < <(jq -r '.rules[]|[.id,.port,.protocol,.source,.interface,.expires_at]|@tsv' <<<"$config")
+}
 profile_controls::_firewall_apply() {
-    local profile=$1 defaults listing count index config=${2-} mode=${3-} identifier port protocol source interface expiry
+    local profile=$1 defaults listing count index config=${2-} mode=${3-}
     [[ -n $config ]] || config=$(profiles::get "$profile" firewall) || return 1
     [[ $mode == expire ]] || profile_controls::_expiry_ready "$config" || return 1
-    local -a args=()
     profile_controls::_restrict_discovery || return 1
     defaults=$(controls::ufw_defaults "$PROFILE_ETC/default/ufw") || return 1
     core::write_file "$PROFILE_ETC/default/ufw" 0644 <<<"$defaults" || return 1
@@ -329,18 +349,7 @@ profile_controls::_firewall_apply() {
     listing=$(LC_ALL=C ufw status numbered) || return 1
     count=$(awk '/^\[[[:space:]]*[0-9]+\]/ {n++} END {print n+0}' <<<"$listing") || return 1
     for ((index = count; index > 0; index--)); do ufw --force delete "$index" || return 1; done
-    [[ -n $config ]] || config=$(profiles::get "$profile" firewall) || return 1
-    while IFS=$'\t' read -r identifier port protocol source interface expiry; do
-        [[ -n $port ]] || continue
-        # Finite permissions are added directly to runtime chains after reload;
-        # UFW's persistent files must never reopen an expired port at boot.
-        ((expiry == 0)) || continue
-        profiles::valid_port "$port" && profiles::valid_source "$source" && profiles::valid_interface "$interface" || return 1
-        args=(allow in)
-        [[ $interface == any ]] || args+=(on "$interface")
-        args+=(proto "$protocol" from "$source" to any port "$port" comment "OctoShield:$profile:$identifier")
-        ufw "${args[@]}" || return 1
-    done < <(jq -r '.rules[]|[.id,.port,.protocol,.source,.interface,.expires_at]|@tsv' <<<"$config")
+    profile_controls::_permanent_rules "$profile" "$config" || return 1
     ufw logging low || return 1
     ufw reload || return 1
     profile_firewall::temporary_apply "$config" || return 1
@@ -460,7 +469,7 @@ profile_controls::_services_apply() {
     done < <(jq -r '.units[].unit' <<<"$snapshot")
 }
 profile_controls::apply() {
-    local control=$1 profile=$2 success=0 value
+    local control=$1 profile=$2 success=0 value current
     profile_controls::conflict "$control" || return 1
     profile_controls::_capture "$control" || return 1
     case "$control" in
@@ -477,15 +486,24 @@ profile_controls::apply() {
     esac
     # Record partial effects too, so an explicitly requested restore can recover
     # a failed first adoption. A crash before this record remains a conflict.
-    profile_controls::_record_actual "$control" || return 1
+    # Check the same readback we record. A missing snapshot cannot verify
+    # success, even for controls where an empty list would otherwise pass.
+    if ! current=$(profile_controls::snapshot "$control") || [[ -z $current ]]; then
+        ((success == 0)) || return 5
+        return 1
+    fi
+    profile_controls::_record_actual "$control" "$current" || return 1
     ((success == 1)) || return 1
-    profile_controls::_satisfies "$control" "$profile" "$(profile_controls::snapshot "$control")" || return 1
+    profile_controls::_satisfies "$control" "$profile" "$current" || return 5
     profile_controls::remember_desired "$control" "$profile"
 }
 profile_controls::_restore_native() {
     local control=$1 saved before directory temporary unit enabled active uuid autoconnect llmnr mdns mac type content mode current restore_expected preview
     directory=$(profile_controls::_directory) || return 1
-    [[ -e $directory/$control.json ]] || return 0
+    [[ -e $directory/$control.json ]] || {
+        core::die "No original $control baseline is available. Check recovery records before retrying."
+        return 1
+    }
     profile_controls::conflict "$control" || return 1
     saved=$(profile_controls::_read "$control") || return 1
     before=$(jq -c .before <<<"$saved") || return 1
@@ -502,7 +520,10 @@ profile_controls::_restore_native() {
             return 1
         }
     fi
-    [[ $control == firewall ]] || PROFILE_RESTORE_STARTED=true
+    if [[ $control != firewall ]]; then
+        [[ $(profile_controls::_read "$control") == "$saved" ]] && profile_controls::conflict "$control" || return 1
+        PROFILE_RESTORE_STARTED=true
+    fi
     case "$control" in
         firewall)
             profile_controls::firewall_baseline_available || {
@@ -572,7 +593,7 @@ profile_controls::_restore_native() {
             else ufw --force disable || return 1; fi
             profile_controls::_firewall_restore_verified "$before" || {
                 core::die 'The original firewall files or effective UFW state did not verify after restoration. The baseline and transaction were retained for recovery.'
-                return 1
+                return 5
             }
             rm -rf -- "$temporary" || return 1
             ;;
@@ -594,7 +615,7 @@ profile_controls::_restore_native() {
             nmcli general reload conf || return 1
             [[ $(profile_controls::_network_snapshot) == "$restore_expected" ]] || {
                 core::die 'Restored network settings did not verify. The recovery baseline has been retained.'
-                return 1
+                return 5
             }
             ;;
         services | monitor)
@@ -603,6 +624,10 @@ profile_controls::_restore_native() {
                 [[ $enabled == masked || $enabled == masked-runtime ]] || systemctl unmask "$unit" || return 1
             done < <(jq -r '.units[]|[.unit,.enabled]|@tsv' <<<"$before")
             while IFS=$'\t' read -r unit enabled active; do profile_controls::_unit_restore "$unit" "$enabled" "$active" || return 1; done < <(jq -r '.units[]|[.unit,.enabled,.active]|@tsv' <<<"$before")
+            [[ $(profile_controls::_services_snapshot "$control") == "$before" ]] || {
+                core::die "Restored $control settings did not verify. The recovery baseline has been retained."
+                return 5
+            }
             ;;
         *) return 1 ;;
     esac
@@ -691,7 +716,12 @@ profile_controls::restore() {
     local PROFILE_RESTORE_STARTED=false
     if profile_controls::_restore_native "$control"; then return 0; else result=$?; fi
     # A rejected preflight must never accept external state as our own work.
-    if [[ $PROFILE_RESTORE_STARTED == true ]]; then profile_controls::_record_actual "$control" || :; fi
+    if [[ $PROFILE_RESTORE_STARTED == true ]]; then
+        # Read by core::finish_change in the shared transaction handler.
+        # shellcheck disable=SC2034
+        CORE_PARTIAL=true
+        profile_controls::_record_actual "$control" || :
+    fi
     return "$result"
 }
 profile_controls::verify() {
@@ -729,7 +759,7 @@ profile_controls::verify() {
         elif [[ $control == monitor && $(profiles::get "$profile" monitor.enabled) == false ]]; then
             state=inactive
             summary="Monitoring is disabled as configured in $profile."
-        elif [[ $control == network ]]; then
+        elif [[ $control == network && ${2-} != saved ]]; then
             if declare -F connections::verify_runtime >/dev/null; then
                 connections::verify_runtime "$current"
                 return

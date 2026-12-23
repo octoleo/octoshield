@@ -386,6 +386,7 @@ static void action_profiles(void)
         {"profile", "restore", NULL}, {"profile", "restore", "network", NULL},
         {"profile", "set", "home", "services.printing", "baseline", NULL},
         {"profile", "set", "home", "services.printing", "enabled", NULL},
+        {"profile", "set", "office", "services.printing", "enabled", "baseline", NULL},
         {"profile", "set", "office", "monitor.enabled", "true", NULL},
         {"profile", "rule-add", "office", "443", "tcp", "192.168.1.0/24", "wlan0", "60", NULL},
         {"profile", "rule-add", "conference", "88", "udp", "2001:db8::/64", "enp3s0", "10080", NULL},
@@ -402,10 +403,15 @@ static void action_profiles(void)
 static void action_profiles_reject(void)
 {
     static const gchar *const invalid[][9] = {
+        {"profile", "create", "legacy", "office", NULL},
+        {"profile", "create", "travel", "legacy", NULL},
+        {"profile", "delete", "office", NULL},
+        {"profile", "delete", "legacy", NULL},
         {"profile", "apply", "unmanaged", NULL},
         {"profile", "apply", "../../etc", NULL},
         {"profile", "apply", "office", "shell", NULL},
         {"profile", "set", "office", "services.printing", "true", NULL},
+        {"profile", "set", "office", "services.printing", "enabled", "false", NULL},
         {"profile", "set", "office", "usb.enabled", "baseline", NULL},
         {"profile", "set", "office", "command", "true", NULL},
         {"profile", "rule-add", "office", "0", "tcp", "any", "any", "0", NULL},

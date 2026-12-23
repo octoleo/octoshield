@@ -480,6 +480,7 @@ status::profile_snapshot() {
         {available:$available,active:(if (.global | safeid) then .global else "unmanaged" end),
          global:(if (.global | safeid) then .global else "unmanaged" end),
          assignments:(.active | mappings), overrides:(.overrides | mappings),
+         switch:((.switch // {}) | with_entries(select((.key|IN("firewall","usb","network","services","monitor")) and (.value|IN("verified","failed","skipped","unverified","applying"))))),
          results:((.results // {}) | with_entries(select((.key | IN("firewall","usb","network","services","monitor")) and (.value.status | IN("applied","failed","unmanaged","pending","applying"))) | .value |= {status:.status})),
          catalog:[(.catalog // [])[] | select((.id | safeid) and (.name | type == "string")) | {id,name:(.name | gsub("[\u0000-\u001f\u007f]";"") | .[0:80])}]}
     ' <<<"$data" 2>/dev/null || printf '%s\n' '{"available":false,"active":"unmanaged","global":"unmanaged","assignments":{},"overrides":{},"results":{},"catalog":[]}'
@@ -573,6 +574,7 @@ status::collect() {
             firewall | usb | network | services | monitor)
                 observed=$(jq -cn --argjson profiles "$profiles" --argjson value "$observed" --arg name "$name" '
                     if $profiles.available != true then $value + {state:"unknown",summary:"Saved profile state could not be read; effective protection cannot be matched to your requested settings."}
+                    elif ($profiles.switch[$name] | IN("skipped","failed","applying","unverified")) then $value + {state:"partial",summary:("Switch to " + $profiles.global + " · " + $profiles.switch[$name] + ". " + $value.summary)}
                     elif ($profiles.results[$name].status | IN("failed","pending","applying")) then $value + {state:"partial",summary:("The requested profile change is " + $profiles.results[$name].status + ". " + $value.summary)}
                     else $value end') || return 1
                 ;;
@@ -740,9 +742,16 @@ status::read() {
 
 status::text() {
     local document
-    document=$(status::read) || {
-        printf 'Live status is unavailable or stale. Run octoshield inspect as administrator to refresh it.\n' >&2
-        return 1
-    }
-    jq -r '"Profile: " + .profiles.active, (.controls | to_entries[] | .key + ": " + .value.state + " — " + .value.summary), (.exposures | to_entries[] | .key + ": " + .value.state + " — " + .value.summary)' <<<"$document"
+    document=$(status::read 2>/dev/null) || return 1
+    jq -r '
+        "OctoShield — verified system status", "",
+        (if (.profiles.switch|length)>0 then
+            "Switch incomplete for " + .profiles.global + ". " + (.profiles.switch|to_entries|map(.key+" "+.value)|join(", ")) +
+            ". Review remaining steps with octoshield profile apply " + .profiles.global + "."
+        else "Profile: " + (.profiles.active // .profiles.global // "unmanaged") end),
+        ("Checked: " + (.checked_at | todateiso8601)), "",
+        ((.profiles.overrides // {}) | to_entries[] | "Override: \(.key) uses \(.value)"),
+        (.controls | to_entries[] | "\(.key): \(.value.state) — \(.value.summary)"), "",
+        (.exposures | to_entries[] | "\(.key): \(.value.state) — \(.value.summary)")
+    ' <<<"$document"
 }

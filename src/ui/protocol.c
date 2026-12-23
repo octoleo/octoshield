@@ -300,6 +300,12 @@ static gboolean profile_id(const gchar *value)
     return TRUE;
 }
 
+gboolean octoshield_custom_profile_id(const gchar *value)
+{
+    static const gchar *const reserved[] = {"conference", "public", "office", "home", "legacy", NULL};
+    return value != NULL && profile_id(value) && !one_of(value, reserved);
+}
+
 static gboolean profile_action(gsize argc, const gchar *const *args)
 {
     static const gchar *const controls[] = {"firewall", "usb", "network", "services", "monitor", NULL};
@@ -310,17 +316,21 @@ static gboolean profile_action(gsize argc, const gchar *const *args)
         return one_of(args[2], controls);
     if (argc < 3 || !profile_id(args[2]))
         return FALSE;
-    if (g_str_equal(args[1], "show") || g_str_equal(args[1], "delete"))
+    if (g_str_equal(args[1], "show"))
         return argc == 3;
+    if (g_str_equal(args[1], "delete"))
+        return argc == 3 && octoshield_custom_profile_id(args[2]);
     if (g_str_equal(args[1], "create"))
-        return argc == 4 && profile_id(args[3]);
+        return argc == 4 && octoshield_custom_profile_id(args[2]) && profile_id(args[3]) && !g_str_equal(args[3], "legacy");
     if (g_str_equal(args[1], "apply"))
         return argc == 3 || (argc == 4 && one_of(args[3], controls));
-    if (g_str_equal(args[1], "set"))
-        return argc == 5 && one_of(args[3], keys) &&
-               (g_str_has_prefix(args[3], "services.") ?
-                (g_str_equal(args[4], "enabled") || g_str_equal(args[4], "disabled") || g_str_equal(args[4], "baseline")) :
-                (g_str_equal(args[4], "true") || g_str_equal(args[4], "false")));
+    if (g_str_equal(args[1], "set")) {
+        static const gchar *const services[] = {"enabled", "disabled", "baseline", NULL};
+        static const gchar *const booleans[] = {"true", "false", NULL};
+        if ((argc != 5 && argc != 6) || !one_of(args[3], keys)) return FALSE;
+        const gchar *const *values = g_str_has_prefix(args[3], "services.") ? services : booleans;
+        return one_of(args[4], values) && (argc == 5 || one_of(args[5], values));
+    }
     if (g_str_equal(args[1], "rule-remove"))
         return argc == 4 && g_regex_match_simple("^r[0-9]{1,16}-[0-9]{1,10}-[0-9]{1,5}$", args[3], 0, 0);
     if (g_str_equal(args[1], "rule-add")) {
@@ -365,7 +375,8 @@ static gboolean access_action(gsize argc, const gchar *const *args)
         for (guint j = 0; j < i; j++)
             if (g_str_equal(ports[i], ports[j])) return FALSE;
         /* Reuse the same strict protocol/address/interface/duration checks. */
-        const gchar *rule[] = {"profile", "rule-add", args[2], ports[i], args[offset + 1], args[offset + 2], args[offset + 3], args[offset + 4]};
+        const gchar *rule[] = {"profile", "rule-add", args[2], ports[i], args[offset + 1], args[offset + 2], args[offset + 3],
+            update && g_str_equal(args[offset + 4], "keep") ? "0" : args[offset + 4]};
         if (!profile_action(8, rule)) return FALSE;
     }
     return TRUE;

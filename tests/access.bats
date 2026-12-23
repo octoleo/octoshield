@@ -63,6 +63,13 @@ setup() {
     profile_controls::snapshot() { cat "$LIVE"; }
     profile_controls::preflight() { printf 'preflight %s\n' "$*" >>"$CALLS"; }
     profile_controls::_expiry_ready() { :; }
+    profile_controls::_firewall_verified() { [[ $1 == "$(cat "$LIVE")" ]]; }
+    test_withdraw() {
+        [[ $2 == delete ]] || return 1
+        jq -c --argjson selected "$1" '.rules -= $selected.rules' "$LIVE" >"$LIVE.next" && mv "$LIVE.next" "$LIVE"
+    }
+    profile_controls::_permanent_rules() { test_withdraw "$2" "$3"; }
+    profile_firewall::temporary_apply() { test_withdraw "$1" "$2"; }
     profile_controls::apply() {
         local policy desired before
         printf 'apply %s\n' "$*" >>"$CALLS"
@@ -283,7 +290,7 @@ setup() {
 @test 'unmanaged default selection remains usable after deleting the home preset' {
     profiles::_save "$(profiles::_defaults)"
     rm -f "$SAVED"
-    profiles::dispatch delete home
+    profiles::_save "$(profiles::state | jq -c 'del(.profiles.home)')"
     run access::list
     [ "$status" -eq 0 ]
     jq -e '.profile=="conference" and .managed==false' <<<"$output"
@@ -500,4 +507,90 @@ access_reconcile_fixture() {
     run access::list home
     jq -e --arg id "$CORE_TRANSACTION" '.recovery.transaction==$id' <<<"$output"
     profiles::public_status | jq -e '.results.firewall|has("transaction")|not'
+}
+
+@test 'an unapplied replacement draft never hides the verified live permission or opens on revoke' {
+    access::dispatch allow home 80,443 tcp 192.0.2.0/24 eth0 60
+    identifier=$(jq -r '.rules[0].group' "$LIVE")
+    profiles::_save "$(profiles::state | jq -c '.profiles.home.firewall.rules=[]')"
+    profiles::dispatch rule-add home 8080 tcp any any 0
+    draft=$(profiles::get home firewall)
+    run access::list home
+    [ "$status" -eq 0 ]
+    jq -e '(.ready|not) and (.rules|length)==2 and .rules[0].ports=="80,443" and
+      .rules[0].state=="active" and .rules[1].ports=="8080" and .rules[1].state=="pending"' <<<"$output"
+    : >"$CALLS"
+    run access::dispatch revoke home "$identifier"
+    [ "$status" -eq 0 ]
+    [ "$(profiles::get home firewall)" = "$draft" ]
+    jq -e '.rules==[]' "$LIVE"
+    jq -e '.policy.rules==[]' "$SAVED"
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
+}
+
+@test 'the stopped observer blocks new grants but permits verified early withdrawal' {
+    access::dispatch allow home 80 tcp 192.0.2.0/24 eth0 60
+    access::dispatch allow home 443 tcp 192.0.2.0/24 eth0 30
+    identifier=$(jq -r '.rules[0].group' "$LIVE")
+    profile_controls::_expiry_ready() { return 1; }
+    profile_controls::firewall_observe() { printf '%s\n' '{"state":"partial","summary":"Observer stopped."}'; }
+    run access::list home
+    [ "$status" -eq 0 ]
+    jq -e '(.ready|not) and all(.rules[];.state=="active")' <<<"$output"
+    run access::dispatch allow home 22 tcp any any 30
+    [ "$status" -ne 0 ]
+    run access::dispatch revoke home "$identifier"
+    [ "$status" -eq 0 ]
+    jq -e '.rules|length==1 and .[0].port==443 and .[0].expires_at==3800' "$LIVE"
+    [ "$(profiles::get home firewall)" = "$(cat "$LIVE")" ]
+}
+
+@test 'revoke refuses native drift cancellation and changed evidence without changing the profile' {
+    access::dispatch allow home 22 tcp any any 0
+    identifier=$(jq -r '.rules[0].group' "$LIVE")
+    before=$(profiles::state)
+    native=$(cat "$LIVE")
+    CONFIRM=no
+    run access::dispatch revoke home "$identifier"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$LIVE")" = "$native" ]
+    CONFIRM=yes
+    CHANGE_DURING_REVIEW=yes
+    run access::dispatch revoke home "$identifier"
+    [ "$status" -ne 0 ]
+    [ "$(profiles::state)" = "$before" ]
+    CHANGE_DURING_REVIEW=no
+    run access::dispatch revoke home "$identifier"
+    [ "$status" -ne 0 ]
+    [ "$(profiles::state)" = "$before" ]
+    [ "$(cat "$LIVE")" = '{"external":true}' ]
+}
+
+@test 'an edited temporary permission keeps the exact deadline unless changed explicitly' {
+    access::dispatch allow home 80 tcp any any 60
+    identifier=$(jq -r '.rules[0].group' "$LIVE")
+    core::confirm() { printf '2400\n' >"$CLOCK"; }
+    run access::dispatch update home "$identifier" 443 tcp any any keep
+    [ "$status" -eq 0 ]
+    jq -e '.rules|length==1 and .[0].port==443 and .[0].expires_at==5600' "$LIVE"
+    core::confirm() { printf '5600\n' >"$CLOCK"; }
+    run access::dispatch update home "$identifier" 80 tcp any any keep
+    [ "$status" -ne 0 ]
+    jq -e '.rules[0].port==443 and .rules[0].expires_at==5600' "$LIVE"
+    run access::validate allow home 80 tcp any any keep
+    [ "$status" -ne 0 ]
+}
+
+@test 'revoke verifies readback and never replays the saved policy on failure' {
+    access::dispatch allow home 443 tcp any any 0
+    identifier=$(jq -r '.rules[0].group' "$LIVE")
+    : >"$CALLS"
+    profile_controls::_permanent_rules() { :; }
+    run access::dispatch revoke home "$identifier"
+    [ "$status" -eq 5 ]
+    [[ $output == *'Closure unconfirmed'* ]]
+    profiles::state | jq -e '.results.firewall.status=="failed"'
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
 }

@@ -56,6 +56,9 @@ void octoshield_event_clear(OctoshieldEvent *event);
  * length is a byte count, or -1 for NUL-terminated input. Free with g_free(). */
 gchar *octoshield_text_sanitize(const gchar *text, gssize length);
 
+/* Presets and recovery identifiers cannot be created or deleted. */
+gboolean octoshield_custom_profile_id(const gchar *value);
+
 /* Build a newly allocated, NULL-terminated argv from validated command words.
  * privileged selects a fixed pkexec/helper prefix; otherwise the fixed
  * octoshield user-api prefix is used. No shell or PATH lookup is involved.

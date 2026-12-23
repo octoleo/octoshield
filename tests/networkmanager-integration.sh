@@ -73,7 +73,10 @@ for module in core controls profiles profile_controls office status connections;
 done
 CORE_STATE="$temporary/state"
 core::begin 'Real NetworkManager integration'
-core::confirm() { printf 'Integration consent: %s\n' "$*"; }
+core::confirm() {
+    if [[ ${decline_preview:-no} == yes && $* == 'Restore these saved NetworkManager settings?' ]]; then return 1; fi
+    printf 'Integration consent: %s\n' "$*"
+}
 
 connections::set "$first" autoconnect true
 [[ $(nmcli -g connection.autoconnect connection show uuid "$first") == yes ]]
@@ -102,6 +105,14 @@ profile_controls::conflict network
 connections::set "$first" discovery false
 [[ $(nmcli -g connection.llmnr connection show uuid "$first") == 0* ]]
 [[ $(nmcli -g connection.mdns connection show uuid "$first") == 0* ]]
+before=$(profile_controls::_read network)
+assignments=$(profiles::state)
+native=$(profile_controls::_network_snapshot)
+result=0
+decline_preview=yes profiles::restore network || result=$?
+[[ $result == 3 && $(profiles::state) == "$assignments" ]]
+[[ $(profile_controls::_read network) == "$before" && $(profile_controls::_network_snapshot) == "$native" ]]
+printf 'PASS: declining the final preview preserves network settings, results and recovery data\n'
 profiles::restore network
 [[ ! -e $CORE_STATE/profiles/controls/network.json ]]
 [[ $(nmcli -g connection.autoconnect connection show uuid "$first") == no ]]

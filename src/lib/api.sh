@@ -122,6 +122,9 @@ api::confirm() {
     # The dedicated descriptor cannot be consumed by apt, ufw, or other commands.
     # Limit reads so malformed input cannot allocate an unbounded shell string.
     IFS= read -r -n 32 answer <&4 || return 1
+    # Read by core::finish_change in the shared transaction handler.
+    # shellcheck disable=SC2034
+    if [[ $answer == "$API_CONFIRM_ID no" ]]; then CORE_DECLINED=true; fi
     [[ $answer == "$API_CONFIRM_ID yes" ]]
 }
 
@@ -245,13 +248,8 @@ api::operation() {
         fi
     fi
     if api::mutates "$@"; then
-        if ((result == 0)); then
-            core::record 'COMPLETE' || result=1
-        else
-            core::record "FAILED exit=$result; inspect changes before retrying" || :
-        fi
-        core::log "Saved change record: $CORE_STATE/backups/$CORE_TRANSACTION" || result=1
-        core::end
+        core::finish_change "$result"
+        return
     fi
     return "$result"
 }

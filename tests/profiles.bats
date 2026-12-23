@@ -44,7 +44,16 @@ setup() {
     }
     profile_controls::apply() {
         printf 'apply %s\n' "$1" >>"$CALLS"
+        [[ $FAIL != "unverified $1" ]] || return 5
         [[ $FAIL != "apply $1" ]]
+    }
+    profile_controls::verify() {
+        printf 'verify %s\n' "$1" >>"$CALLS"
+        if [[ $FAIL == "verify $1" ]]; then printf '{"state":"unknown"}\n'; else printf '{"state":"active"}\n'; fi
+    }
+    usb::profile_status() {
+        printf 'verify usb\n' >>"$CALLS"
+        jq -cn --arg p "$(profiles::active usb)" '{state:"active",profile:$p,verified:true}'
     }
     profile_controls::restore() {
         printf 'restore %s\n' "$1" >>"$CALLS"
@@ -129,6 +138,76 @@ setup() {
     [ "$status" -ne 0 ]
     result=$(profiles::state)
     jq -e '.global=="conference" and .active.firewall=="conference" and .active.usb=="conference" and .active.network=="office" and .active.services=="office" and .results.network.status=="failed"' <<<"$result"
+    # Read the persisted results again, as a new observer would after restart.
+    profiles::public_status | jq -e '.overrides=={} and .switch=={
+        firewall:"verified",usb:"verified",network:"failed",services:"skipped",monitor:"skipped"}'
+    : >"$CALLS"
+    FAIL='verify firewall'
+    run profiles::dispatch apply conference
+    [ "$status" -ne 0 ]
+    [ "$(profiles::state)" = "$result" ]
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
+    FAIL=''
+    core::confirm() { FAIL='verify firewall'; }
+    run profiles::dispatch apply conference
+    [ "$status" -ne 0 ]
+    [ "$(profiles::state)" = "$result" ]
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
+    core::confirm() { :; }
+    : >"$CALLS"
+    profiles::dispatch apply conference
+    grep -qx 'verify firewall' "$CALLS"
+    grep -qx 'verify usb' "$CALLS"
+    [ "$(grep '^apply ' "$CALLS")" = $'apply network\napply services\napply monitor' ]
+    profiles::state | jq -e 'has("switch") == false and all(.active[];.=="conference")'
+}
+@test 'unverified application leaves skipped results intact and deliberate later overrides survive retry' {
+    profiles::_result services failed 'An earlier operation still needs recovery.'
+    FAIL='unverified usb'
+    run profiles::dispatch apply office
+    [ "$status" -eq 5 ]
+    profiles::state | jq -e '.switch.usb=="unverified" and .active.usb=="unmanaged"
+       and .switch.services=="skipped" and .results.services.status=="failed"'
+    FAIL=''
+    profiles::dispatch apply home services
+    profiles::public_status | jq -e '.overrides=={services:"home"} and .switch.services==null'
+    : >"$CALLS"
+    profiles::dispatch apply office
+    [ "$(grep '^apply ' "$CALLS")" = $'apply usb\napply network\napply monitor' ]
+    profiles::public_status | jq -e '.switch==null and .overrides=={services:"home"}'
+}
+@test 'rechecks the reviewed native state before each mutation in a global switch' {
+    profile_controls::snapshot() {
+        if [[ $1 == network ]] && grep -q '^apply usb' "$CALLS"; then
+            printf '{"fixture":"external change"}\n'
+        else printf '{"fixture":"unchanged"}\n'; fi
+    }
+    run profiles::dispatch apply home
+    [ "$status" -ne 0 ]
+    [ "$(grep '^apply ' "$CALLS")" = $'apply firewall\napply usb' ]
+    profiles::public_status | jq -e '.switch.network=="failed" and .switch.services=="skipped"'
+}
+@test 'invalid switch outcomes are rejected and old profile documents remain readable' {
+    profiles::_defaults | profiles::_validate_document
+    run profiles::_validate_document <<<"$(profiles::_defaults | jq '.global="home"|.switch={network:"private data"}')"
+    [ "$status" -ne 0 ]
+}
+@test 'a failed scoped restore cannot be overlooked when retrying later switch steps' {
+    FAIL='apply monitor'
+    run profiles::dispatch apply conference
+    [ "$status" -ne 0 ]
+    FAIL='restore services'
+    run profiles::dispatch restore services
+    [ "$status" -ne 0 ]
+    FAIL=''
+    : >"$CALLS"
+    run profiles::dispatch apply conference
+    [ "$status" -ne 0 ]
+    profiles::state | jq -e '.results.services.status=="failed" and .switch.monitor=="failed"'
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
 }
 @test 'individual override leaves global profile intact and appears in public metadata' {
     profiles::dispatch apply conference

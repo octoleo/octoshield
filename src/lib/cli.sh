@@ -33,7 +33,7 @@ Usage: octoshield [COMMAND]
   access list [PROFILE]     Inspect grouped firewall permissions as JSON
   access allow PROFILE PORTS PROTO SOURCE INTERFACE MINUTES
                             Review, apply and verify a permission immediately
-  access update PROFILE ID PORTS PROTO SOURCE INTERFACE MINUTES
+  access update PROFILE ID PORTS PROTO SOURCE INTERFACE MINUTES|keep
                             Review and replace one permission
   access revoke PROFILE ID  Revoke a permission immediately
   access recover PROFILE    Review and reapply only this saved firewall profile
@@ -129,32 +129,11 @@ cli::system() {
         fi
     fi
     if [[ $1 != office-system ]] && ! api::mutates "$@"; then return "$result"; fi
-    if ((result == 0)); then
-        core::record 'COMPLETE' || result=1
-        core::log "Saved change record: $CORE_STATE/backups/$CORE_TRANSACTION"
-    else
-        core::record "FAILED exit=$result; inspect changes before retrying" || :
-        core::log "Operation failed; inspect $CORE_STATE/backups/$CORE_TRANSACTION and run octoshield recovery."
-    fi
-    # A root-owned Whiptail menu can outlive one action. Release its locks when
-    # that action completes instead of blocking every other app while idle.
-    core::end
-    return "$result"
+    core::finish_change "$result"
 }
 
 cli::status() {
-    local snapshot
-    if declare -F status::read >/dev/null && snapshot=$(status::read 2>/dev/null); then
-        jq -r '
-          "OctoShield — verified system status", "",
-          ("Profile: " + (.profiles.active // .profiles.global // "unmanaged")),
-          ("Checked: " + (.checked_at | todateiso8601)), "",
-          ((.profiles.overrides // {}) | to_entries[] | "Override: \(.key) uses \(.value)"),
-          (.controls | to_entries[] | "\(.key): \(.value.state) — \(.value.summary)"), "",
-          (.exposures | to_entries[] | "\(.key): \(.value.state) — \(.value.summary)")
-        ' <<<"$snapshot"
-        return $?
-    fi
+    if declare -F status::text >/dev/null && status::text; then return 0; fi
     printf 'Live status is unavailable or stale. Showing a limited direct inspection.\n\n'
     printf 'OctoShield 1.3.5 — inspection (unknown means not verified)\n\n'
     printf 'Operating system: '
@@ -274,7 +253,7 @@ cli::setup() {
                 else core::log 'Unknown choice.'; fi
                 ;;
         esac
-        ((result == 0)) || core::log 'The selected operation was cancelled or failed. Review the message above.'
+        ((result == 0)) || core::log 'Review the operation result above.'
         printf '\nPress Enter to return to the menu. '
         IFS= read -r _ || return 0
     done
@@ -374,7 +353,7 @@ cli::access_menu() {
     IFS= read -r action || return 1
     [[ -n $action ]] || return 0
     case "$action" in
-        1 | 2 | 3)
+        1 | 2)
             jq -e '.ready==true' <<<"$document" >/dev/null || {
                 core::die 'Firewall recovery is required before editing permissions. Use the recovery choices in this menu.'
                 return 1
@@ -409,7 +388,12 @@ cli::access_menu() {
     case "$action" in
         1) action=allow ;;
         2 | 3)
-            choices=$(jq -c '[.rules[]|.label += (" — "+.state+", "+.source+", "+.interface)]' <<<"$document") || return 1
+            choices=$(jq -c --arg action "$action" '[.rules[] | select($action!="3" or .state=="active") |
+              .label += (" — "+.state+", "+.source+", "+.interface)]' <<<"$document") || return 1
+            jq -e 'length>0' <<<"$choices" >/dev/null || {
+                core::die 'No matching permission is available. Inspect the firewall before retrying.'
+                return 1
+            }
             selected=$(cli::select_item 'Permission' "$choices") || return 0
             identifier=$(jq -er .id <<<"$selected") || return 1
             if [[ $action == 3 ]]; then
@@ -451,13 +435,16 @@ cli::access_menu() {
         3) source=any interface=any ;;
         *) return 2 ;;
     esac
-    printf 'Duration in minutes (Enter = 60, 0 = permanent): '
-    IFS= read -r minutes || return 1
-    minutes=${minutes:-60}
     if [[ $action == update ]]; then
+        printf 'Duration in minutes (Enter = keep current expiry, 0 = permanent): '
+        IFS= read -r minutes || return 1
+        minutes=${minutes:-keep}
         access::validate update "$profile" "$identifier" "$ports" "$protocol" "$source" "$interface" "$minutes" || return 2
         cli::system access update "$profile" "$identifier" "$ports" "$protocol" "$source" "$interface" "$minutes"
     else
+        printf 'Duration in minutes (Enter = 60, 0 = permanent): '
+        IFS= read -r minutes || return 1
+        minutes=${minutes:-60}
         access::validate allow "$profile" "$ports" "$protocol" "$source" "$interface" "$minutes" || return 2
         cli::system access allow "$profile" "$ports" "$protocol" "$source" "$interface" "$minutes"
     fi
