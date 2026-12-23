@@ -606,7 +606,11 @@ static gboolean finish_child(Broker *broker)
     if (!broker->child_exited || broker->child_output >= 0 || broker->child_error >= 0) return FALSE;
     if (!broker->revoked) {
         JsonObject *event = event_object("finished", broker->request);
-        json_object_set_int_member(event, "exit_code", broker->done_seen && broker->done_success ? broker->child_status : 1);
+        /* Preserve a nonzero outcome only with a valid completion record.
+         * Missing completion or a failed report with exit zero still fails. */
+        int code = broker->child_status;
+        if (!broker->done_seen || (!broker->done_success && code == 0)) code = 1;
+        json_object_set_int_member(event, "exit_code", code);
         if (!queue_event(broker, event)) broker_revoke(broker, "The application is not reading operation output.");
         json_object_unref(event);
     }

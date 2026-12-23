@@ -444,6 +444,22 @@ static void test_revocation_pending_child(void)
     broker_clear(&broker);
 }
 
+static void test_incomplete_outcomes(void)
+{
+    for (int code = 0; code <= 6; code++) {
+        Broker broker;
+        broker_init(&broker);
+        broker.child = 123;
+        broker.child_exited = broker.done_seen = TRUE;
+        broker.child_status = code;
+        broker.request = 9;
+        g_assert_true(finish_child(&broker));
+        g_autofree gchar *expected = g_strdup_printf("\"exit_code\":%d", code == 0 ? 1 : code);
+        g_assert_nonnull(strstr(broker.pending->str, expected));
+        broker_clear(&broker);
+    }
+}
+
 static void test_completion_waits_for_both_eofs(void)
 {
     Broker broker;
@@ -516,6 +532,7 @@ int main(int argc, char **argv)
     g_test_add_func("/session/parent-death", test_parent_death);
     g_test_add_func("/session/executable-identity", test_executable_identity);
     g_test_add_func("/session/revocation-pending-child", test_revocation_pending_child);
+    g_test_add_func("/session/incomplete-outcomes", test_incomplete_outcomes);
     g_test_add_func("/session/completion-eofs", test_completion_waits_for_both_eofs);
     g_test_add_func("/session/disconnection", test_disconnect_and_invalid_command);
     return g_test_run();

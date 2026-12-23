@@ -4,6 +4,10 @@
 # operation lock for mutations; read paths do not create state or change policies.
 
 profiles::valid_name() { [[ ${1-} =~ ^[a-z][a-z0-9-]{0,31}$ && $1 != unmanaged ]]; }
+profiles::custom_name() {
+    profiles::valid_name "$1" || return 1
+    case "$1" in conference | public | office | home | legacy) return 1 ;; esac
+}
 profiles::valid_control() { case "${1-}" in firewall | usb | network | services | monitor) return 0 ;; *) return 1 ;; esac }
 profiles::valid_transaction() { [[ ${#1} -le 40 && $1 =~ ^[0-9]{8}T[0-9]{6}Z-[1-9][0-9]*$ ]]; }
 profiles::valid_key() {
@@ -43,11 +47,22 @@ profiles::valid_interface() { [[ ${1-} == any || ${1-} =~ ^[a-zA-Z0-9][a-zA-Z0-9
 profiles::validate() {
     case "${1-}" in
         list) [[ $# -eq 1 ]] ;;
-        show | delete) [[ $# -eq 2 ]] && profiles::valid_name "$2" ;;
-        create) [[ $# -eq 3 ]] && profiles::valid_name "$2" && profiles::valid_name "$3" ;;
+        show) [[ $# -eq 2 ]] && profiles::valid_name "$2" ;;
+        delete) [[ $# -eq 2 ]] && profiles::custom_name "$2" ;;
+        create) [[ $# -eq 3 ]] && profiles::custom_name "$2" && profiles::valid_name "$3" && [[ $3 != legacy ]] ;;
         apply) [[ $# -eq 2 || $# -eq 3 ]] && profiles::valid_name "$2" && { [[ $# -eq 2 ]] || profiles::valid_control "$3"; } ;;
         restore) [[ $# -eq 1 || $# -eq 2 ]] && { [[ $# -eq 1 ]] || profiles::valid_control "$2"; } ;;
-        set) [[ $# -eq 4 ]] && profiles::valid_name "$2" && profiles::valid_key "$3" && { if [[ $3 == services.* ]]; then [[ $4 == enabled || $4 == disabled || $4 == baseline ]]; else [[ $4 == true || $4 == false ]]; fi; } ;;
+        set)
+            [[ $# -eq 4 || $# -eq 5 ]] && profiles::valid_name "$2" && profiles::valid_key "$3" || return 1
+            local setting
+            for setting in "${@:4}"; do
+                if [[ $3 == services.* ]]; then
+                    [[ $setting == enabled || $setting == disabled || $setting == baseline ]] || return 1
+                else
+                    [[ $setting == true || $setting == false ]] || return 1
+                fi
+            done
+            ;;
         rule-add) [[ $# -eq 7 ]] && profiles::valid_name "$2" && profiles::valid_port "$3" && [[ $4 == tcp || $4 == udp ]] && profiles::valid_source "$5" && profiles::valid_interface "$6" && [[ $7 =~ ^(0|[1-9][0-9]{0,4})$ ]] && ((10#$7 <= 10080)) ;;
         rule-remove) [[ $# -eq 3 ]] && profiles::valid_name "$2" && [[ $3 =~ ^r[0-9]{1,16}-[0-9]{1,10}-[0-9]{1,5}$ ]] ;;
         *) return 1 ;;
@@ -81,6 +96,8 @@ profiles::_validate_document() {
         and (.expires_at|type=="number" and floor==. and .>=0 and .<=9007199254740991);
       .schema==1 and (.global|slug) and (.profiles|type=="object" and length>=1 and length<=64)
       and (.active|type=="object" and (keys|sort)==(["firewall","usb","network","services","monitor"]|sort) and all(.[];slug))
+      and ((has("switch")|not) or (.global!="unmanaged" and (.switch|type=="object" and any(.[];.!="verified") and
+        all(to_entries[];(.key|control) and (.value|IN("applying","verified","failed","unverified","skipped"))))))
       and (.results|type=="object" and all(to_entries[];(.key|control) and (.value|type=="object") and (.value.status|IN("applied","failed","unmanaged","pending","applying")) and (.value.message|type=="string" and length<=512)
         and ((.value|has("transaction")|not) or (.value.transaction|type=="string" and length<=40 and test("^[0-9]{8}T[0-9]{6}Z-[1-9][0-9]*$")))))
       and all(.profiles|to_entries[];(.key|slug) and .key!="unmanaged" and (.value|
@@ -123,7 +140,12 @@ profiles::_read() {
     printf '%s\n' "$document"
 }
 profiles::_save() {
-    local document=$1 directory="$CORE_STATE/profiles" temporary
+    local document=$1 directory="$CORE_STATE/profiles" temporary LC_ALL=C
+    # Include printf's newline in the same byte ceiling used by _read.
+    (("${#document}" < 1048576)) || {
+        core::die 'The profile data would exceed the storage limit. Remove unused rules or profiles first.'
+        return 1
+    }
     profiles::_validate_document <<<"$document" || return 1
     [[ ! -L $directory && ! -L $directory/state.json ]] || return 1
     install -d -m 0700 -o root -g root "$directory" || return 1
@@ -149,14 +171,24 @@ profiles::active() {
 profiles::public_status() {
     local document
     document=$(profiles::_read) || return 1
-    jq -c '{schema,global,active,results:(.results|map_values({status,message})),catalog:(.profiles|to_entries|map({id:.key,name:.value.name})),overrides:(. as $root|.active|with_entries(select(.value!=$root.global)))}' <<<"$document"
+    jq -c '{schema,global,active,switch,results:(.results|map_values({status,message})),catalog:(.profiles|to_entries|map({id:.key,name:.value.name})),
+        overrides:(. as $root|.active|with_entries(select(.value!=$root.global and $root.switch[.key]==null)))}' <<<"$document"
 }
+# For a new global switch the first applying record also saves the requested
+# destination and marks future steps skipped. Their older results stay intact.
 profiles::_result() {
     local control=$1 status=$2 message=$3 active=${4-} document transaction=${CORE_TRANSACTION:-}
     profiles::valid_transaction "$transaction" || transaction=
     document=$(profiles::_read) || return 1
-    document=$(jq -c --arg c "$control" --arg s "$status" --arg m "$message" --arg a "$active" --arg t "$transaction" \
-        '.results[$c]=({status:$s,message:$m} + (if $t!="" then {transaction:$t} else {} end))|if $a!="" then .active[$c]=$a else . end' <<<"$document") || return 1
+    document=$(jq -c --arg c "$control" --arg s "$status" --arg m "$message" --arg a "$active" --arg t "$transaction" --arg step "${5-}" --arg start "${6-}" '
+        if $start!="" then .global=$start|.switch=(.active|map_values("skipped")) else . end |
+        .results[$c]=({status:$s,message:$m} + (if $t!="" then {transaction:$t} else {} end)) |
+        if $a!="" then .active[$c]=$a else . end |
+        if .switch then
+          if $s=="unmanaged" or ($step=="verified" and $a!=.global) then del(.switch[$c])
+          elif $step!="" then .switch[$c]=$step else . end |
+          if all(.switch[]; .=="verified") then del(.switch) else . end
+        else . end' <<<"$document") || return 1
     profiles::_save "$document"
 }
 profiles::_hook() {
@@ -171,48 +203,119 @@ profiles::_hook() {
         "profile_controls::$action" "$control" "$profile"
     fi
 }
+# A retry must not replay a verified step (especially USB or the firewall).
+# Recheck its assignment and native policy. Runtime network observations remain
+# separate: applying a saved profile does not reconnect an active connection.
+profiles::_recheck() {
+    local item=$1 profile=$2 observed
+    # A later failed restore must remain visible even if a probe looks green.
+    jq -e --arg c "$item" --arg p "$profile" '.active[$c]==$p and .results[$c].status=="applied"' <<<"$3" >/dev/null || return 1
+    if [[ $item == usb ]]; then
+        observed=$(usb::profile_status) || return 1
+        jq -e --arg profile "$profile" '.verified==true and .profile==$profile' <<<"$observed" >/dev/null
+    else
+        observed=$(profile_controls::verify "$item" saved) || return 1
+        jq -e --arg item "$item" '.state=="active" or ($item=="monitor" and .state=="inactive")' <<<"$observed" >/dev/null
+    fi
+}
+profiles::_unchanged() {
+    local profile=$1 target=$2 item=$3 current
+    current=$(profiles::get "$profile") || return 1
+    [[ $current == "$target" ]] || return 1
+    # USB rechecks the reviewed device set and policy in profile_apply.
+    [[ $item != usb ]] || return 0
+    current=$(profile_controls::snapshot "$item") || return 1
+    [[ $current == "$4" ]]
+}
 profiles::apply() {
-    local profile=$1 control=${2-} document item failed=0 reviewed firewall_reviewed=''
-    local -a controls=(firewall usb network services monitor)
-    [[ -z $control ]] || controls=("$control")
-    profiles::get "$profile" >/dev/null || return 1
+    local profile=$1 control=${2-} item reviewed target step outcome code summary start=''
+    local -a controls=() recheck=()
+    local -A snapshots=()
+    CORE_PARTIAL=false
     controls::local_console || return 1
     reviewed=$(profiles::_read) || return 1
+    target=$(jq -ce --arg p "$profile" '.profiles[$p]' <<<"$reviewed") || return 1
+    if [[ -n $control ]]; then
+        controls=("$control")
+    elif jq -e --arg p "$profile" '.global==$p and .switch!=null' <<<"$reviewed" >/dev/null; then
+        for item in firewall usb network services monitor; do
+            step=$(jq -r --arg c "$item" '.switch[$c]//""' <<<"$reviewed") || return 1
+            case "$step" in
+                '') continue ;; # Explicit individual assignment or restoration since the interruption.
+                verified) recheck+=("$item") ;;
+                *) controls+=("$item") ;;
+            esac
+        done
+        core::log "Switch incomplete. Recheck completed controls and retry only the remaining steps in $profile."
+    else
+        controls=(firewall usb network services monitor)
+        start=$profile
+    fi
+    for item in "${recheck[@]}"; do
+        profiles::_recheck "$item" "$profile" "$reviewed" || {
+            core::die "Cannot confirm the earlier $item change. Review that control in $profile before retrying the switch."
+            return 1
+        }
+    done
     core::log "Apply $profile to: ${controls[*]}. Existing permissions are replaced only for the selected controls. Other changes are preserved."
     for item in "${controls[@]}"; do
-        profiles::_hook preflight "$item" "$profile" || return 1
-        if [[ $item == firewall ]]; then firewall_reviewed=$(profile_controls::snapshot firewall) || return 1; fi
+        profiles::_hook preflight "$item" "$profile" || return
+        if [[ $item != usb ]]; then snapshots[$item]=$(profile_controls::snapshot "$item") || return 1; fi
     done
-    core::confirm "Apply the reviewed $profile profile settings? Individual controls can fail; verified results will show any incomplete switch." || return 1
-    if [[ $(profiles::_read) != "$reviewed" ]] ||
-        [[ -n $firewall_reviewed && $(profile_controls::snapshot firewall) != "$firewall_reviewed" ]]; then
-        core::die 'The saved profile or native firewall changed during review. No profile was applied; inspect and review again.'
+    core::confirm "Apply the reviewed $profile profile settings to ${controls[*]}? Changes stop at the first failure." || return 3
+    if [[ $(profiles::_read) != "$reviewed" ]]; then
+        core::die 'The saved profile changed during review. No profile was applied; inspect and review again.'
         return 1
     fi
-    if [[ -z $control ]]; then
-        document=$(profiles::_read) || return 1
-        document=$(jq -c --arg p "$profile" '.global=$p' <<<"$document") || return 1
-        profiles::_save "$document" || return 1
-    fi
-    for item in "${controls[@]}"; do
-        profiles::_result "$item" applying 'Applying and verifying native policy.' || return 1
-        if profiles::_hook apply "$item" "$profile"; then
-            profiles::_result "$item" applied 'Native policy applied; current verification is shown separately.' "$profile" || return 1
-            core::record "PROFILE $item $profile" || return 1
-        else
-            profiles::_result "$item" failed 'Application failed or was interrupted. Inspect the actual policy before retrying or restoring.' || return 1
-            failed=1
-            break
-        fi
+    # The operation lock cannot prevent native changes during confirmation.
+    for item in "${recheck[@]}"; do
+        profiles::_recheck "$item" "$profile" "$reviewed" || {
+            core::die "The earlier $item change no longer verifies. Review it before retrying."
+            return 1
+        }
     done
-    ((failed == 0))
+    for item in "${controls[@]}"; do
+        code=1
+        if ! profiles::_unchanged "$profile" "$target" "$item" "${snapshots[$item]-}"; then
+            core::die "The $item settings changed during review. Inspect them before retrying." || :
+            [[ $item != "${controls[0]}" ]] || return 1
+        else
+            step=''
+            [[ -n $control ]] || step=applying
+            profiles::_result "$item" applying 'Applying and verifying native policy.' '' "$step" "$start" || return 1
+            start=''
+            CORE_PARTIAL=true
+            if profiles::_hook apply "$item" "$profile"; then
+                profiles::_result "$item" applied 'Native policy verified. Current runtime observations are shown separately.' "$profile" verified || return 1
+                core::record "PROFILE $item $profile" || return 1
+                continue
+            else code=$?; fi
+        fi
+        outcome=failed
+        ((code != 5)) || outcome=unverified
+        step=''
+        [[ -n $control ]] || step=$outcome
+        profiles::_result "$item" failed "Application $outcome. Inspect the actual policy before retrying or restoring." '' "$step" || return 1
+        if [[ -z $control ]]; then
+            summary=$(profiles::_read | jq -r '.switch|to_entries|map(.key+" "+.value)|join(", ")') || return 1
+            core::log "Switch incomplete for $profile. $summary. Apply $profile again to review remaining work."
+            core::record "Switch incomplete for $profile. $summary" || return 1
+        fi
+        return "$code"
+    done
 }
 profiles::restore() {
-    local control=${1-} item document result failed=0
+    local control=${1-} item document result reviewed
+    CORE_PARTIAL=false
     local -a controls=(firewall usb network services monitor)
     [[ -z $control ]] || controls=("$control")
     controls::local_console || return 1
-    core::confirm "Restore the pre-profile baseline for ${control:-all managed controls}? This can reduce protection. External changes cause a conflict instead of being overwritten." || return 1
+    reviewed=$(profiles::_read) || return 1
+    core::confirm "Restore the pre-profile baseline for ${control:-all managed controls}? This can reduce protection. External changes cause a conflict instead of being overwritten." || return 3
+    [[ $(profiles::_read) == "$reviewed" ]] || {
+        core::die 'Profile assignments changed during review. Review the restoration again.'
+        return 1
+    }
     for item in "${controls[@]}"; do
         document=$(profiles::_read) || return 1
         result=$(jq -r --arg c "$item" '.results[$c].status//"unmanaged"' <<<"$document") || return 1
@@ -220,23 +323,28 @@ profiles::restore() {
         # profile. Do not silently skip that recoverable native change.
         [[ $(profiles::active "$item") != unmanaged || $result == failed || $result == applying || -e $CORE_STATE/profiles/controls/$item.json ]] || continue
         if profiles::_hook restore "$item"; then
+            # Read by core::finish_change in the shared transaction handler.
+            # shellcheck disable=SC2034
+            CORE_PARTIAL=true
             profiles::_result "$item" unmanaged 'Restored the saved pre-profile baseline.' unmanaged || return 1
         else
             result=$?
             # A control may present a second, concrete baseline preview. Its
             # pre-mutation cancellation preserves the previous recorded result.
             ((result != 3)) || return 3
+            if ((result == 5)); then
+                profiles::_result "$item" failed 'Restoration could not be verified. Review the retained baseline.' || return 1
+                return 5
+            fi
             profiles::_result "$item" failed 'Baseline restoration failed or external changes require review.' || return 1
-            failed=1
-            break
+            return 1
         fi
     done
-    if [[ -z $control && $failed == 0 ]]; then
+    if [[ -z $control ]]; then
         document=$(profiles::_read) || return 1
-        document=$(jq -c '.global="unmanaged"' <<<"$document") || return 1
+        document=$(jq -c '.global="unmanaged"|del(.switch)' <<<"$document") || return 1
         profiles::_save "$document" || return 1
     fi
-    ((failed == 0))
 }
 profiles::expiry_due() {
     [[ $(profiles::active firewall) != unmanaged ]] || return 1
@@ -260,8 +368,59 @@ profiles::expire() {
     fi
 }
 profiles::verify() { profile_controls::verify "$@"; }
+# The caller holds the mutation lock. Review both stores together, then
+# publish the profile only after its USB change can be undone on failure.
+profiles::_edit_catalog() {
+    local document=$1 command=$2 profile=$3 base=${4:-$3} candidate prompt rules connections policy='' devices=0 current
+    if [[ $command == create ]]; then
+        candidate=$(jq -ce --arg p "$profile" --arg b "$base" '
+            select(.profiles[$p]==null and .profiles[$b]!=null and (.profiles|length)<64)
+            | .profiles[$p]=.profiles[$b] | .profiles[$p].name=$p' <<<"$document") || {
+            core::die 'Profile already exists, base is missing, or profile limit reached.'
+            return 1
+        }
+        prompt="Create $profile from $base? This also copies"
+    else
+        candidate=$(jq -ce --arg p "$profile" '
+            select(.profiles[$p]!=null and (.profiles|length)>1 and .global!=$p and all(.active[];. != $p))
+            | del(.profiles[$p])' <<<"$document") || {
+            core::die 'Only an unused custom profile can be deleted. Check the active profile and individual assignments.'
+            return 1
+        }
+        prompt="Delete $profile? This removes its settings and"
+    fi
+    rules=$(jq -r --arg p "$base" '.profiles[$p].firewall.rules | length' <<<"$document") || return 1
+    connections=$(jq -r --arg p "$base" '.profiles[$p].network.connections | length' <<<"$document") || return 1
+    if declare -F usb::profile_edit_policy >/dev/null; then
+        policy=$(usb::profile_edit_policy "$profile" "$base") || return 1
+        devices=$(awk '/^allow / {n++} END {print n+0}' <<<"$policy") || return 1
+    fi
+    if [[ $command == delete ]] || ((rules + devices + connections > 0)); then
+        core::confirm "$prompt $rules firewall rules, $devices USB approvals and $connections connection exceptions. Other profiles stay unchanged." || return 3
+    fi
+    current=$(profiles::_read) || return 1
+    [[ $current == "$document" ]] || {
+        core::die 'Profiles changed during review. Refresh and choose the profile again.'
+        return 1
+    }
+    if [[ -n ${CORE_TRANSACTION:-} ]]; then core::backup "$CORE_STATE/profiles/state.json" || return 1; fi
+    if declare -F usb::profile_edit_policy >/dev/null; then
+        current=$(usb::profile_edit_policy "$profile" "$base") || return 1
+        [[ $current == "$policy" ]] || {
+            core::die 'USB approvals changed during review. Review this profile again.'
+            return 1
+        }
+        usb::profile_edit_commit "$profile" "$base" "$candidate" "$policy" || return
+    else
+        profiles::_save "$candidate" || return 1
+    fi
+    if ! current=$(profiles::_read) || [[ $current != "$candidate" ]]; then
+        core::die 'The saved profile list could not be verified. Inspect it before retrying.' || :
+        return 5
+    fi
+}
 profiles::dispatch() {
-    local command=${1-} document profile base key value identifier now minutes
+    local command=${1-} document profile key value identifier now minutes current candidate
     profiles::validate "$@" || {
         core::die 'Invalid profile command or argument.'
         return 1
@@ -272,35 +431,26 @@ profiles::dispatch() {
     case "$command" in
         list) jq -c '.profiles|to_entries|map(.value+{id:.key})' <<<"$document" ;;
         show) jq -ce --arg p "$1" '.profiles[$p] // error("Unknown profile")|.+{id:$p}' <<<"$document" ;;
-        create)
-            profile=$1
-            base=$2
-            jq -e --arg p "$profile" --arg b "$base" '.profiles[$p]==null and .profiles[$b]!=null and (.profiles|length)<64' <<<"$document" >/dev/null || {
-                core::die 'Profile already exists, base is missing, or profile limit reached.'
-                return 1
-            }
-            document=$(jq -c --arg p "$profile" --arg b "$base" '.profiles[$p]=.profiles[$b]|.profiles[$p].name=$p' <<<"$document") || return 1
-            if declare -F usb::profile_clone >/dev/null; then usb::profile_clone "$profile" "$base" || return 1; fi
-            profiles::_save "$document"
-            ;;
-        delete)
-            profile=$1
-            jq -e --arg p "$profile" '.profiles[$p]!=null and (.profiles|length)>1 and .global!=$p and all(.active[];. != $p)' <<<"$document" >/dev/null || {
-                core::die 'Select a different profile before deleting an active or last profile.'
-                return 1
-            }
-            if declare -F usb::profile_delete >/dev/null; then usb::profile_delete "$profile" || return 1; fi
-            document=$(jq -c --arg p "$profile" 'del(.profiles[$p])' <<<"$document") || return 1
-            profiles::_save "$document"
-            ;;
+        create | delete) profiles::_edit_catalog "$document" "$command" "$@" ;;
         set)
             profile=$1
             key=$2
             value=$3
-            profiles::get "$profile" >/dev/null || return 1
-            [[ $key != services.* ]] || value=$(jq -cn --arg v "$value" '$v')
-            document=$(jq -c --arg p "$profile" --arg k "$key" --argjson v "$value" '.profiles[$p] |= setpath($k|split(".");$v)' <<<"$document") || return 1
-            profiles::_save "$document"
+            # The graphical editor supplies the previously inspected field.
+            # An independent edit to a different field remains intact.
+            current=$(jq -er --arg p "$profile" --arg k "$key" '.profiles[$p] // error("Unknown profile") | getpath($k|split(".")) | tostring' <<<"$document") || return 1
+            if [[ $# == 4 && $current != "$4" ]]; then
+                core::die "The $key setting in $profile changed. Inspect this profile before saving again."
+                return 1
+            fi
+            [[ $key != services.* ]] || value=$(jq -cn --arg v "$value" '$v') || return 1
+            candidate=$(jq -c --arg p "$profile" --arg k "$key" --argjson v "$value" '.profiles[$p] |= setpath($k|split(".");$v)' <<<"$document") || return 1
+            [[ $(profiles::_read) == "$document" ]] || return 1
+            profiles::_save "$candidate" || return 1
+            if [[ $(profiles::_read) != "$candidate" ]]; then
+                core::die "The saved setting in $profile could not be verified. Inspect that profile before retrying." || :
+                return 5
+            fi
             ;;
         rule-add)
             profile=$1

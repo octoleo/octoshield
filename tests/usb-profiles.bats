@@ -353,6 +353,20 @@ setup() {
     run ! grep -q 'usbguard list-devices' "$TEST_CALLS"
 }
 
+@test "USB restore reports a partial change when restart fails after writing the original policy" {
+    : >"$USB_STATE_DIR/profiles/office.rules"
+    usb::profile_apply office
+    CORE_PARTIAL=false
+    TEST_RESTART_FAIL=yes
+    local result=0
+    usb::profile_restore || result=$?
+    [ "$result" -eq 1 ]
+    [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$TEST_RULE" ]
+    [ "$(cat "$USB_STATE_DIR/profile-pending")" = legacy ]
+    [ "$(cat "$USB_STATE_DIR/active-profile")" = office ]
+    [ "$CORE_PARTIAL" = true ]
+}
+
 @test "successful daemon restart without revoking old approvals is incomplete" {
     : >"$USB_STATE_DIR/profiles/conference.rules"
     TEST_SKIP_REEVALUATE=yes
@@ -567,4 +581,118 @@ setup() {
     run usb::devices_json
     [ "$status" -eq 0 ]
     jq -e 'all(.[]; .remembered == false)' <<<"$output"
+}
+
+profile_edit_fixture() {
+    # shellcheck source=src/lib/profiles.sh
+    source "$BATS_TEST_DIRNAME/../src/lib/profiles.sh"
+    CORE_STATE="$BATS_TEST_TMPDIR/private"
+    mkdir -m 0700 "$CORE_STATE"
+    # Let unprivileged runners use their own private files.
+    chown() { :; }
+    stat() {
+        case "$2" in
+            %u) printf '0\n' ;;
+            %u:%a) command stat -c '0:%a' -- "${@: -1}" ;;
+            *) command stat "$@" ;;
+        esac
+    }
+    printf '%s\n' "$TEST_RULE" >"$USB_STATE_DIR/profiles/office.rules"
+    profiles::dispatch rule-add office 443 tcp 192.0.2.0/24 eth0 30 >/dev/null
+}
+
+@test "a copy is independently editable and deleting it requires a scoped confirmation" {
+    profile_edit_fixture
+    original=$(profiles::dispatch show office)
+    profiles::dispatch create travel office
+    profiles::dispatch set travel services.printing disabled
+    [ "$(profiles::dispatch show office)" = "$original" ]
+    [ "$(profiles::get travel services.printing)" = '"disabled"' ]
+    [ "$(profiles::get travel firewall.rules)" = "$(profiles::get office firewall.rules)" ]
+    TEST_DECLINE=yes
+    run profiles::dispatch delete travel
+    [ "$status" -eq 3 ]
+    grep -E 'confirm .*travel.*1 firewall.*1 USB' "$TEST_CALLS"
+    [ "$(cat "$USB_STATE_DIR/profiles/travel.rules")" = "$TEST_RULE" ]
+    profiles::dispatch show travel
+    TEST_DECLINE=no
+    profiles::dispatch delete travel
+    [ ! -e "$USB_STATE_DIR/profiles/travel.rules" ]
+    [ "$(profiles::dispatch show office)" = "$original" ]
+    run profiles::dispatch show travel
+    [ "$status" -ne 0 ]
+}
+
+@test "built-in, assigned and pending recovery profiles cannot be deleted" {
+    profile_edit_fixture
+    for name in conference public office home legacy unmanaged; do
+        run profiles::dispatch delete "$name"
+        [ "$status" -ne 0 ]
+        run profiles::validate create "$name" office
+        [ "$status" -ne 0 ]
+    done
+    profiles::dispatch create travel office
+    before=$(profiles::state)
+    for assignment in global active.monitor; do
+        profiles::_save "$(jq -c ".$assignment=\"travel\"" <<<"$before")"
+        run profiles::dispatch delete travel
+        [ "$status" -ne 0 ]
+    done
+    profiles::_save "$before"
+    printf 'travel\n' >"$USB_STATE_DIR/profile-pending"
+    run profiles::dispatch delete travel
+    [ "$status" -ne 0 ]
+    [ "$(profiles::state)" = "$before" ]
+    [ "$(cat "$USB_STATE_DIR/profiles/travel.rules")" = "$TEST_RULE" ]
+}
+
+@test "failed metadata writes restore the original USB policy on create and delete" {
+    profile_edit_fixture
+    before=$(profiles::state)
+    profiles::_save() { return 1; }
+    run profiles::dispatch create travel office
+    [ "$status" -ne 0 ]
+    [ ! -e "$USB_STATE_DIR/profiles/travel.rules" ]
+    [ "$(profiles::state)" = "$before" ]
+    source "$BATS_TEST_DIRNAME/../src/lib/profiles.sh"
+    profiles::dispatch create travel office
+    before=$(profiles::state)
+    profiles::_save() { return 1; }
+    run profiles::dispatch delete travel
+    [ "$status" -ne 0 ]
+    [ "$(cat "$USB_STATE_DIR/profiles/travel.rules")" = "$TEST_RULE" ]
+    [ "$(profiles::state)" = "$before" ]
+}
+
+@test "USB failure and changes during confirmation leave profile metadata intact" {
+    profile_edit_fixture
+    before=$(profiles::state)
+    TEST_WRITE_FAIL="$USB_STATE_DIR/profiles/travel.rules"
+    run profiles::dispatch create travel office
+    [ "$status" -ne 0 ]
+    [ "$(profiles::state)" = "$before" ]
+    TEST_WRITE_FAIL=
+    profiles::dispatch create travel office
+    before=$(profiles::state)
+    core::confirm() { printf '%s\n' "$TEST_SECOND" >"$USB_STATE_DIR/profiles/travel.rules"; }
+    run profiles::dispatch delete travel
+    [ "$status" -ne 0 ]
+    [ "$(profiles::state)" = "$before" ]
+    [ "$(cat "$USB_STATE_DIR/profiles/travel.rules")" = "$TEST_SECOND" ]
+}
+
+@test "the editor refuses a stale value without overwriting an intervening change" {
+    profile_edit_fixture
+    profiles::dispatch create travel office
+    profiles::dispatch set travel services.printing enabled
+    run profiles::dispatch set travel services.printing disabled baseline
+    [ "$status" -ne 0 ]
+    [ "$(profiles::get travel services.printing)" = '"enabled"' ]
+    profiles::dispatch set travel services.printing disabled enabled
+    profiles::dispatch set travel network.autoconnect false true
+    profiles::dispatch set travel network.autoconnect true false
+    [ "$(profiles::get travel services.printing)" = '"disabled"' ]
+    [ "$(profiles::get travel network.autoconnect)" = true ]
+    run profiles::validate set travel services.printing enabled true
+    [ "$status" -ne 0 ]
 }

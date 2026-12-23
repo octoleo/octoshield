@@ -261,7 +261,16 @@ firewall_test::isolated() {
     ufw reload
     firewall_test::assert_ready
     firewall_test::web_scope allowed
+    # Save an unrelated draft while the group is live. Revocation must
+    # withdraw both selected ports without activating even one pending rule.
+    local draft_id
+    firewall_test::change profiles::dispatch rule-add office 9003 tcp 192.168.77.0/24 octolan0 0
+    draft_id=$(profiles::get office firewall | jq -er '.rules[] | select(.port==9003) | .id')
+    access::list office | jq -e '(.ready|not) and any(.rules[]; .ports=="80,443" and .state=="active") and
+        any(.rules[]; .ports=="9003" and .state=="pending")' >/dev/null
     firewall_test::change access::dispatch revoke office "$web_group"
+    firewall_test::probe blocked octolan 4 192.168.77.2 192.168.77.1 9003
+    firewall_test::change profiles::dispatch rule-remove office "$draft_id"
     firewall_test::assert_ready
     firewall_test::web_scope blocked
     firewall_test::probe allowed octolan 4 192.168.77.2 192.168.77.1 9000

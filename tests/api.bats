@@ -506,3 +506,46 @@ setup() {
     grep -Fx "revoke 7 $token office forget" "$TEST_CALLS"
     run ! grep -F 'unexpected full refresh' "$TEST_CALLS"
 }
+
+@test 'restore decisions distinguish cancellation, interrupted restoration and missing verification' {
+    local scenario
+    profiles::restore() {
+        CORE_PARTIAL=false
+        core::confirm 'Restore settings?' || return 3
+        case "$scenario" in
+            refused) return 1 ;;
+            earlier)
+                CORE_PARTIAL=true
+                core::record 'PROFILE restore firewall'
+                ;;
+            unverified)
+                CORE_PARTIAL=true
+                return 5
+                ;;
+        esac
+        core::confirm 'Restore this specific baseline?' || return 3
+    }
+    scenario=decline
+    run api::main profile restore network <<<$'1 yes\n2 no'
+    [ "$status" -eq 3 ]
+    jq -e -s '.[-1].success == false' <<<"$output"
+    grep -qx 'record DECLINED' "$TEST_CALLS"
+    run ! grep -q 'FAILED' "$TEST_CALLS"
+    : >"$TEST_CALLS"
+    run api::main profile restore network <<<$'1 yes\n1 no'
+    [ "$status" -ne 3 ]
+    run ! grep -q 'DECLINED' "$TEST_CALLS"
+    scenario=earlier
+    run api::main profile restore <<<$'1 yes\n2 no'
+    [ "$status" -eq 4 ]
+    grep -qx 'record PROFILE restore firewall' "$TEST_CALLS"
+    grep -q '^record PARTIAL.*declined' "$TEST_CALLS"
+    scenario=refused
+    run api::main profile restore network <<<'1 yes'
+    [ "$status" -eq 6 ]
+    grep -q '^record FAILED before' "$TEST_CALLS"
+    scenario=unverified
+    run api::main profile restore services <<<'1 yes'
+    [ "$status" -eq 5 ]
+    grep -q '^record UNVERIFIED' "$TEST_CALLS"
+}

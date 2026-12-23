@@ -284,6 +284,22 @@ cups.service'
     [[ $output == *'SYSTEM <access> <revoke> <home> <g123-4-5>' ]]
 }
 
+@test 'revoke menu uses verified live choices independently of pending edits' {
+    cli::system() {
+        if [[ $1 == access && $2 == list ]]; then
+            printf '%s\n' '{"profile":"home","ready":false,"summary":"Draft pending","rules":[
+              {"id":"g9-4-5","label":"SSH","state":"pending","source":"any","interface":"any"},
+              {"id":"g123-4-5","label":"Web","state":"active","source":"192.0.2.0/24","interface":"enp3s0"}]}'
+        else
+            printf 'SYSTEM %s\n' "$*"
+        fi
+    }
+    run cli::access_menu <<<'3
+1'
+    [ "$status" -eq 0 ]
+    [[ $output == *'SYSTEM access revoke home g123-4-5' ]]
+}
+
 @test 'cancelling access menu never dispatches a mutation' {
     cli::system() {
         [[ $1 == access && $2 == list ]] || {

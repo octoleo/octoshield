@@ -72,6 +72,12 @@ If automatic repair reports a conflict, use the transaction instructions below a
 
 Version 1.1 keeps 1.0.0 policies as they are until you explicitly adopt a profile. The profile selector is desired configuration; the live indicators report what was actually observed. A partial or failed switch can leave different areas in different states. Read each result before retrying. The observer deliberately does not treat a successful command as proof that all protections match.
 
+**Switch incomplete** records progress separately from individual overrides. For example, if networking fails after firewall and USB succeed, services and monitoring keep their previous assignments and are marked skipped. The switch remains visible after reopening the application.
+
+1. Inspect the affected control and resolve the reported conflict or missing evidence.
+2. To continue, apply the same profile again. OctoShield rechecks completed controls and reviews only unfinished steps. If a completed control no longer verifies, inspect that control first.
+3. To recover just one control, review its individual assignment or original baseline. A successful individual reassignment to another profile or restoration removes that control from the pending retry. Selecting a different global profile starts a new switch.
+
 Use `octoshield profile show NAME` to inspect saved choices and `octoshield profile apply NAME CONTROL` to change only one area. Saved edits are pending until applied. `octoshield profile restore CONTROL` restores that area's captured pre-profile baseline; `octoshield profile restore` attempts available baselines for all managed areas after review. USB restoration returns to the retained pre-profile authorization policy, not to unrestricted USB. Existing active connections are not forcibly terminated by firewall switching.
 
 Profiles and original-control snapshots live privately beneath `/var/lib/octoshield/profiles`; USB profile policies live beneath `/var/lib/octoshield/usb`. They are root-owned data and are not shell scripts. Do not delete them as a first troubleshooting step. Package updates and removal retain them. Baselines capture the state before profile management; for an existing 1.0.0 user, that may already be the hardened conference configuration, not an older office configuration that was never saved.
@@ -96,7 +102,7 @@ Timed firewall permissions are runtime-only and stop permitting new connections 
 
 Before 1.3.3, the firewall verifier required UFW to display `deny (routed)`. UFW normally displays `disabled (routed)` when IP forwarding is disabled, including on ordinary laptops with the correct configured DROP policy. This could mark a successfully applied firewall as failed. Version 1.3.3 accepts that display only when the configured defaults and actual IPv4/IPv6 input paths and default policies also verify. Other native failures remain possible; inspect the saved action history and the new native finding to determine the cause on your machine. This distinction follows [UFW's default-policy reporting implementation](https://sources.debian.org/src/ufw/0.36.2-9/src/backend.py).
 
-After installing the updated package and reopening the app, select **Overview → Review & recover**, or open **Access & exceptions → Firewall status and recovery**. The section identifies the selected saved profile, its recorded assignment, the last result and the current native finding. Permission actions remain unavailable while recovery is needed. Recovery and inspection preserve your pending service, network and duration choices.
+After installing the updated package and reopening the app, select **Overview → Review & recover**, or open **Access & exceptions → Firewall status and recovery**. The section identifies the selected saved profile, its recorded assignment, the last result and the current native finding. New grants and edits require a ready firewall. A verified live permission can still be withdrawn with a pending draft or an unavailable observer. If closure is unconfirmed, inspect the actual rules before retrying. Applying the whole profile can activate pending edits. Recovery and inspection preserve your pending service, network and duration choices.
 
 Choose the action matching the displayed evidence:
 
@@ -122,6 +128,17 @@ After recovery succeeds, review your network permission separately. For HTTP and
 Unsafe or missing baseline data, modified UFW hooks and unsupported native input rules are preserved for manual inspection. The application does not replace recovery evidence, erase a failure, or approve a configuration it cannot safely preview simply to enable a button. Preserve `/var/lib/octoshield/profiles` and the relevant transaction. Do not use `ufw reset` or delete profile records as a generic workaround; the targeted restoration guidance below remains available when automatic recovery cannot verify the saved state.
 
 ## Operations and automatic recovery
+
+The CLI and desktop helper use the same private transaction record. Check the individual steps as well as the final result. A declined preview keeps the previous result for that control, including any earlier failure.
+
+| Result | Exit code | What to do |
+| --- | --- | --- |
+| Declined | 3 | The reviewed step was declined. No retry is required. |
+| Partial | 4 | Check what changed before the stop. Earlier changes can remain in effect, including when a later step was declined. |
+| Unverified | 5 | Inspect the current native settings. The requested outcome could not be confirmed. |
+| Failed before changes | 6 | Correct the reported problem and review the request again. |
+
+Other nonzero results can indicate a failed command, an invalid request or missing evidence. A missing completion record alone cannot establish what changed.
 
 From 1.2.2, ordinary background observation no longer makes Apply immediately fail with “Another OctoShield operation is running.” A requested change closes admission to new readers, reports that it is waiting, and lets existing inspections finish before entering the normal review and confirmation flow. You do not need to keep retrying. No policy changes begin while the helper is waiting for the lock.
 

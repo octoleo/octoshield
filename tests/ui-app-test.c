@@ -108,6 +108,7 @@ static int refresh_session_fixture(void)
     fputs("{\"type\":\"ready\"}\n", stdout); fflush(stdout);
     char line[8192];
     guint count = 0;
+    gboolean saved = FALSE;
     while (fgets(line, sizeof(line), stdin) != NULL) {
         g_autoptr(JsonParser) parser = json_parser_new();
         if (!json_parser_load_from_data(parser, line, -1, NULL)) return 70;
@@ -131,6 +132,20 @@ static int refresh_session_fixture(void)
             json_generator_set_root(generator, node);
             g_autofree gchar *json = json_generator_to_data(generator, NULL);
             fixture_text_event("data", id, json);
+        } else if (g_str_equal(kind, "profile") && g_str_equal(command, "create")) {
+            if (g_strcmp0(json_array_get_string_element(args, 2), "travel") ||
+                g_strcmp0(json_array_get_string_element(args, 3), "office")) return 73;
+        } else if (g_str_equal(kind, "profile") && g_str_equal(command, "show")) {
+            if (g_strcmp0(json_array_get_string_element(args, 2), "travel")) return 74;
+            fixture_text_event("log", id, saved ?
+                "{\"id\":\"travel\",\"services\":{\"printing\":\"disabled\"}}" :
+                "{\"id\":\"travel\",\"services\":{\"printing\":\"baseline\"}}");
+        } else if (g_str_equal(kind, "profile") && g_str_equal(command, "set")) {
+            if (g_strcmp0(json_array_get_string_element(args, 2), "travel") ||
+                g_strcmp0(json_array_get_string_element(args, 3), "services.printing") ||
+                g_strcmp0(json_array_get_string_element(args, 4), "disabled") || json_array_get_length(args) != 6 ||
+                g_strcmp0(json_array_get_string_element(args, 5), "baseline")) return 75;
+            saved = TRUE;
         } else if (g_str_equal(kind, "profile") && g_str_equal(command, "apply")) {
             fixture_text_event("log", id, "Fixture failed network change; refresh its actual state.");
             success = FALSE;
@@ -236,10 +251,15 @@ static int fixture(const char *name)
         const gchar *state = g_str_equal(name, "failure-before-change") ? ",\"change_started\":false" :
                              g_str_equal(name, "failure-after-change") ? ",\"change_started\":true" :
                              g_str_equal(name, "failure-invalid-state") ? ",\"change_started\":\"false\"" :
-                             g_str_equal(name, "failure-invalid-after-done") ? ",\"change_started\":false" : "";
+                             g_str_equal(name, "failure-invalid-after-done") ? ",\"change_started\":false" :
+                             g_str_equal(name, "failure-unknown-state") ? "" : ",\"change_started\":true";
         printf("{\"type\":\"done\",\"success\":false%s}\n", state);
         if (g_str_equal(name, "failure-invalid-after-done"))
             fputs("{\"type\":\"log\",\"text\":\"unexpected event after completion\"}\n", stdout);
+        if (g_str_equal(name, "failure-declined")) return 3;
+        if (g_str_equal(name, "failure-partial")) return 4;
+        if (g_str_equal(name, "failure-unverified")) return 5;
+        if (g_str_equal(name, "failure-no-change")) return 6;
         return 1;
     }
     if (g_str_equal(name, "prompts")) {
@@ -368,6 +388,21 @@ static void test_observed_status_and_overrides(void)
     g_assert_null(test_app.operation);
     g_assert_null(test_app.preview);
     JsonObject *root = json_node_get_object(json_parser_get_root(parser));
+    JsonObject *steps = json_object_new();
+    json_object_set_string_member(steps, "firewall", "unverified");
+    json_object_set_string_member(steps, "network", "skipped");
+    json_object_set_object_member(object_member(root, "profiles"), "switch", steps);
+    render_status(&test_app, root);
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_title), "Switch incomplete"));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "Firewall unverified"));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "Network skipped"));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "conference"));
+    json_object_set_string_member(steps, "usb", "skipped");
+    render_status(&test_app, root);
+    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Needs attention");
+    JsonObject *live_usb = object_member(object_member(root, "controls"), "usb");
+    render_usb_rows(&test_app, live_usb, root);
+    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Needs attention");
     json_object_set_boolean_member(object_member(root, "profiles"), "available", FALSE);
     render_status(&test_app, root);
     g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Unknown");
@@ -475,7 +510,8 @@ static void test_profile_choice_freshness(void)
         if (g_str_equal(g_ptr_array_index(test_app.profile_ids, i), "home")) gtk_drop_down_set_selected(test_app.edit_profile, i);
     GtkDropDown *automatic = g_hash_table_lookup(test_app.setting_choices, "network.autoconnect");
     GtkDropDown *ssh = g_hash_table_lookup(test_app.setting_choices, "services.ssh");
-    Operation operation = {.app = &test_app, .title = "Inspect profile configuration"};
+    Operation operation = {.app = &test_app, .title = "Inspect profile configuration",
+                           .profile_target = "home", .editor_revision = test_app.editor_revision};
     test_app.operation = &operation;
     const char *known = "{\"id\":\"home\",\"network\":{\"autoconnect\":true},\"services\":{\"ssh\":\"enabled\"}}";
     handle_data_log(&test_app, known);
@@ -527,7 +563,11 @@ static void receive_data_chunks(Operation *operation, const char *json)
 
 static void test_large_data_records(void)
 {
-    Operation operation = {.app = &test_app, .title = "Inspect profile configuration", .review = g_string_new(NULL), .data_output = g_string_new(NULL)};
+    guint office;
+    g_assert_true(g_ptr_array_find_with_equal_func(test_app.profile_ids, "office", g_str_equal, &office));
+    gtk_drop_down_set_selected(test_app.edit_profile, office);
+    Operation operation = {.app = &test_app, .title = "Inspect profile configuration", .review = g_string_new(NULL),
+                           .data_output = g_string_new(NULL), .profile_target = "office", .editor_revision = test_app.editor_revision};
     test_app.operation = &operation;
     GString *profile = g_string_new("{\"id\":\"office\",\"name\":\"Office\",\"firewall\":{\"rules\":[");
     for (guint i = 0; i < 80; i++)
@@ -748,6 +788,23 @@ static void test_failure_change_state(void)
             g_assert_null(strstr(text, "No protection changes were started."));
             g_assert_nonnull(strstr(text, "Earlier confirmed changes may still be in effect"));
         }
+    }
+}
+
+static void test_operation_outcomes(void)
+{
+    const struct { const gchar *fixture; const gchar *summary; } cases[] = {
+        {"failure-declined", "Review declined"},
+        {"failure-partial", "Operation incomplete"},
+        {"failure-unverified", "Change unverified"},
+        {"failure-no-change", "Operation failed before changes"}
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        launch_fixture(cases[i].fixture);
+        drain_operation(FALSE);
+        g_assert_cmpstr(gtk_label_get_text(test_app.activity), ==, cases[i].summary);
+        g_autofree gchar *text = log_text();
+        g_assert_null(strstr(text, "Operation completed successfully."));
     }
 }
 
@@ -1175,6 +1232,7 @@ static void test_access_rows_and_edit(void)
     g_assert_nonnull(strstr(adw_action_row_get_subtitle(ADW_ACTION_ROW(row)), "Active · 80,443/tcp"));
     g_assert_true(widget_has_label_text(row, "Edit")); g_assert_true(widget_has_label_text(row, "Revoke"));
     AccessRule *binding = g_object_get_data(G_OBJECT(row), "access-rule");
+    gtk_drop_down_set_selected(test_app.access_duration, 1);
     access_edit_clicked(NULL, binding);
     g_assert_cmpstr(test_app.access_edit_id, ==, "g123-456-789");
     g_assert_true(gtk_widget_get_visible(test_app.access_custom));
@@ -1183,10 +1241,30 @@ static void test_access_rows_and_edit(void)
     g_auto(GStrv) args = access_arguments(&test_app, &error);
     g_assert_no_error(error); g_assert_cmpstr(args[1], ==, "update");
     g_assert_cmpstr(args[3], ==, "g123-456-789"); g_assert_cmpstr(args[4], ==, "80,443");
+    g_assert_cmpstr(args[8], ==, "0");
+    json_object_set_int_member(binding->rule, "expires_at", g_get_real_time() / G_USEC_PER_SEC + 3599);
+    access_edit_clicked(NULL, binding);
+    g_auto(GStrv) timed = access_arguments(&test_app, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(timed[8], ==, "keep");
+    gtk_drop_down_set_selected(test_app.access_duration, 3);
     access_cancel_edit(NULL, &test_app);
     g_assert_null(test_app.access_edit_id);
+    g_assert_cmpstr(gtk_editable_get_text(test_app.access_ports), ==, "");
+    g_assert_cmpstr(gtk_editable_get_text(test_app.access_source), ==, "");
+    g_assert_cmpstr(gtk_editable_get_text(test_app.access_interface), ==, "");
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_preset), ==, 0);
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_scope), ==, 0);
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_duration), ==, 1);
     g_assert_true(gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules)) == row);
     JsonObject *root = json_node_get_object(json_parser_get_root(parser));
+    access_fixture_recovery(root, "pending", FALSE);
+    json_object_set_string_member(object_member(root, "recovery"), "last_result", "applied");
+    g_assert_true(show_access(&test_app, root));
+    row = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules));
+    binding = g_object_get_data(G_OBJECT(row), "access-rule");
+    g_assert_true(gtk_widget_get_sensitive(binding->revoke));
+    g_assert_false(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_submit)));
     json_object_set_string_member(root, "profile", "missing-custom-profile");
     access_fixture_recovery(root, "ready", TRUE);
     g_assert_false(show_access(&test_app, root));
@@ -1198,6 +1276,7 @@ static void test_access_rows_and_edit(void)
     json_object_set_string_member(root, "profile", "home");
     access_fixture_recovery(root, "ready", TRUE);
     g_assert_true(show_access(&test_app, root));
+    gtk_drop_down_set_selected(test_app.access_scope, 2);
     g_auto(GStrv) refreshed = access_arguments(&test_app, &error);
     g_assert_no_error(error); g_assert_nonnull(refreshed);
     g_assert_cmpstr(refreshed[1], ==, "allow");
@@ -1415,6 +1494,53 @@ static void refresh_test_close(void)
     update_actions(&test_app);
 }
 
+static void test_profile_copy_target(void)
+{
+    select_page(&test_app, "overview");
+    refresh_test_open();
+    guint office;
+    g_assert_true(g_ptr_array_find_with_equal_func(test_app.profile_ids, "office", g_str_equal, &office));
+    gtk_drop_down_set_selected(test_app.edit_profile, office);
+    g_assert_false(gtk_widget_get_sensitive(test_app.profile_delete));
+    const char *invalid[] = {"office", "legacy", "unmanaged", "Travel", "-test", "abcdefghijklmnopqrstuvwxyz1234567"};
+    for (guint i = 0; i < G_N_ELEMENTS(invalid); i++) {
+        gtk_editable_set_text(test_app.profile_name, invalid[i]);
+        g_assert_false(gtk_widget_get_sensitive(test_app.profile_create));
+        g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.profile_issue)));
+    }
+    gtk_editable_set_text(test_app.profile_name, "travel");
+    g_assert_true(gtk_widget_get_sensitive(test_app.profile_create));
+    g_signal_emit_by_name(test_app.profile_create, "clicked");
+    g_assert_nonnull(test_app.operation);
+    /* The real helper refreshes the status catalog before signaling completion. */
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser, "[{\"id\":\"conference\"},{\"id\":\"public\"},{\"id\":\"office\"},{\"id\":\"home\"},{\"id\":\"travel\"}]", -1, NULL));
+    update_catalog(&test_app, json_node_get_array(json_parser_get_root(parser)));
+    refresh_test_drain();
+    g_assert_cmpstr(selected_profile(&test_app, test_app.edit_profile), ==, "travel");
+    GtkDropDown *printing = g_hash_table_lookup(test_app.setting_choices, "services.printing");
+    g_assert_cmpuint(gtk_drop_down_get_selected(printing), ==, 2);
+    gtk_drop_down_set_selected(printing, 1);
+    ProfileBinding binding = {.app = &test_app, .command = PROFILE_SET, .profile = test_app.edit_profile,
+                              .key = "services.printing", .choice = printing};
+    profile_clicked(NULL, &binding);
+    refresh_test_drain();
+    binding.command = PROFILE_SHOW;
+    profile_clicked(NULL, &binding);
+    refresh_test_drain();
+    g_assert_cmpuint(gtk_drop_down_get_selected(printing), ==, 1);
+    profile_clicked(NULL, &binding);
+    gtk_drop_down_set_selected(test_app.edit_profile, 2);
+    refresh_test_drain();
+    g_assert_null(strstr(gtk_label_get_text(test_app.profile_details), "Saved profile: travel"));
+    gtk_drop_down_set_selected(test_app.edit_profile, 4);
+    g_assert_true(json_parser_load_from_data(parser, "[{\"id\":\"conference\"},{\"id\":\"public\"},{\"id\":\"office\"},{\"id\":\"home\"}]", -1, NULL));
+    update_catalog(&test_app, json_node_get_array(json_parser_get_root(parser)));
+    g_assert_null(selected_profile(&test_app, test_app.edit_profile));
+    g_assert_cmpuint(gtk_drop_down_get_selected(printing), ==, 3);
+    refresh_test_close();
+}
+
 static void test_details_immediate_collapse(void)
 {
     g_assert_null(test_app.operation);
@@ -1593,6 +1719,7 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/status/device-and-update-models", test_data_models);
     g_test_add_func("/ui/status/profile-choice-freshness", test_profile_choice_freshness);
     g_test_add_func("/ui/status/large-profile-and-device-records", test_large_data_records);
+    g_test_add_func("/ui/status/profile-copy-target", test_profile_copy_target);
     g_test_add_func("/ui/access/guided-web-and-physical-networks", test_guided_access_and_connections);
     g_test_add_func("/ui/access/ambiguous-networks-and-unknown-privacy", test_ambiguous_network_and_privacy);
     g_test_add_func("/ui/access/inline-rules-and-atomic-edit", test_access_rows_and_edit);
@@ -1610,6 +1737,7 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/process/exit-without-done-fails", test_missing_done);
     g_test_add_func("/ui/process/done-with-bad-exit-fails", test_exit_mismatch);
     g_test_add_func("/ui/process/failure-change-state", test_failure_change_state);
+    g_test_add_func("/ui/process/operation-outcomes", test_operation_outcomes);
     g_test_add_func("/ui/process/bounded-oversized-event", test_oversize);
     g_test_add_func("/ui/process/correlated-prompts-and-visible-review", test_confirmations);
     g_test_add_func("/ui/refresh/immediate-details-collapse-after-output", test_details_immediate_collapse);

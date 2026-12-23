@@ -173,6 +173,8 @@ test::reject_privileged() {
     test::privileged_parity access allow home 80,443 tcp 192.168.1.0/24 wlan0 60
     test::privileged_parity access update home g123-4-56 80,443 tcp 2001:db8::/64 eth0 10080
     test::privileged_parity access update office r123-4-56 22 tcp any any 0
+    test::privileged_parity access update office r123-4-56 22 tcp any any keep
+    test::reject_privileged access allow office 22 tcp any any keep
     test::privileged_parity access revoke home g123-4-56
     test::privileged_parity access revoke home r123-4-56
 }

@@ -90,7 +90,8 @@ setup() {
 
 @test 'declining the exact helper confirmation never invokes a native profile change' {
     run api::main profile apply conference <<<'1 no'
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 3 ]
+    grep -q ' DECLINED$' "$CORE_STATE"/backups/*/actions.log
     jq -e -s '([.[] | select(.type == "confirm")] | length) == 1 and .[-1].success == false' <<<"$output"
     [ ! -e "$CORE_STATE/profiles/state.json" ]
     run grep -E '^apply ' "$TEST_CALLS"
@@ -100,12 +101,15 @@ setup() {
 @test 'failed global switch publishes a partial result even when a native probe is green' {
     TEST_FAIL_CONTROL=usb
     run api::main profile apply conference <<<'1 yes'
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 4 ]
+    grep -q ' PARTIAL exit=' "$CORE_STATE"/backups/*/actions.log
     jq -e -s '.[-1] == {type:"done",success:false,change_started:true}' <<<"$output"
     jq -e '.global == "conference" and .active.firewall == "conference" and .active.usb == "unmanaged" and .results.usb.status == "failed"' "$CORE_STATE/profiles/state.json"
     run status::read
     [ "$status" -eq 0 ]
-    jq -e '.controls.usb.state == "partial" and .profiles.results.usb.status == "failed" and .profiles.overrides.usb == "unmanaged"' <<<"$output"
+    jq -e '.controls.usb.state == "partial" and .profiles.results.usb.status == "failed" and .profiles.overrides == {}
+        and .profiles.switch == {firewall:"verified",usb:"failed",network:"skipped",services:"skipped",monitor:"skipped"}
+        and .controls.network.state == "partial"' <<<"$output"
     run grep -E '^apply (network|services|monitor) ' "$TEST_CALLS"
     [ "$status" -eq 1 ]
 }
@@ -168,4 +172,53 @@ setup() {
     run profiles::expiry_due
     [ "$status" -ne 0 ]
     jq -e '.results.firewall.status == "applied" and .profiles.office.firewall.rules == []' "$CORE_STATE/profiles/state.json"
+}
+
+@test 'declining a later restore preview retains earlier completed steps across another inspection' {
+    run api::main profile apply office <<<'1 yes'
+    [ "$status" -eq 0 ]
+    local previous
+    previous=$(profiles::state | jq -c '.results.network')
+    profile_controls::restore() {
+        if [[ $1 == firewall || $1 == network ]]; then
+            core::confirm "Restore $1?" || return 3
+        fi
+        rm -f -- "$TEST_NATIVE/$1"
+        core::record "PROFILE restore $1"
+    }
+    run api::main profile restore <<<$'1 yes\n2 no'
+    [ "$status" -eq 3 ]
+    [ -e "$TEST_NATIVE/firewall" ]
+    run api::main profile restore <<<$'1 yes\n2 yes\n3 no'
+    [ "$status" -eq 4 ]
+    [ ! -e "$TEST_NATIVE/firewall" ]
+    [ ! -e "$TEST_NATIVE/usb" ]
+    [ -e "$TEST_NATIVE/network" ]
+    [ -e "$TEST_NATIVE/services" ]
+    [ "$(profiles::state | jq -c '.results.network')" = "$previous" ]
+    grep -q ' PARTIAL later step declined' "$CORE_STATE"/backups/*/actions.log
+    status::read | jq -e '.profiles.assignments.firewall=="unmanaged" and
+        .profiles.assignments.usb=="unmanaged" and .profiles.assignments.network=="office"'
+}
+
+@test 'terminal restore preserves declined and partial results and releases the operation lock' {
+    source "$BATS_TEST_DIRNAME/../src/lib/cli.sh"
+    core::require_local() { :; }
+    profiles::restore() {
+        CORE_DECLINED=true
+        CORE_PARTIAL=$earlier
+        return 3
+    }
+    local earlier=false result=0
+    cli::system profile restore network >"$TEST_CALLS" 2>&1 || result=$?
+    [ "$result" -eq 3 ]
+    [ -z "$CORE_TRANSACTION" ]
+    grep -q 'Review declined' "$TEST_CALLS"
+    earlier=true
+    cli::system profile restore >>"$TEST_CALLS" 2>&1 || result=$?
+    [ "$result" -eq 4 ]
+    [ -z "$CORE_TRANSACTION" ]
+    grep -q 'Earlier changes remain in effect' "$TEST_CALLS"
+    grep -q ' DECLINED$' "$CORE_STATE"/backups/*/actions.log
+    grep -q ' PARTIAL later step declined' "$CORE_STATE"/backups/*/actions.log
 }

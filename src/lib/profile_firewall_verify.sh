@@ -436,7 +436,8 @@ profile_firewall::_inactive() {
 # when the collector is stopped or the application has been uninstalled.
 # The caller owns the operation lock and has just reloaded the permanent policy.
 profile_firewall::temporary_apply() {
-    local config=$1 port protocol source interface expires stop now family chain executable failed=0
+    local config=$1 port protocol source interface expires stop now family chain executable failed=0 action=-A
+    [[ ${2-} != delete ]] || action=-D
     local -a args=()
     profile_firewall::_validate_config "$config" || return 1
     now=$(date +%s) || return 1
@@ -461,7 +462,7 @@ profile_firewall::temporary_apply() {
                 executable=ip6tables
                 chain=ufw6-user-input
             fi
-            args=(-w 5 -A "$chain")
+            args=(-w 5 "$action" "$chain")
             [[ $source == any ]] || args+=(-s "$source")
             [[ $interface == any ]] || args+=(-i "$interface")
             args+=(-p "$protocol" --dport "$port" -m time --datestop "$stop" -j ACCEPT)
@@ -472,6 +473,8 @@ profile_firewall::temporary_apply() {
         done
     done < <(jq -r '.rules[] | [.port,.protocol,.source,.interface,.expires_at]|@tsv' <<<"$config")
     if ((failed)); then
+        # Withdrawal never reloads UFW or reopens another timed grant.
+        [[ $action == -A ]] || return 1
         # Narrow back to permanent grants if one address family failed. Never
         # leave a successful first-family addition looking like a full success.
         if ! LC_ALL=C ufw reload; then

@@ -119,7 +119,7 @@ profile_cli::menu() {
                 result=2
                 ;;
         esac
-        ((result == 0)) || core::log 'The operation was cancelled or failed. Review the result above.'
+        ((result == 0)) || core::log 'Review the operation result above.'
         printf '\nPress Enter to return to profiles. ' >/dev/tty || return 1
         IFS= read -r _ </dev/tty || return 0
     done

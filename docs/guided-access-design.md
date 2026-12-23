@@ -29,8 +29,14 @@ the actual IPv4 and IPv6 input paths and permissions.
 
 The Access & exceptions page places firewall status and recovery above the
 permission form. It identifies the selected saved profile, the recorded
-assignment, the previous result and a concrete recovery action. Allow, update
-and revoke remain unavailable until inspection establishes readiness. A failed
+assignment, the previous result and a concrete recovery action. Allow and update
+require the selected profile to be ready. Pending edits and a stopped status
+observer do not hide verified live permissions. Revoke uses a separate check
+of the assigned profile, its last applied policy and both native rule families.
+It removes only the selected group, preserves unrelated drafts and deadlines,
+and verifies remaining rules. A failed check leaves closure unconfirmed.
+Editing a temporary grant keeps its original deadline by default. The CLI
+accepts `keep` in place of minutes for `access update` only. A failed
 dashboard indicator links directly to this recovery section. Inspection and
 recovery preserve the pending permission for a separate review afterward.
 
