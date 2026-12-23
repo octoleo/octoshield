@@ -346,3 +346,37 @@ setup() {
     profiles::restore network
     jq -e 'all(.[];.autoconnect=="yes")' "$NET"
 }
+
+@test 'declining the final network preview preserves the last result and native state' {
+    connections::set "$UUID" autoconnect false >/dev/null
+    local saved baseline current
+    saved=$(profiles::state)
+    baseline=$(profile_controls::_read network)
+    current=$(cat "$NET")
+    : >"$CALLS"
+    core::confirm() { [[ $* != 'Restore these saved NetworkManager settings?' ]]; }
+    run profiles::restore network
+    [ "$status" -eq 3 ]
+    [ "$(profiles::state)" = "$saved" ]
+    [ "$(profile_controls::_read network)" = "$baseline" ]
+    [ "$(cat "$NET")" = "$current" ]
+    [ ! -s "$CALLS" ]
+}
+
+@test 'network restore rechecks the reviewed baseline before writing' {
+    connections::set "$UUID" autoconnect false >/dev/null
+    local current
+    current=$(cat "$NET")
+    : >"$CALLS"
+    core::confirm() {
+        if [[ $* == 'Restore these saved NetworkManager settings?' ]]; then
+            local file="$CORE_STATE/profiles/controls/network.json"
+            jq '.before.connections[0].autoconnect="no"' "$file" >"$file.tmp" && cat "$file.tmp" >"$file"
+        fi
+    }
+    run profiles::restore network
+    [ "$status" -ne 0 ]
+    [ "$(cat "$NET")" = "$current" ]
+    [ -e "$CORE_STATE/profiles/controls/network.json" ]
+    run ! grep -q '^nmcli ' "$CALLS"
+}

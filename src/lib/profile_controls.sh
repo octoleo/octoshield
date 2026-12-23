@@ -496,9 +496,9 @@ profile_controls::_restore_native() {
             .connections|=map(. as $connection | ([$baseline.connections[]|select(.uuid==$connection.uuid)][0]//$connection))' <<<"$current") || return 1
         profile_controls::_network_changes "$current" "$restore_expected" || return 1
         core::log 'Restore the displayed saved settings. Connections absent from the baseline are retained; deleted connections are not recreated. Active connections are not reconnected.'
-        core::confirm 'Restore these saved NetworkManager settings?' || return 1
-        [[ $(profile_controls::_network_snapshot) == "$current" ]] || {
-            core::die 'Network settings changed during restore review. Refresh and review again.'
+        core::confirm 'Restore these saved NetworkManager settings?' || return 3
+        [[ $(profile_controls::_read network) == "$saved" && $(profile_controls::_network_snapshot) == "$current" ]] || {
+            core::die 'Network settings or the recovery baseline changed during review. Refresh and review again.'
             return 1
         }
     fi
