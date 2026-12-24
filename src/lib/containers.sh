@@ -239,7 +239,7 @@ containers::_context() {
     # Retain the address families actually published by Docker. An implicit
     # wildcard commonly creates both IPv4 and IPv6 bindings; keep both usable
     # locally rather than silently dropping existing ::1 access.
-    ports=$(jq -c --argjson inspect "$inspect" '[.[] as $port | ($inspect.NetworkSettings.Ports[($port.target|tostring)+"/"+($port.protocol//"tcp")] | map(if (.HostIp|contains(":")) then "::1" else "127.0.0.1" end) | unique)[] as $host | $port + {host_ip:$host}] | unique' <<<"$ports") || return 1
+    ports=$(jq -c --argjson inspect "$inspect" '[.[] as $port | ($inspect.NetworkSettings.Ports[($port.target|tostring)+"/"+($port.protocol//"tcp")] | map(select(.HostPort==($port.published|tostring)) | if (.HostIp|contains(":")) then "::1" else "127.0.0.1" end) | unique)[] as $host | $port + {host_ip:$host}] | unique' <<<"$ports") || return 1
     jq -cn --argjson context "$context" --argjson config "$config" --argjson ports "$ports" --arg image "$image" --argjson inspect "$inspect" '$context + {config:$config,ports:$ports,image:$image,inspect:$inspect,override_path:($context.directory+"/.octoshield/"+$context.service+".local.yaml"),snapshot_path:($context.directory+"/.octoshield/"+$context.service+".reviewed.json")}'
 }
 
@@ -262,7 +262,15 @@ containers::plan() {
     context=$(containers::_context "$1") || return 1
     token=$(containers::_token "$context") || return 1
     command=$(containers::_command "$context") || return 1
-    result=$(jq -cn --argjson context "$context" --arg token "$token" --arg command "$command" '{kind:"container-plan",id:$context.id,token:$token,title:("Bind "+$context.service+" ports to localhost"),summary:"Recreate only this service with its current image and ports bound to localhost. Mounted volumes are retained; active connections stop briefly and unmounted container-layer changes are replaced.",project:$context.project,service:$context.service,sources:$context.sources,ports:$context.ports,override_path:$context.override_path,snapshot_path:$context.snapshot_path,command:$command,warning:"Include the generated override in future deployments; original files alone can expose ports again. A private resolved snapshot may contain environment values. This verifies published host bindings; custom firewall/routing paths remain outside this check."}') || return 1
+    result=$(jq -cn --argjson context "$context" --arg token "$token" --arg command "$command" '
+        def address: if contains(":") then "["+.+"]" elif .=="" then "all addresses" else . end;
+        {kind:"container-plan",id:$context.id,token:$token,title:("Bind "+$context.project+" / "+$context.service+" ports to localhost"),
+         summary:"Remote clients will lose access through these ports. Recreating this service interrupts local clients, keeps mounted volumes and replaces unmounted changes. Other services and routing stay unchanged.",
+         project:$context.project,service:$context.service,sources:$context.sources,ports:$context.ports,
+         current:([$context.inspect.NetworkSettings.Ports|to_entries[]|.key as $port|(.value//[])[]|(.HostIp|address)+":"+.HostPort+" → "+$port]|sort),
+         proposed:([$context.ports[]|(.host_ip|address)+":"+(.published|tostring)+" → "+(.target|tostring)+"/"+(.protocol//"tcp")]|sort),
+         override_path:$context.override_path,snapshot_path:$context.snapshot_path,command:$command,
+         warning:"Include the generated override in future deployments. The original files alone can expose ports again. Applied configuration may contain secrets. Keep it private. It cannot restore the original state. Verification covers published host bindings only."}') || return 1
     ((${#result} <= 4000)) || {
         core::die 'This project has too much configuration detail for a safe interactive repair. Use the displayed source guidance instead.'
         return 1
@@ -303,7 +311,7 @@ containers::localize() (
         core::die 'A local override already exists. Review it in your Compose project instead of overwriting it.'
         return 1
     }
-    core::confirm "Restrict $service to this computer? This briefly recreates only that service, retains mounted volumes and pins its current image. Unmounted container-layer changes are replaced. Include $destination in future deployments; original files can expose ports again. A private resolved snapshot is retained at $snapshot. No other service will be restarted." || return 1
+    core::confirm "Restrict $(jq -r .project <<<"$context") / $service to this computer? Remote clients lose access through these ports. Only this service restarts, retaining mounted volumes and its current image. Unmounted changes are lost. Include $destination in future deployments. Applied configuration at $snapshot may contain secrets and cannot restore the original state." || return 1
     current=$(containers::_context "$id") || return 1
     [[ $(containers::_token "$current") == "$token" ]] || {
         core::die 'The service changed while confirmation was open. Refresh the plan before retrying.'
@@ -356,7 +364,7 @@ containers::localize() (
     new_id=$(containers::_compose "$snapshot_context" -f "$destination" ps --all --quiet "$service") || return 1
     [[ $new_id =~ ^[a-f0-9]{64}$ ]] || return 1
     actual=$(containers::_docker inspect --type container "$new_id") || return 1
-    jq -e --arg image "$(jq -r .image <<<"$context")" 'length == 1 and .[0].State.Running and .[0].Image == $image and ([.[0].NetworkSettings.Ports | .[]? // [] | .[] | .HostIp] as $binds | ($binds | length > 0) and all($binds[]; . == "127.0.0.1" or . == "::1"))' <<<"$actual" >/dev/null || {
+    jq -e --arg new_id "$new_id" --arg image "$(jq -r .image <<<"$context")" 'length == 1 and .[0].Id == $new_id and .[0].State.Running and .[0].Image == $image and ([.[0].NetworkSettings.Ports | .[]? // [] | .[] | .HostIp] as $binds | ($binds | length > 0) and all($binds[]; . == "127.0.0.1" or . == "::1"))' <<<"$actual" >/dev/null || {
         core::die "The recreated service did not verify as running with localhost-only bindings. Inspect it with $destination before assuming it is restricted."
         return 1
     }

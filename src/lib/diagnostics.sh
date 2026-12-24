@@ -4,8 +4,10 @@
 # public status cache. Read-only probes share the status deadline.
 
 diagnostics::validate() {
-    [[ $# -eq 2 && $1 == show ]] || return 1
-    case "$2" in disk_encryption | containers | forwarding | network) return 0 ;; *) return 1 ;; esac
+    [[ $# -ge 2 && $# -le 4 && $1 == show ]] || return 1
+    case "$2" in secure_boot | thunderbolt | disk_encryption | containers | forwarding | network) ;; *) return 1 ;; esac
+    [[ $# -eq 2 || $3 =~ ^(0|[1-9][0-9]{0,3})$ ]] || return 1
+    [[ $# -lt 4 || ($2 == containers && $3 == 0 && $4 =~ ^[a-f0-9]{64}$) ]]
 }
 
 diagnostics::mutates() { return 1; }
@@ -16,20 +18,17 @@ diagnostics::_finding() {
 }
 
 diagnostics::_document() {
-    local topic=$1 title=$2 summary=$3 findings=$4 document LC_ALL=C
-    document=$(jq -c --arg topic "$topic" --arg title "$title" --arg summary "$summary" '
-        def clean($size): tostring | gsub("[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f]"; " ") | .[0:$size];
-        . as $findings |
-        {kind:"diagnostics",topic:$topic,title:$title,summary:$summary,
-         truncated:($findings|length > 20),
-         findings:[$findings[:20][] | {title:(.title|clean(100)),state:.state,
+    local topic=$1 title=$2 summary=$3 findings=$4
+    jq -c --arg topic "$topic" --arg title "$title" --arg summary "$summary" --argjson offset "${DIAGNOSTICS_OFFSET:-0}" '
+        def clean($size): tostring | gsub("[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f]"; " ")
+            | if length > $size then .[:$size]+"…" else . end;
+        {kind:"diagnostics",topic:$topic,title:$title,summary:$summary,offset:$offset,total:length,
+         findings:[.[$offset:$offset+20][] | {title:(.title|clean(100)),state:.state,
              detail:(.detail|clean(480)),source:(.source|clean(300)),action:(.action|clean(480))}
-             + (if (.container_id? | type)=="string" and (.container_id | test("^[a-f0-9]{64}$")) then {container_id:.container_id,fix:(.fix//"")} else {} end)]}' <<<"$findings") || return 1
-    # Bound bytes, not Unicode characters, leaving room for protocol escaping.
-    while ((${#document} > 24000)); do
-        document=$(jq -c '.truncated=true | .findings=.findings[:-1]' <<<"$document") || return 1
-    done
-    printf '%s\n' "$document"
+             + (if (.container_id? | type)=="string" and (.container_id | test("^[a-f0-9]{64}$")) then {container_id:.container_id,fix:(.fix//"")} else {} end)]}
+        | until((tojson|utf8bytelength)<23900 or (.findings|length)==0; .findings=.findings[:-1])
+        | (.offset+(.findings|length)) as $end | .truncated=($end < .total)
+        | if .truncated then .next_offset=$end else . end' <<<"$findings"
 }
 
 diagnostics::_storage_finding() {
@@ -79,41 +78,67 @@ diagnostics::disk_encryption() {
 }
 
 diagnostics::containers() {
-    local snapshot findings summary
+    local snapshot findings summary container match=''
     if ! snapshot=$(status::docker_snapshot); then
         findings=$(diagnostics::_finding 'System Docker inspection unavailable' unknown 'Only an already running local system Docker daemon is inspected. Passive checks never start Docker. Rootless Docker, other runtimes and virtual machines require their own inspection.' '/run/docker.sock; docker.service' 'Verify that your intended daemon is running and the Docker client is installed, then refresh. A missing inspection is not evidence of exposure.' | jq -sc .) || return 1
         diagnostics::_document containers 'Docker published ports' 'The system Docker inspection is unavailable.' "$findings"
         return
     fi
+    # An alert identifies the service even after Compose replaces its container.
+    # Never substitute an unrelated service when the target disappeared.
+    if [[ -n ${DIAGNOSTICS_TARGET:-} ]]; then
+        while IFS= read -r container; do
+            if [[ $(status::service_token "$container") == "$DIAGNOSTICS_TARGET" ]]; then
+                match=$(jq -r .id <<<"$container") || return 1
+                break
+            fi
+        done < <(jq -c '.containers[]' <<<"$snapshot")
+        if [[ -z $match ]]; then
+            diagnostics::_document containers 'Docker published ports' 'The selected service is no longer in the running inventory. Inspect all services to refresh.' '[]'
+            return
+        fi
+    fi
     summary=$(status::docker_summary <<<"$snapshot" | jq -r .summary) || return 1
-    findings=$(jq -c '
+    findings=$(jq -c --arg match "$match" '
         def loopback: . == "::1" or test("^127\\.([0-9]{1,3}\\.){2}[0-9]{1,3}$");
-        def source($c): if $c.files != "" then "Compose files reported by Docker: " + $c.files + "; service: " + $c.service
-            else "No Compose source was reported. Container: " + $c.id end;
-        [ .containers[] as $c |
-            if $c.mode == "host" then
-                {title:($c.name|ltrimstr("/")),state:"unknown",detail:"Host networking uses host sockets directly; it has no isolated published-port boundary.",source:source($c),action:"Inspect the application listen address. Bind to loopback where supported, or use a reviewed bridge-network configuration. Do not disable host forwarding."}
-            elif ([$c.ports[]?[]?]|length)==0 then
-                {title:($c.name|ltrimstr("/")),state:"active",detail:"No host port mappings were reported. Other containers on the same network may still reach its services; direct routing is not certified.",source:source($c),action:"No published-port change is required. Review network mode and routing if stronger isolation is needed."}
-            else $c.ports | to_entries[] as $port | ($port.value//[])[] as $binding |
-                ($binding.HostIp//"") as $host |
-                {title:(($c.name|ltrimstr("/")) + " · " + $binding.HostPort + " → " + $port.key),
-                 container_id:$c.id,fix:(if ($host|loopback) then "" else "localize" end),
-                 state:(if ($host|loopback) then "active" else "partial" end),
-                 detail:("Binding: " + (if $host=="" then "all interfaces" else $host end) + ":" + $binding.HostPort + ". " +
-                    (if ($host|loopback) then "Published on localhost. Direct-routing paths and old Docker versions still need review."
-                    elif ($host=="0.0.0.0" or $host=="::" or $host=="") then "Published on all interfaces in this address family. External reachability also depends on routing and filtering."
-                    else "Published on a specific address. This does not authenticate the network or enforce a source-subnet restriction." end)),
-                 source:source($c),
-                 action:(if ($host|loopback) then "Retain this binding for local development and review the engine/network findings."
-                    elif $c.service!="" and $c.files!="" then
-                       "Review local-only access for Compose service " + $c.service + ". Bind every effective published port to loopback, validate all overrides, then recreate only that service. A short interruption is required; retain volumes and outbound networking."
-                    else "Recreate through the original launcher with explicit loopback publish addresses, retaining volumes and other settings. No source file was established, so OctoShield will not guess one." end)} end
-        ] + [{title:("Docker Engine " + .version),state:(if (((.version|split(".")[0]|tonumber?)//0)>=28) then "active" else "unknown" end),
+        def compose: (.project//"")!="" and (.service//"")!="";
+        def supported: (.project|test("^[a-z0-9][a-z0-9_-]{0,63}$")) and (.service|test("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"))
+            and (.files|length<=2048) and (.files|split(",")|length<=4 and all(.[]; startswith("/") and (test("[[:cntrl:]]")|not)));
+        def address: if contains(":") then "["+.+"]" elif .=="" then "all addresses" else . end;
+        (.version|split(".")[0]|tonumber? // 0) as $major |
+        [ .containers | group_by(if compose then [.project,.service] else [.id] end)[] |
+          select($match=="" or any(.[]; .id==$match)) |
+          .[0] as $c |
+          (length==1 and ($c|compose) and ($c|supported) and $major>=28) as $can_review |
+          {title:($c|if compose then .project+" / "+.service else .name|ltrimstr("/") end),
+           source:(if $c.files!="" then "Compose files reported by Docker: "+$c.files else "No Compose source was reported. Container: "+$c.id end)} as $service |
+          if any(.[]; .mode=="host") then
+            $service + {state:"unknown",detail:"Host networking uses host sockets directly. Published-port inspection cannot establish who can connect.",action:"Review the application listen address. Keep required forwarding and routing intact."}
+          else
+            [.[] | .ports | to_entries[] | .key as $port | (.value//[])[] |
+              {broad:(.HostIp|loopback|not),binding:((.HostIp|address)+":"+.HostPort+" → "+$port)}] | unique | sort_by(.broad|not) |
+            if length==0 then
+                $service + {state:"active",detail:"No host port mappings were reported. Other containers may still connect on shared networks.",action:"Review direct routing if stronger isolation is needed."}
+            else any(.[]; .broad) as $broad |
+                $service + {container_id:$c.id,fix:(if $broad and $can_review then "localize" else "" end),
+                 state:(if $broad then "partial" else "active" end),
+                 detail:((if $broad then "Published beyond localhost. External reachability depends on routing and filtering. " else "Published on localhost. Direct routing still needs separate review. " end) + (map(.binding)|join(", "))),
+                 action:(if ($broad|not) then "Keep these local bindings and check network routing."
+                    elif $can_review then "Check the Compose source as your normal user before restricting this service. Review any clients that need remote access."
+                    else "No supported single-service Compose repair was established. Use the original launcher to bind published ports to loopback. Preserve required routing, volumes and outbound connections." end)}
+            end
+          end
+        ] | sort_by(if .state=="partial" then 0 elif .state=="unknown" then 1 else 2 end,.title)' <<<"$snapshot") || return 1
+    if [[ -n $match ]]; then
+        diagnostics::_document containers 'Selected Docker service' 'Showing the service from this notification. Inspect Docker ports again to see all services.' "$findings"
+        return
+    fi
+    findings=$(jq -cs '.[0] as $services | .[1] |
+        $services + [{title:("Docker Engine " + .version),state:(if (((.version|split(".")[0]|tonumber?)//0)>=28) then "active" else "unknown" end),
               detail:"Versions before 28 can allow nearby hosts to reach localhost-published ports. Rootless daemons, other runtimes and virtual machines are outside this inspection.",source:"Local Docker daemon version",action:"Use a supported current Docker Engine before relying on localhost publishing. No daemon upgrade or restart is performed here."}]
           + [.networks[] | {title:("Container network " + .id[0:12]),state:(if .driver=="bridge" and ((.options["com.docker.network.bridge.gateway_mode_ipv4"]//"nat")=="nat") and ((.options["com.docker.network.bridge.gateway_mode_ipv6"]//"nat")=="nat") and ((.options["com.docker.network.bridge.trusted_host_interfaces"]//"")=="") then "active" else "unknown" end),detail:("Driver: " + .driver + ". Options: " + (.options|tojson)),source:"Docker network inspect",action:"Review direct routing and gateway settings. Preserve Docker NAT, outbound connectivity and required forwarding. Do not turn Docker firewall management off."}]
           + [{title:"Discovery and incoming access",state:"unknown",detail:"Stopping discovery broadcasts does not close a listening port. Normal UFW host rules may not filter Docker forwarded traffic.",source:"Docker networks; service discovery configuration",action:"Use local bindings for local development. LAN sharing needs a separately verified forwarding policy; a UFW host allowance does not establish Docker protection."}]
-        ' <<<"$snapshot") || return 1
+        ' <<<"$findings $snapshot") || return 1
     diagnostics::_document containers 'Docker published ports and sources' "$summary" "$findings"
 }
 
@@ -148,14 +173,42 @@ diagnostics::forwarding() {
     diagnostics::_document forwarding 'Forwarding paths and configuration' 'Exposure depends on interfaces, routes and filtering. The current forwarding value does not identify the process that set it.' "$findings"
 }
 
+diagnostics::secure_boot() {
+    local observed findings
+    observed=$(status::secure_boot) || return 1
+    findings=$(diagnostics::_finding 'UEFI Secure Boot' "$(jq -r .state <<<"$observed")" "$(jq -r .summary <<<"$observed") This reports the current firmware boot state only. It cannot verify disk encryption or the integrity of every installed program." 'UEFI firmware and mokutil --sb-state' 'Check firmware settings and signed boot support before changing this setting. Keep a recovery method available.' | jq -sc .) || return 1
+    diagnostics::_document secure_boot 'Secure Boot' 'This read-only check makes no firmware changes.' "$findings"
+}
+
+diagnostics::thunderbolt() {
+    local observed findings
+    observed=$(status::thunderbolt) || return 1
+    findings=$(diagnostics::_finding 'Thunderbolt and USB4' "$(jq -r .state <<<"$observed")" "$(jq -r .summary <<<"$observed") Only domains visible to this kernel are checked. DMA protection does not verify the identity of connected peripherals." '/sys/bus/thunderbolt/devices/ — security and iommu_dma_protection' 'Review device authorization in system settings and DMA protection in firmware. Ordinary USB approvals are separate.' | jq -sc .) || return 1
+    diagnostics::_document thunderbolt 'Thunderbolt and USB4' 'This inspection changes no device authorizations.' "$findings"
+}
+
 diagnostics::network() {
-    local findings
-    findings=$(diagnostics::_finding 'Connection privacy' unknown 'Saved NetworkManager settings and the active connection are distinct. Some privacy changes require reconnecting; DNS discovery also depends on the resolver backend.' "$STATUS_ETC/NetworkManager/conf.d/90-octoshield.conf; $STATUS_ETC/NetworkManager/system-connections" 'Open Connection privacy to select a named connection, review its settings and reconnect explicitly when needed. Discovery and incoming service access are separate choices.' | jq -sc .) || return 1
-    diagnostics::_document network 'Connection privacy configuration' 'Use the connection controls to inspect saved and active settings without entering a UUID.' "$findings"
+    local report findings summary
+    report=$(connections::list) || return 1
+    findings=$(jq -c '
+        (.connections|INDEX(.uuid)) as $known |
+        [ .findings[] as $f |
+          {title:((if $f.uuid=="" then "Shared NetworkManager configuration" else ($known[$f.uuid].name//$f.uuid) end)
+            +" · "+({autoconnect:"Automatic connection",discovery:"Local discovery",mac:"Wi-Fi MAC address"}[$f.field]//$f.field)),
+           state:"partial",detail:(.profile+" expects "+$f.expected+". Ubuntu has "+$f.saved+"."),
+           source:(if $f.uuid=="" then .defaults_file else $f.uuid end),
+           action:"Open Connection privacy to review the difference. Changes never trigger an automatic reconnect."}]
+        + [.connections[] | select(.active) | {title:.name,state:(if .runtime.state=="verified" then "active" else "unknown" end),detail:.runtime.summary,
+            source:.uuid,action:"Review saved preferences separately from active settings in Connection privacy."}]' <<<"$report") || return 1
+    summary=$(jq -r 'if .incomplete then "Inspection incomplete. Refresh Connection privacy before drawing conclusions."
+        elif (.findings|length)>0 then "Review saved differences first. Active connection checks follow."
+        else "No recorded differences found. An unmanaged connection may have no comparison record." end' <<<"$report") || return 1
+    diagnostics::_document network 'Connection privacy' "$summary" "$findings"
 }
 
 diagnostics::dispatch() {
     diagnostics::validate "$@" || return 2
     core::require_root || return 1
+    local DIAGNOSTICS_OFFSET=${3:-0} DIAGNOSTICS_TARGET=${4-}
     "diagnostics::$2"
 }
