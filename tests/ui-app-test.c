@@ -785,7 +785,7 @@ static void test_profile_choice_freshness(void)
     g_assert_null(gtk_drop_down_get_model(ssh));
     g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, GTK_INVALID_LIST_POSITION);
     g_assert_cmpuint(gtk_drop_down_get_selected(ssh), ==, GTK_INVALID_LIST_POSITION);
-    g_assert_null(strstr(gtk_label_get_text(test_app.profile_details), "Saved profile: home"));
+    g_assert_cmpstr(adw_action_row_get_subtitle(test_app.editor_permissions), ==, "");
     g_assert_false(test_app.profile_dirty);
     save_preferences(NULL, &test_app);
     g_assert_null(test_app.preview);
@@ -832,8 +832,8 @@ static void test_large_data_records(void)
     g_string_append(profile, "]}}");
     g_assert_cmpuint(profile->len, >, 4096);
     receive_data_chunks(&operation, profile->str);
-    g_assert_nonnull(strstr(gtk_label_get_text(test_app.profile_details), "Saved firewall exceptions: 80"));
-    g_assert_nonnull(strstr(gtk_label_get_text(test_app.profile_details), "r1791830500-123-79"));
+    g_assert_cmpstr(adw_action_row_get_subtitle(test_app.editor_permissions), ==, "80 saved");
+    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.editor_permissions), "View rules"));
     g_string_free(profile, TRUE);
     GString *devices = g_string_new("[");
     for (guint i = 0; i < 100; i++)
@@ -1326,6 +1326,14 @@ static void test_usb_saved_unplugged(void)
     AdwExpanderRow *row = ADW_EXPANDER_ROW(gtk_list_box_get_row_at_index(test_app.usb_saved, 0));
     g_assert_nonnull(strstr(adw_expander_row_get_subtitle(row), "Unplugged"));
     g_assert_true(widget_has_label_text(GTK_WIDGET(row), "Forget…"));
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser, saved, -1, NULL));
+    JsonObject *root = json_node_get_object(json_parser_get_root(parser));
+    json_object_set_boolean_member(json_array_get_object_element(array_member(root, "saved"), 0), "connected", TRUE);
+    g_assert_true(show_usb_saved(&test_app, root));
+    g_assert_null(gtk_list_box_get_row_at_index(test_app.usb_saved, 0));
+    json_object_set_boolean_member(json_array_get_object_element(array_member(root, "saved"), 0), "connected", FALSE);
+    g_assert_true(show_usb_saved(&test_app, root));
     json_object_set_string_member(usb, "profile", "home");
     render_usb_status(&test_app, usb);
     g_assert_null(gtk_list_box_get_row_at_index(test_app.usb_saved, 0));
@@ -2106,7 +2114,7 @@ static void test_lock_clears_private_preview(void)
     gtk_editable_set_text(test_app.access_ports, "8443");
     gtk_text_buffer_set_text(test_app.log, "Private activity", -1);
     gtk_text_buffer_set_text(test_app.access_failure_log, "Private failure", -1);
-    gtk_label_set_text(test_app.profile_details, "Private profile");
+    adw_action_row_set_subtitle(test_app.editor_permissions, "Private profile");
     g_autoptr(JsonParser) parser = json_parser_new();
     const char *data = "{\"connections\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"type\":\"wifi\",\"name\":\"Test fixture\",\"active\":true}]}";
     g_assert_true(json_parser_load_from_data(parser, data, -1, NULL));
@@ -2140,7 +2148,7 @@ static void test_lock_clears_private_preview(void)
     g_assert_cmpstr(gtk_editable_get_text(test_app.profile_name), ==, "");
     g_assert_null(gtk_list_box_get_row_at_index(test_app.history, 0));
     g_assert_cmpstr(gtk_editable_get_text(test_app.access_ports), ==, "");
-    g_assert_null(strstr(gtk_label_get_text(test_app.profile_details), "Private profile"));
+    g_assert_cmpstr(adw_action_row_get_subtitle(test_app.editor_permissions), ==, "");
     g_assert_cmpint(gtk_text_buffer_get_char_count(test_app.log), ==, 0);
     g_assert_cmpint(gtk_text_buffer_get_char_count(test_app.access_failure_log), ==, 0);
     g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 0);
@@ -2336,7 +2344,7 @@ static void test_profile_copy_target(void)
     refresh_test_drain();
     g_assert_null(gtk_expander_get_child(test_app.editor_usb));
     g_assert_null(gtk_expander_get_child(test_app.editor_connections));
-    g_assert_null(strstr(gtk_label_get_text(test_app.profile_details), "Saved profile: travel"));
+    g_assert_cmpstr(adw_action_row_get_subtitle(test_app.editor_permissions), ==, "");
     gtk_drop_down_set_selected(test_app.edit_profile, 4);
     g_assert_true(json_parser_load_from_data(parser, "[{\"id\":\"conference\"},{\"id\":\"public\"},{\"id\":\"office\"},{\"id\":\"home\"}]", -1, NULL));
     update_catalog(&test_app, json_node_get_array(json_parser_get_root(parser)));
