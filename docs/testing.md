@@ -128,3 +128,9 @@ Use a disposable Ubuntu Desktop installation or VM with a recoverable console fi
 14. **Additional observations and upgrades:** verify container/forwarding warnings against actual published ports, and check Thunderbolt/USB4, Secure Boot and storage observations on supported and unsupported hardware. Upgrade a real 1.1.0, 1.2.0, 1.2.1, 1.2.2, 1.3.0, 1.3.1 or 1.3.2 desktop by opening the matching 1.3.3 `.deb`, authenticate through the package manager, and verify no profile changes without consent. Exercise the on-demand update check offline and online, and confirm it offers only the correct platform's official package.
 
 Record Ubuntu/kernel/package versions, hardware, and actual results in the PR or follow-up issue. Do not attach connection secrets, sensitive journals, USB serial numbers, or private snapshots publicly. An acceptance item is complete only after it has actually been exercised.
+
+## Shared desktop checks
+
+Run `make ui-display-test` in an isolated graphical test environment. The native window fixture exercises the eight destinations, the 1366 × 768 layout, the 800 × 600 layout with larger text, sidebar navigation, light and dark screenshots, and a separate high-contrast run. The fixtures use synthetic data and test the helper protocol through private pipes.
+
+For desktop acceptance, follow an Overview finding to its control using the keyboard. Check that Refresh obtains a new observation and preserves unresolved findings. Cancel a review, then lock the desktop during another preview and verify that unlocking restores no old choices, identifiers, output or approval. Test suspend, resume, logout and real PolicyKit separately on a recoverable machine. A display fixture does not establish live hardware behavior.

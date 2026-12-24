@@ -57,7 +57,7 @@ else
 fi
 ```
 
-Open **OctoShield** from GNOME's application launcher, or run `octoshield-gtk`. No reboot is required. Run it as your normal desktop user: the system administrator dialog unlocks the application once, and its authenticated session lasts until the window closes. You can then refresh status and review changes without entering a password for every action. Locking the application or desktop also ends the authorization and requires another unlock. The GTK process still runs as your own user; only the fixed system-control helper receives administrator privileges. Installation starts the background status observer, but does not apply hardening, enroll USB devices, select a profile, or enable security-event collection automatically.
+Open **OctoShield** from GNOME's application launcher, or run `octoshield-gtk`. No reboot is required. Run it as your normal desktop user: select **Unlock** to open the system administrator dialog once, and its authenticated session lasts until the window closes. You can then refresh status and review changes without entering a password for every action. Locking the application or desktop also ends the authorization and requires another unlock. The GTK process still runs as your own user; only the fixed system-control helper receives administrator privileges. Installation starts the background status observer, but does not apply hardening, enroll USB devices, select a profile, or enable security-event collection automatically.
 
 To upgrade an existing installation from a direct download, get the newer package for the same Ubuntu release and open it with your desktop's Debian package installer, or use the same `sudo apt install ./...deb` command. The package manager requests administrator permission and upgrades the existing `octoshield` package in place. Policies, profile settings, user preferences and recovery snapshots are retained; installation does not switch you into a new protection profile. If your desktop does not associate `.deb` files with an installer, use APT. The application offers **Check for updates**; the equivalent CLI command is `octoshield updates check`. This checks the fixed official GitHub release source on request and offers the matching download; installation remains a package-manager operation.
 
@@ -148,7 +148,7 @@ If a previous firewall change failed, **Overview → Review & recover** opens **
 
 Saving **Automatic connection** updates and reads back the selected NetworkManager connection's actual preference; no reconnect is required. NetworkManager decides when an eligible saved connection activates; OctoShield does not request a reconnect. Other saved connections can change independently without blocking this focused save. OctoShield retains those unrelated differences for whole-profile checks. If Apply or Restore reports differences, use **Connection privacy → Review external changes** (`sudo octoshield connections reconcile`) to inspect and explicitly accept the current saved settings. This updates tracking only, retains the original recovery baseline, and never reconnects or applies a profile. Restoring that baseline previews the saved settings to restore and verifies the result, including edits made without adopting a profile.
 
-Overview **Manage** and **Review** actions open the relevant control or **Details & fixes**. Encryption findings distinguish confirmed root-storage encryption from unchecked home, swap or other storage. Docker findings identify actual published bindings and Compose source hints; localhost bindings do not receive the same warning as all-interface publishing. Forwarding being enabled is reported with its required role and inspection limits, rather than treated by itself as a defect. Configuration evidence stays behind the authenticated helper and is not written into the public status cache. Use `octoshield diagnostics` to read these explanations in the terminal.
+Overview actions such as **Review rules**, **Review device** and **View services** open the relevant control or **Details & fixes**. Encryption findings distinguish confirmed root-storage encryption from unchecked home, swap or other storage. Docker findings identify actual published bindings and Compose source hints; localhost bindings do not receive the same warning as all-interface publishing. Forwarding being enabled is reported with its required role and inspection limits, rather than treated by itself as a defect. Configuration evidence stays behind the authenticated helper and is not written into the public status cache. Use `octoshield diagnostics` to read these explanations in the terminal.
 
 For supported Compose services, **Details & fixes** offers a concrete proposal to bind published ports to localhost and recreate only the selected service. The operation runs as your normal user with your existing Docker access; it never executes project Compose files as root. Automatic repair requires Docker Engine 28 or newer, Compose 2.24.4 or newer, a single matching running service, ordinary bridge NAT, and eligible user-owned source files. Daemon configuration evidence must be readable and must not enable direct routing or disable Docker filtering. Unsupported or changed configurations receive an explanation instead of a guessed repair. Verification checks published host bindings and the recreated service configuration; it does not certify every custom routing or firewall path.
 
@@ -156,12 +156,16 @@ The repair writes a dedicated `.octoshield/SERVICE.local.yaml` port override in 
 
 ## Desktop workflow
 
-Open OctoShield and use its sidebar:
+Select **Unlock** and authenticate with Ubuntu. Use **Cancel** to stop a pending sign-in. Open **About OctoShield** in the lower sidebar for the version, license, support and a link to application updates. The update check runs only when requested.
+
+The sidebar collapses on narrow windows. Use **F9** to toggle it, **Ctrl+R** to refresh the current view and **Ctrl+L** to lock the app. Locking or closing the window clears private views and pending approvals. Already approved work can finish safely and active protection stays in place.
+
+The eight destinations share the same navigation and controls.
 
 | Page | Actions |
 | --- | --- |
-| Overview | Read refreshed protection indicators, global profile and overrides; switch profiles. |
-| Protections | Activate, adjust or restore controls; edit profile settings; apply/restore GNOME settings; open the system account settings. |
+| Overview | Review the effective profile, overrides, last check and issues. Use **Choose profile** on first use, **Switch profile** to change it or **Check again** when status is unavailable. |
+| Profiles & protection | Select or copy a saved profile, edit settings under **Advanced options**, adjust one assignment or restore its baseline. |
 | USB devices | Inspect blocked/allowed devices, review a numeric device ID, allow temporarily or remember for the effective USB profile, and revoke trust. |
 | Access & exceptions | Inspect and recover a failed firewall change; allow web/SSH/custom service access on a selected network; review, edit and revoke grouped permissions. |
 | Connection privacy | Select a named connection, adjust privacy settings, inspect active verification, and explicitly reconnect. |
@@ -169,7 +173,9 @@ Open OctoShield and use its sidebar:
 | Monitoring | Enable/disable collection, inspect status/logs, and control this user's notifications. |
 | Recovery & updates | Review and repair known retired OctoShield settings, check official application updates, read recovery guidance, list saved change transactions, and inspect their action history. |
 
-The GUI is a native application, not a terminal embedded in a window. Its administrator session calls a fixed helper API backed by the same Bash control functions used by the CLI. Unlocking the session does not approve every change: consequential operations still explain their impact and request confirmation. It presents plain-text results and explicit confirmation requests; raw output cannot become shell commands. Detailed output appears at operation boundaries, so package installation can remain busy without displaying every line immediately. USB enrollment presents the generated device policy before asking you to trust it. Leave the window open until an operation finishes; you can decline a pending confirmation without applying its next step.
+The desktop and CLI use the same control functions. A fixed helper validates each privileged request. Review the target and consequences before approving a change. Cancel is the default. An incomplete or changed review cannot be approved.
+
+Longer actions show a temporary progress row. Inspections, logs, backup records and the recovery guide open in a separate result window. Select **View latest result** in the header to reopen it. Background reads leave the current page in place. On failure, expand **Technical details** to inspect private output locally. **Copy diagnostic report** copies only the application and library versions, operation category, outcome and exit code.
 
 ## Individual baseline controls
 

@@ -115,6 +115,12 @@ static int refresh_session_fixture(void)
         JsonObject *request = json_node_get_object(json_parser_get_root(parser));
         gint64 id = json_object_get_int_member(request, "id");
         JsonArray *args = array_member(request, "args");
+        if (args != NULL && json_array_get_length(args) == 1 && g_str_equal(json_array_get_string_element(args, 0), "inspect")) {
+            printf("{\"type\":\"done\",\"request\":%" G_GINT64_FORMAT ",\"success\":true,\"change_started\":false}\n", id);
+            printf("{\"type\":\"finished\",\"request\":%" G_GINT64_FORMAT ",\"exit_code\":0}\n", id);
+            fflush(stdout);
+            continue;
+        }
         if (args == NULL || json_array_get_length(args) < 2) return 71;
         const char *kind = json_array_get_string_element(args, 0);
         const char *command = json_array_get_string_element(args, 1);
@@ -376,13 +382,15 @@ static void test_observed_status_and_overrides(void)
     g_assert_true(json_parser_load_from_data(parser, snapshot, -1, NULL));
     render_status(&test_app, json_node_get_object(json_parser_get_root(parser)));
     g_assert_true(test_app.cache_valid);
-    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_title), "individual overrides"));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "USB · office"));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_issues), "Firewall, USB"));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.checked_label), "Last checked"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_title), "changes incomplete"));
     StatusRow *firewall = g_ptr_array_index(test_app.status_rows, 0);
     StatusRow *usb = g_ptr_array_index(test_app.status_rows, 1);
     g_assert_cmpstr(gtk_label_get_text(firewall->badge), ==, "Needs attention");
-    g_assert_cmpstr(gtk_button_get_label(firewall->review), ==, "Review & recover");
-    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Active");
+    g_assert_cmpstr(gtk_button_get_label(firewall->review), ==, "Review change");
+    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Awaiting approval");
     g_assert_nonnull(strstr(adw_action_row_get_subtitle(usb->row), "office (override)"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.usb_pending), "2 blocked devices"));
     g_assert_null(test_app.operation);
@@ -405,20 +413,29 @@ static void test_observed_status_and_overrides(void)
     g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Needs attention");
     json_object_set_boolean_member(object_member(root, "profiles"), "available", FALSE);
     render_status(&test_app, root);
-    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Unknown");
-    g_assert_cmpstr(gtk_label_get_text(firewall->badge), ==, "Unknown");
+    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Unable to verify");
+    g_assert_cmpstr(gtk_label_get_text(firewall->badge), ==, "Unable to verify");
     /* Losing a fresh observation must clear previous positive indicators. */
     render_status(&test_app, NULL);
     g_assert_false(test_app.cache_valid);
-    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Unknown");
-    g_assert_cmpstr(gtk_label_get_text(firewall->badge), ==, "Unknown");
+    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Unable to verify");
+    g_assert_cmpstr(gtk_label_get_text(firewall->badge), ==, "Unable to verify");
+    g_assert_cmpstr(gtk_button_get_label(test_app.profile_switch), ==, "Check again");
 }
 
 static void test_profile_catalog_selection(void)
 {
-    gtk_drop_down_set_selected(test_app.global_profile, 2);
-    g_assert_cmpstr(selected_profile(&test_app, test_app.global_profile), ==, "office");
     g_autoptr(JsonParser) parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser, "{\"checked_at\":123,\"profiles\":{\"active\":\"office\"}}", -1, NULL));
+    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)));
+    g_assert_cmpstr(gtk_label_get_text(test_app.overview_title), ==, "Office");
+    g_assert_cmpstr(gtk_button_get_label(test_app.profile_switch), ==, "Switch profile");
+    g_assert_null(test_app.global_profile);
+    guint selectors = test_app.profile_selectors->len;
+    switch_profile_clicked(test_app.profile_switch, &test_app);
+    g_assert_nonnull(test_app.preview);
+    g_assert_cmpstr(adw_message_dialog_get_default_response(test_app.preview), ==, "cancel");
+    g_assert_cmpstr(selected_profile(&test_app, test_app.global_profile), ==, "office");
     g_assert_true(json_parser_load_from_data(parser, "[{\"id\":\"conference\",\"name\":\"Conference\"},{\"id\":\"client-visit\",\"name\":\"Client visit\"},{\"id\":\"home\",\"name\":\"Home\"},{\"id\":\"office\",\"name\":\"Office\"},{\"id\":\"public\",\"name\":\"Public\"}]", -1, NULL));
     update_catalog(&test_app, json_node_get_array(json_parser_get_root(parser)));
     g_assert_cmpuint(test_app.profile_ids->len, ==, 5);
@@ -427,6 +444,53 @@ static void test_profile_catalog_selection(void)
     g_assert_true(json_parser_load_from_data(parser, "[{\"id\":\"../escape\",\"name\":\"Invalid\"}]", -1, NULL));
     update_catalog(&test_app, json_node_get_array(json_parser_get_root(parser)));
     g_assert_cmpuint(test_app.profile_ids->len, ==, 5);
+    adw_message_dialog_response(test_app.preview, "cancel");
+    g_assert_null(test_app.global_profile);
+    g_assert_null(test_app.operation);
+    g_assert_cmpuint(test_app.profile_selectors->len, ==, selectors);
+    g_assert_true(json_parser_load_from_data(parser, "{\"checked_at\":124,\"profiles\":{\"active\":\"unmanaged\"}}", -1, NULL));
+    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)));
+    g_assert_cmpstr(gtk_button_get_label(test_app.profile_switch), ==, "Choose profile");
+    switch_profile_clicked(test_app.profile_switch, &test_app);
+    g_assert_null(selected_profile(&test_app, test_app.global_profile));
+    g_assert_false(adw_message_dialog_get_response_enabled(test_app.preview, "review"));
+    gtk_drop_down_set_selected(test_app.global_profile, 3);
+    g_assert_true(adw_message_dialog_get_response_enabled(test_app.preview, "review"));
+    render_status(&test_app, NULL);
+    g_assert_false(adw_message_dialog_get_response_enabled(test_app.preview, "review"));
+    adw_message_dialog_response(test_app.preview, "cancel");
+}
+
+static void test_overview_service_warning(void)
+{
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser, "{\"checked_at\":123,\"profiles\":{\"active\":\"office\",\"assignments\":{\"services\":\"office\"}},"
+        "\"controls\":{\"services\":{\"state\":\"active\",\"disabled_by_profile\":true},\"monitor\":{\"state\":\"inactive\"}}}", -1, NULL));
+    JsonObject *root = json_node_get_object(json_parser_get_root(parser));
+    render_status(&test_app, root);
+    StatusRow *services = g_ptr_array_index(test_app.status_rows, 3);
+    StatusRow *monitor = g_ptr_array_index(test_app.status_rows, 4);
+    g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Disabled by profile");
+    g_assert_cmpstr(gtk_label_get_text(monitor->badge), ==, "Setup required");
+    g_assert_null(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
+    json_object_set_string_member(object_member(object_member(root, "controls"), "services"), "state", "partial");
+    render_status(&test_app, root);
+    g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Needs attention");
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
+    review_status_clicked(services->review, &test_app);
+    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "protections");
+    gint64 deadline = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
+    while (gtk_stack_get_transition_running(test_app.pages) && g_get_monotonic_time() < deadline) {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    GtkWidget *focus = gtk_window_get_focus(test_app.window);
+    while (focus != NULL && !GTK_IS_DROP_DOWN(focus)) focus = gtk_widget_get_parent(focus);
+    g_assert_nonnull(focus);
+    g_assert_cmpstr(g_object_get_data(G_OBJECT(focus), "assignment-control"), ==, "services");
+    g_assert_cmpstr(selected_profile(&test_app, GTK_DROP_DOWN(focus)), ==, "office");
+    g_assert_null(test_app.operation);
+    select_page(&test_app, "overview");
 }
 
 static void test_repair_status_and_removed_control(void)
@@ -623,7 +687,7 @@ static void test_brand_resources_and_theme(void)
         g_autofree gchar *checksum = g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, bytes);
         g_assert_cmpstr(checksum, ==, resources[i][1]);
     }
-    g_assert_cmpuint(test_app.brand_pictures->len, ==, 2);
+    g_assert_cmpuint(test_app.brand_pictures->len, ==, 3);
     g_assert_cmpint(adw_style_manager_get_color_scheme(test_app.style_manager), ==, ADW_COLOR_SCHEME_DEFAULT);
     adw_style_manager_set_color_scheme(test_app.style_manager, ADW_COLOR_SCHEME_FORCE_LIGHT);
     g_assert_false(adw_style_manager_get_dark(test_app.style_manager));
@@ -653,9 +717,13 @@ static void test_about_identity(void)
     g_assert_cmpstr(adw_about_window_get_application_icon(ADW_ABOUT_WINDOW(about)), ==, "io.vdm.OctoShield");
     g_assert_cmpstr(adw_about_window_get_developer_name(ADW_ABOUT_WINDOW(about)), ==, "Vast Development Method");
     g_assert_cmpstr(adw_about_window_get_website(ADW_ABOUT_WINDOW(about)), ==, "https://www.vdm.io");
+    g_assert_cmpstr(adw_about_window_get_support_url(ADW_ABOUT_WINDOW(about)), ==, "https://github.com/octoleo/octoshield/issues");
+    g_assert_cmpint(adw_about_window_get_license_type(ADW_ABOUT_WINDOW(about)), ==, GTK_LICENSE_APACHE_2_0);
     g_assert_cmpstr(adw_about_window_get_version(ADW_ABOUT_WINDOW(about)), ==, OCTOSHIELD_VERSION);
     g_assert_nonnull(strstr(adw_about_window_get_comments(ADW_ABOUT_WINDOW(about)), "Octoleo"));
-    gtk_window_destroy(GTK_WINDOW(about));
+    g_assert_true(about_link(ADW_ABOUT_WINDOW(about), "octoshield:updates", &test_app));
+    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "recovery");
+    select_page(&test_app, "overview");
 }
 
 static void test_page_screenshots(void)
@@ -664,7 +732,9 @@ static void test_page_screenshots(void)
      * not invent inspection output, a protected state, or a device inventory. */
     g_assert_null(test_app.operation);
     g_autofree gchar *initial_log = log_text();
-    g_assert_nonnull(strstr(initial_log, "No protection has been applied"));
+    g_assert_cmpstr(initial_log, ==, "");
+    g_assert_false(gtk_widget_get_visible(test_app.progress));
+    g_assert_false(gtk_widget_get_visible(test_app.activity_button));
     static const char *const pages[] = {"overview", "protections", "usb", "office", "privacy", "diagnostics", "monitoring", "recovery"};
     static const AdwColorScheme schemes[] = {ADW_COLOR_SCHEME_FORCE_LIGHT, ADW_COLOR_SCHEME_FORCE_DARK};
     static const char *const labels[] = {"light", "dark"};
@@ -974,6 +1044,7 @@ static void test_session_reuses_authenticated_transport(void)
     session->output = g_subprocess_get_stdout_pipe(session->process);
     session->line = g_byte_array_new();
     test_app.session = session; test_app.auth_required = TRUE;
+    test_app.local_session_ready = TRUE;
     session_read_next(session);
     g_subprocess_wait_async(session->process, NULL, session_waited, session);
     gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
@@ -1038,6 +1109,7 @@ static void test_access_recovery_uses_session_and_retains_failure(void)
     session->output = g_subprocess_get_stdout_pipe(session->process);
     session->line = g_byte_array_new();
     test_app.session = session; test_app.auth_required = TRUE;
+    test_app.local_session_ready = TRUE;
     session_read_next(session);
     g_subprocess_wait_async(session->process, NULL, session_waited, session);
     gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
@@ -1472,6 +1544,7 @@ static Session *refresh_test_open(void)
     session->output = g_subprocess_get_stdout_pipe(session->process);
     session->line = g_byte_array_new();
     test_app.session = session; test_app.auth_required = TRUE;
+    test_app.local_session_ready = TRUE;
     session_read_next(session);
     g_subprocess_wait_async(session->process, NULL, session_waited, session);
     gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
@@ -1492,6 +1565,98 @@ static void refresh_test_close(void)
     test_app.auth_required = FALSE;
     test_app.local_session_ready = FALSE;
     update_actions(&test_app);
+}
+
+static void test_lock_clears_private_preview(void)
+{
+    select_page(&test_app, "overview");
+    refresh_test_open();
+    gtk_editable_set_text(test_app.profile_name, "private-copy");
+    gtk_editable_set_text(test_app.backup_transaction, "private-record");
+    gtk_editable_set_text(test_app.access_ports, "8443");
+    gtk_text_buffer_set_text(test_app.log, "Private activity", -1);
+    gtk_text_buffer_set_text(test_app.access_failure_log, "Private failure", -1);
+    gtk_label_set_text(test_app.profile_details, "Private profile");
+    g_autoptr(JsonParser) parser = json_parser_new();
+    const char *data = "{\"connections\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"type\":\"wifi\",\"name\":\"Test fixture\",\"active\":true}]}";
+    g_assert_true(json_parser_load_from_data(parser, data, -1, NULL));
+    g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));
+    g_assert_nonnull(test_app.connection_data);
+    g_autofree gchar *token = g_strnfill(64, 'e');
+    g_autoptr(JsonObject) usb = usb_fixture(token, "office", "allowed");
+    render_usb_status(&test_app, usb);
+    g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 1);
+    Request *request = g_new0(Request, 1);
+    request->app = &test_app;
+    request->title = g_strdup("Private preview");
+    request->argv = g_new0(gchar *, 4);
+    request->argv[0] = g_strdup(test_executable);
+    request->argv[1] = g_strdup("--fixture");
+    request->argv[2] = g_strdup("success");
+    test_app.preview = ADW_MESSAGE_DIALOG(adw_message_dialog_new(test_app.window, "Private preview", "Fixture"));
+    adw_message_dialog_add_responses(test_app.preview, "cancel", "Cancel", "continue", "Continue", NULL);
+    g_signal_connect(test_app.preview, "response", G_CALLBACK(preview_response), request);
+    gtk_window_present(GTK_WINDOW(test_app.preview));
+    refresh_test_close();
+    g_assert_null(test_app.preview);
+    g_assert_null(test_app.operation);
+    Session *next = refresh_test_open();
+    g_assert_cmpuint(next->next_request, ==, 0);
+    g_assert_null(test_app.pending_request);
+    g_assert_cmpstr(gtk_editable_get_text(test_app.profile_name), ==, "");
+    g_assert_cmpstr(gtk_editable_get_text(test_app.backup_transaction), ==, "");
+    g_assert_cmpstr(gtk_editable_get_text(test_app.access_ports), ==, "");
+    g_assert_null(strstr(gtk_label_get_text(test_app.profile_details), "Private profile"));
+    g_assert_cmpint(gtk_text_buffer_get_char_count(test_app.log), ==, 0);
+    g_assert_cmpint(gtk_text_buffer_get_char_count(test_app.access_failure_log), ==, 0);
+    g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 0);
+    g_assert_false(test_app.usb_cache_valid);
+    g_assert_null(test_app.connection_data);
+    g_assert_null(test_app.lan_options);
+    g_assert_null(gtk_drop_down_get_model(test_app.privacy_connection));
+    g_assert_null(gtk_drop_down_get_model(test_app.access_network));
+    refresh_test_close();
+}
+
+static void test_cancel_authentication_and_retry(void)
+{
+    select_page(&test_app, "overview");
+    g_autoptr(GOutputStream) pipe = g_memory_output_stream_new_resizable();
+    Session pending = {.app = &test_app, .input = pipe};
+    test_app.auth_required = TRUE;
+    test_app.local_session_ready = TRUE;
+    test_app.session = &pending;
+    test_app.pending_request = g_new0(Request, 1);
+    update_actions(&test_app);
+    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.access_pages), ==, "locked");
+    g_assert_cmpstr(gtk_button_get_label(test_app.unlock_primary), ==, "Cancel");
+    g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.unlock_primary)));
+    g_signal_emit_by_name(test_app.unlock_primary, "clicked");
+    g_assert_true(pending.closed);
+    g_assert_true(g_output_stream_is_closed(pipe));
+    g_assert_null(test_app.pending_request);
+    g_assert_false(gtk_widget_get_sensitive(GTK_WIDGET(test_app.unlock_primary)));
+    test_app.session = NULL;
+    update_actions(&test_app);
+    g_assert_cmpstr(gtk_button_get_label(test_app.unlock_primary), ==, "Unlock");
+    g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.unlock_primary)));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.access_status), "cancelled"));
+    test_app.auth_required = FALSE;
+    test_app.local_session_ready = FALSE;
+    update_actions(&test_app);
+}
+
+static void test_overview_requests_new_evidence(void)
+{
+    select_page(&test_app, "overview");
+    Session *session = refresh_test_open();
+    refresh_clicked(test_app.access_inspect, &test_app);
+    g_assert_nonnull(test_app.operation);
+    g_assert_true(test_app.operation->automatic);
+    refresh_test_drain();
+    g_assert_cmpuint(session->next_request, ==, 1);
+    g_assert_true(session->ready);
+    refresh_test_close();
 }
 
 static void test_profile_copy_target(void)
@@ -1541,25 +1706,93 @@ static void test_profile_copy_target(void)
     refresh_test_close();
 }
 
-static void test_details_immediate_collapse(void)
+static void test_transient_progress_and_private_result(void)
 {
     g_assert_null(test_app.operation);
-    for (guint pass = 0; pass < 4; pass++) {
-        gtk_expander_set_expanded(test_app.details, TRUE);
-        gint64 deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
-        while (!gtk_widget_get_mapped(GTK_WIDGET(test_app.log_view)) && g_get_monotonic_time() < deadline) {
-            g_main_context_iteration(NULL, FALSE); g_usleep(1000);
-        }
-        g_assert_true(gtk_widget_get_mapped(GTK_WIDGET(test_app.log_view)));
-        for (guint line = 0; line < 80; line++) append_log(&test_app, "Immediate-collapse output fixture");
-        /* No settling sleep: users can collapse immediately, too. */
-        gtk_expander_set_expanded(test_app.details, FALSE);
-        g_assert_false(gtk_expander_get_expanded(test_app.details));
-        while (g_main_context_iteration(NULL, FALSE)) { }
+    clear_activity(&test_app);
+    int height = gtk_widget_get_height(GTK_WIDGET(test_app.window));
+    Operation op = {.app = &test_app, .title = "Fixture inspection", .automatic = TRUE};
+    test_app.operation = &op;
+    show_progress(&test_app);
+    g_assert_false(gtk_widget_get_visible(test_app.progress));
+    op.automatic = FALSE;
+    show_progress(&test_app);
+    g_assert_true(gtk_widget_get_visible(test_app.progress));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.activity), "Fixture inspection"));
+    g_assert_cmpint(gtk_widget_get_height(GTK_WIDGET(test_app.window)), ==, height);
+    end_progress(&test_app);
+    test_app.operation = NULL;
+    g_assert_false(gtk_widget_get_visible(test_app.progress));
+    op.title = "Private synthetic target";
+    op.change_started = op.changes = op.done_seen = TRUE;
+    op.exit_code = 4;
+    op.failure_reason = "Test failure in /tmp/private-test-item";
+    append_log(&test_app, "Private synthetic target /tmp/private-test-item 192.0.2.123");
+    gtk_label_set_text(test_app.activity, "Operation incomplete");
+    remember_result(&op, FALSE, 4);
+    g_assert_nonnull(test_app.result_window);
+    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.result_window), "Technical details"));
+    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.result_window), "Copy diagnostic report"));
+    g_assert_nonnull(strstr(test_app.result_summary, "Test failure"));
+    g_assert_nonnull(strstr(test_app.diagnostic, "Partially applied"));
+    g_assert_null(strstr(test_app.diagnostic, "Private synthetic target"));
+    g_assert_null(strstr(test_app.diagnostic, "192.0.2.123"));
+    g_assert_null(strstr(test_app.diagnostic, "/tmp"));
+    for (guint i = 0; i < 3; i++) {
+        close_result(&test_app);
+        g_assert_null(test_app.result_window);
+        result_clicked(NULL, &test_app);
+        g_assert_nonnull(test_app.result_window);
     }
-    g_assert_null(test_app.operation);
-    g_autofree gchar *text = log_text();
-    g_assert_nonnull(strstr(text, "Immediate-collapse output fixture"));
+    clear_activity(&test_app);
+    g_assert_null(test_app.result_window);
+    g_assert_null(test_app.diagnostic);
+    g_assert_cmpint(gtk_text_buffer_get_char_count(test_app.log), ==, 0);
+}
+
+static void settle_window(void)
+{
+    const gint64 until = g_get_monotonic_time() + 350 * G_TIME_SPAN_MILLISECOND;
+    while (g_get_monotonic_time() < until) {
+        while (g_main_context_iteration(NULL, FALSE)) { }
+        g_usleep(1000);
+    }
+}
+
+static void test_adaptive_window(void)
+{
+    GtkSettings *settings = gtk_settings_get_default();
+    g_autofree gchar *font = NULL;
+    g_object_get(settings, "gtk-font-name", &font, NULL);
+    if (g_getenv("ADW_DEBUG_HIGH_CONTRAST") != NULL)
+        g_assert_true(adw_style_manager_get_high_contrast(test_app.style_manager));
+    gtk_window_set_default_size(test_app.window, 1366, 768);
+    settle_window();
+    g_assert_false(adw_overlay_split_view_get_collapsed(test_app.split));
+    g_object_set(settings, "gtk-font-name", "Sans 14", NULL);
+    gtk_window_set_default_size(test_app.window, 800, 600);
+    settle_window();
+    g_assert_true(adw_overlay_split_view_get_collapsed(test_app.split));
+    g_assert_cmpint(gtk_widget_get_width(GTK_WIDGET(test_app.window)), <=, 800);
+    g_assert_cmpint(gtk_widget_get_height(GTK_WIDGET(test_app.window)), <=, 600);
+    adw_overlay_split_view_set_show_sidebar(test_app.split, FALSE);
+    g_assert_true(window_key(NULL, GDK_KEY_F9, 0, 0, &test_app));
+    g_assert_true(adw_overlay_split_view_get_show_sidebar(test_app.split));
+    for (int i = 0; i < 8; i++) {
+        GtkListBoxRow *row = gtk_list_box_get_row_at_index(test_app.navigation, i);
+        gtk_list_box_select_row(test_app.navigation, row);
+        GtkStackPage *page = gtk_stack_get_page(test_app.pages, gtk_stack_get_visible_child(test_app.pages));
+        g_assert_true(widget_has_label_text(GTK_WIDGET(row), gtk_stack_page_get_title(page)));
+        g_assert_cmpstr(adw_window_title_get_title(test_app.page_title), ==, gtk_stack_page_get_title(page));
+    }
+    g_assert_false(adw_overlay_split_view_get_show_sidebar(test_app.split));
+    select_page(&test_app, "overview");
+    settle_window();
+    if (g_getenv("OCTOSHIELD_TEST_SCREENSHOTS"))
+        save_widget_png(GTK_WIDGET(test_app.window), "build/ui-compact-large-text.png");
+    g_object_set(settings, "gtk-font-name", font, NULL);
+    gtk_window_set_default_size(test_app.window, 1100, 736);
+    settle_window();
 }
 
 static void test_refresh_navigation_and_failures(void)
@@ -1572,8 +1805,8 @@ static void test_refresh_navigation_and_failures(void)
     test_app.private_refresh_idle = 0; test_app.private_refresh = 0; test_app.private_refresh_manual = 0;
     test_app.access_loaded = FALSE; test_app.connections_loaded = FALSE;
     test_app.access_checked_at = 0; test_app.connections_checked_at = 0;
+    clear_activity(&test_app);
     gtk_text_buffer_set_text(test_app.log, "Previous reviewed Office operation", -1);
-    gtk_expander_set_expanded(test_app.details, FALSE);
     Session *session = refresh_test_open();
     select_page(&test_app, "privacy");
     gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
@@ -1587,24 +1820,24 @@ static void test_refresh_navigation_and_failures(void)
     for (guint i = 0; i < 4; i++) { select_page(&test_app, "office"); select_page(&test_app, "privacy"); }
     refresh_test_drain();
     g_assert_cmpuint(session->next_request, ==, 2);
-    g_assert_false(gtk_expander_get_expanded(test_app.details));
+    g_assert_false(gtk_widget_get_visible(test_app.progress));
     g_autofree gchar *original = log_text();
     g_assert_cmpstr(original, ==, "Previous reviewed Office operation");
 
     connections_refresh_clicked(NULL, &test_app);
     refresh_test_drain();
     g_assert_cmpuint(session->next_request, ==, 3);
-    g_assert_true(gtk_expander_get_expanded(test_app.details));
+    g_assert_null(test_app.result_window);
+    g_assert_false(gtk_widget_get_visible(test_app.progress));
     g_autofree gchar *manual = log_text();
     g_assert_nonnull(strstr(manual, "Read-only inspection"));
-    gtk_expander_set_expanded(test_app.details, FALSE);
     test_app.connections_checked_at = g_get_monotonic_time() - PRIVATE_INSPECTION_MAX_AGE - 1;
     select_page(&test_app, "overview"); select_page(&test_app, "privacy");
     refresh_test_drain();
     g_assert_cmpuint(session->next_request, ==, 4);
     g_autofree gchar *automatic = log_text();
     g_assert_cmpstr(automatic, ==, manual);
-    g_assert_false(gtk_expander_get_expanded(test_app.details));
+    g_assert_false(gtk_widget_get_visible(test_app.progress));
 
     /* The fifth response is malformed. A successful child exit cannot make
      * it current, and a later page visit must retry rather than cache failure. */
@@ -1613,10 +1846,11 @@ static void test_refresh_navigation_and_failures(void)
     refresh_test_drain();
     g_assert_cmpuint(session->next_request, ==, 5);
     g_assert_false(test_app.connections_loaded);
-    g_assert_true(gtk_expander_get_expanded(test_app.details));
+    g_assert_null(test_app.result_window);
+    g_assert_true(test_app.result_failed);
+    g_assert_true(gtk_widget_get_visible(test_app.activity_button));
     g_autofree gchar *failure = log_text();
     g_assert_nonnull(strstr(failure, "could not be displayed safely"));
-    gtk_expander_set_expanded(test_app.details, FALSE);
     select_page(&test_app, "overview"); select_page(&test_app, "privacy");
     refresh_test_drain();
     g_assert_cmpuint(session->next_request, ==, 6);
@@ -1712,14 +1946,17 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/window/icons-decode-with-installed-loaders", test_icon_decoding);
     g_test_add_func("/ui/window/unchanged-brand-assets-follow-theme", test_brand_resources_and_theme);
     g_test_add_func("/ui/window/about-identity", test_about_identity);
+    g_test_add_func("/ui/window/adaptive-large-text", test_adaptive_window);
     g_test_add_func("/ui/window/screenshots-real-pages-light-and-dark", test_page_screenshots);
     g_test_add_func("/ui/status/observed-partial-and-overrides", test_observed_status_and_overrides);
     g_test_add_func("/ui/status/repair-and-retired-control", test_repair_status_and_removed_control);
     g_test_add_func("/ui/status/catalog-preserves-selection", test_profile_catalog_selection);
+    g_test_add_func("/ui/status/overview-service-warning", test_overview_service_warning);
     g_test_add_func("/ui/status/device-and-update-models", test_data_models);
     g_test_add_func("/ui/status/profile-choice-freshness", test_profile_choice_freshness);
     g_test_add_func("/ui/status/large-profile-and-device-records", test_large_data_records);
     g_test_add_func("/ui/status/profile-copy-target", test_profile_copy_target);
+    g_test_add_func("/ui/status/overview-requests-new-evidence", test_overview_requests_new_evidence);
     g_test_add_func("/ui/access/guided-web-and-physical-networks", test_guided_access_and_connections);
     g_test_add_func("/ui/access/ambiguous-networks-and-unknown-privacy", test_ambiguous_network_and_privacy);
     g_test_add_func("/ui/access/inline-rules-and-atomic-edit", test_access_rows_and_edit);
@@ -1730,6 +1967,8 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/usb/prompt-deduplication-and-cancel", test_usb_prompt_deduplication_and_cancel);
     g_test_add_func("/ui/usb/approval-bound-before-authentication", test_usb_approval_is_bound_before_authentication);
     g_test_add_func("/ui/usb/profile-and-remembered-decisions", test_usb_profile_and_remembered_decisions);
+    g_test_add_func("/ui/session/lock-clears-private-preview", test_lock_clears_private_preview);
+    g_test_add_func("/ui/session/authentication-cancel-retry", test_cancel_authentication_and_retry);
     g_test_add_func("/ui/session/local-unlocked-graphical-owner", test_login_requires_local_unlocked_graphical_owner);
     g_test_add_func("/ui/session/reuses-authenticated-transport", test_session_reuses_authenticated_transport);
     g_test_add_func("/ui/session/firewall-recovery-reuses-session-and-retains-failure", test_access_recovery_uses_session_and_retains_failure);
@@ -1740,7 +1979,7 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/process/operation-outcomes", test_operation_outcomes);
     g_test_add_func("/ui/process/bounded-oversized-event", test_oversize);
     g_test_add_func("/ui/process/correlated-prompts-and-visible-review", test_confirmations);
-    g_test_add_func("/ui/refresh/immediate-details-collapse-after-output", test_details_immediate_collapse);
+    g_test_add_func("/ui/refresh/transient-progress-and-redacted-result", test_transient_progress_and_private_result);
     g_test_add_func("/ui/refresh/navigation-inflight-manual-failure-and-session", test_refresh_navigation_and_failures);
     g_test_add_func("/ui/refresh/resource-invalidation-metadata", test_refresh_resource_metadata);
     g_test_add_func("/ui/refresh/verified-access-without-original-restore", test_verified_access_without_original_restore);

@@ -1,9 +1,15 @@
-# OctoShield 1.2 USB and administrator sessions
+# OctoShield USB and administrator sessions
 
-Version 1.2 replaces repeated desktop authentication with one explicit
-administrator unlock for the lifetime of the application session. GTK remains
-unprivileged. PolicyKit selects and authenticates an administrator according to
-Ubuntu's policy; membership in the Unix `root` group is not required or used.
+Open OctoShield on an active, unlocked local Ubuntu desktop. Select **Unlock**
+and use Ubuntu's PolicyKit dialog to authenticate an administrator. The button
+changes to **Cancel** until the broker confirms the session. A cancelled or
+failed attempt returns to **Unlock** without replaying a pending request.
+If OctoShield cannot verify the active local desktop, **Check again** repeats
+that inspection. Only Ubuntu handles passwords.
+
+A single authenticated session can run multiple reviewed operations. Select
+**Lock** in the sidebar or press **Ctrl+L** to end access. The firewall,
+USBGuard and other installed protections stay in force.
 
 ## Authorization boundary
 
@@ -18,8 +24,16 @@ can run at a time. Closing or locking the application, locking the desktop,
 ending the login session, losing the launching process, or breaking the channel
 revokes authorization. An already-authorized package operation may finish
 safely, but the revoked session cannot accept further actions or confirmations.
-Reopening or unlocking requires authentication again. There is no shared sudo
-or PolicyKit authorization cache.
+Revocation takes priority even when a queued approval and a pipe hangup
+arrive together. Old replies cannot restore a decision or populate the next
+session. Locking clears operation details, previews, unsaved form values,
+device rows, connection models and permission inventories. Saved policies
+and private recovery records stay on disk.
+
+OctoShield listens for login session removal and suspend. On resume it
+checks the active graphical session again and requires a fresh administrator
+unlock. A reply from before suspend cannot satisfy this check. There is no
+shared sudo or PolicyKit authorization cache.
 
 Package maintenance or replacement of the broker executable also revokes the
 session. Requests use a bounded JSON-lines protocol with operation and prompt
@@ -55,11 +69,10 @@ Only sanitized display data and opaque attachment tokens are public; USB serials
 and native policy hashes stay private. Cache failure removes actionable device
 rows and dismisses stale decisions.
 
-## Delivery and verification
+## Verification
 
-The Debian package retains its identity and upgrades existing installations.
-Version 1.2.0 will publish through the verified main-branch release workflow
-after the pull request merges. Verification covers broker framing and
-revocation, stale USB decisions, read-only navigation, native windows, both
-themes, and actual upgrades from the published 1.1.0 package. Hardware and
-desktop-session acceptance checks remain explicit in the testing guide.
+Broker and desktop tests cover queued approvals on disconnect, suspended
+sessions, late replies, changed reviews, cancellation, private state after a
+new unlock, and protected work continuing to completion. Physical devices,
+real PolicyKit dialogs and desktop suspend and resume require a recoverable
+test machine. See [the testing guide](testing.md).

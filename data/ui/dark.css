@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+@define-color shield_bg #0e1219;
+@define-color shield_side #141923;
+@define-color shield_panel #191f2a;
+@define-color shield_fg #f0f4fa;
+@define-color shield_line #2c3543;
+@define-color shield_accent #56dfd4;
+@define-color shield_on_accent #052628;
+@define-color shield_start #172e39;
+@define-color shield_end #0c2943;
+@import url("common.css");

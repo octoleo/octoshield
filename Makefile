@@ -27,9 +27,9 @@ build/test-session: tests/session-broker.c src/session-broker.c src/ui/protocol.
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(HARDENING) $$(pkg-config --cflags $(SESSION_PACKAGES)) tests/session-broker.c src/ui/protocol.c $(LDFLAGS) -o $@ $$(pkg-config --libs $(SESSION_PACKAGES))
 
-build/octoshield-resources.c: data/branding/octoshield.gresource.xml data/branding/OctoShield-light.png data/branding/OctoShield-dark.png
+build/octoshield-resources.c: data/branding/octoshield.gresource.xml data/branding/OctoShield-light.png data/branding/OctoShield-dark.png data/ui/common.css data/ui/light.css data/ui/dark.css
 	mkdir -p build
-	glib-compile-resources --sourcedir=data/branding --generate-source --target=$@ $<
+	glib-compile-resources --sourcedir=data/branding --sourcedir=data/ui --generate-source --target=$@ $<
 
 build/octoshield-resources.o: build/octoshield-resources.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Wno-overlength-strings -fPIE $$(pkg-config --cflags gio-2.0) -c $< -o $@
@@ -56,7 +56,8 @@ build/test-ui-lifecycle: tests/gui/lifecycle.c src/ui/octoshield-gtk.c src/ui/pr
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(HARDENING) -Isrc/ui $$(pkg-config --cflags $(UI_PACKAGES)) tests/gui/lifecycle.c src/ui/protocol.c build/octoshield-resources.o $(LDFLAGS) -o $@ $$(pkg-config --libs $(UI_PACKAGES))
 
 ui-display-test: build/test-ui-app build/test-ui-lifecycle
-	dbus-run-session -- xvfb-run -a env GTK_A11Y=none GSK_RENDERER=cairo OCTOSHIELD_TEST_SCREENSHOTS=1 build/test-ui-app
+	dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" env GTK_A11Y=none GSK_RENDERER=cairo OCTOSHIELD_TEST_SCREENSHOTS=1 build/test-ui-app
+	dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" env GTK_A11Y=none ADW_DEBUG_HIGH_CONTRAST=1 GSK_RENDERER=cairo build/test-ui-app -p /ui/window/adaptive-large-text
 	dbus-run-session -- xvfb-run -a env GTK_A11Y=none GSK_RENDERER=cairo build/test-ui-lifecycle
 
 lint:
