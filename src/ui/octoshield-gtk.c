@@ -190,12 +190,19 @@ struct Session {
     guint64 next_request;
 };
 
-static const struct { const char *key; const char *title; const char *short_name; const char *effect; } main_checks[] = {
-    {"firewall", "Network firewall", "Firewall", "Reinstate the original UFW rules and enabled state."},
-    {"usb", "USB authorization", "USB", "Return to the earlier USB policy. Devices may disconnect."},
-    {"network", "Connection privacy", "Network", "Return to saved network settings without reconnecting."},
-    {"services", "Listening services", "Services", "Reinstate earlier service and socket states."},
-    {"monitor", "Monitoring", "Monitoring", "Reinstate the earlier system collector state."}
+static const struct {
+    const char *key, *title, *short_name, *action, *icon, *effect;
+} main_checks[] = {
+    {"firewall", "Network firewall", "Firewall", "Edit rules", "security-high-symbolic",
+     "Reinstate the original UFW rules and enabled state."},
+    {"usb", "USB authorization", "USB", "Manage", "drive-removable-media-symbolic",
+     "Return to the earlier USB policy. Devices may disconnect."},
+    {"network", "Connection privacy", "Network", "Manage", "network-wireless-symbolic",
+     "Return to saved network settings without reconnecting."},
+    {"services", "Listening services", "Services", "Inspect", "preferences-system-symbolic",
+     "Reinstate earlier service and socket states."},
+    {"monitor", "Monitoring", "Monitoring", "Manage", "network-transmit-receive-symbolic",
+     "Reinstate the earlier system collector state."}
 };
 
 struct App {
@@ -240,7 +247,7 @@ struct App {
     GtkButton *profile_switch;
     GtkWidget *profile_edit;
     GtkLabel *overview_issues;
-    guint overview_rows;
+    AdwActionRow *assignment_rows[G_N_ELEMENTS(main_checks)];
     const char *review_focus, *alert_topic;
     GStrv alert_targets;
     const char *diagnostics_topic;
@@ -1081,7 +1088,7 @@ static void operation_maybe_finish(Operation *operation)
             append_log(app, "No protection changes were started. Review the details above before retrying.");
         } else {
             app->result_heading = "Operation declined or failed — review the details";
-            append_log(app, "Operation declined or failed. Earlier confirmed changes may still be in effect; consult Recovery before retrying.");
+            append_log(app, "Operation declined or failed. Check Activity for earlier changes before retrying.");
         }
         if (outcome == 3) toast(app, "Review declined");
         else if (operation->background) toast(app, "Inspection failed. Review the latest result.");
@@ -2041,12 +2048,10 @@ static void update_actions(App *app)
         app->private_refresh_idle = g_idle_add(refresh_private, app);
 }
 
-static GtkWidget *action_button(App *app, const char *id, const char *label, gboolean suggested)
+static GtkWidget *action_button(App *app, const char *id, const char *label)
 {
     GtkWidget *button = gtk_button_new_with_label(label);
     gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
-    if (suggested)
-        gtk_widget_add_css_class(button, "suggested-action");
     Binding *binding = g_new0(Binding, 1);
     binding->app = app;
     binding->action = find_action(id);
@@ -2056,22 +2061,28 @@ static GtkWidget *action_button(App *app, const char *id, const char *label, gbo
     return button;
 }
 
+static GtkWidget *control_row(const char *title, const char *subtitle, GtkWidget *control)
+{
+    GtkWidget *row = adw_action_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+    adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+    if (subtitle != NULL)
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
+    gtk_widget_set_valign(control, GTK_ALIGN_CENTER);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(row), control);
+    return row;
+}
+
 static GtkWidget *action_row(App *app, const char *id, const char *button_label, const char *icon)
 {
     const Action *action = find_action(id);
-    GtkWidget *row = adw_action_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), action->title);
-    adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(row), action->description);
+    GtkWidget *button = action_button(app, id, button_label);
+    GtkWidget *row = control_row(action->title, action->description, button);
     adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(row), 2);
-    if (icon != NULL) {
-        GtkWidget *image = gtk_image_new_from_icon_name(icon);
-        gtk_widget_set_valign(image, GTK_ALIGN_CENTER);
-        gtk_widget_add_css_class(image, "shield-tile");
-        adw_action_row_add_prefix(ADW_ACTION_ROW(row), image);
-    }
-    GtkWidget *button = action_button(app, id, button_label, FALSE);
-    adw_action_row_add_suffix(ADW_ACTION_ROW(row), button);
+    GtkWidget *image = gtk_image_new_from_icon_name(icon);
+    gtk_widget_set_valign(image, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(image, "shield-tile");
+    adw_action_row_add_prefix(ADW_ACTION_ROW(row), image);
     adw_action_row_set_activatable_widget(ADW_ACTION_ROW(row), button);
     return row;
 }
@@ -2176,18 +2187,6 @@ static void bound_dropdown(GtkDropDown *choice)
     g_signal_connect(factory, "bind", G_CALLBACK(choice_label_bind), NULL);
     gtk_drop_down_set_factory(choice, factory); gtk_drop_down_set_list_factory(choice, factory);
     g_object_unref(factory);
-}
-
-static GtkWidget *control_row(const char *title, const char *subtitle, GtkWidget *control)
-{
-    GtkWidget *row = adw_action_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
-    adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
-    if (subtitle != NULL)
-        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
-    gtk_widget_set_valign(control, GTK_ALIGN_CENTER);
-    adw_action_row_add_suffix(ADW_ACTION_ROW(row), control);
-    return row;
 }
 
 static void accounts_waited(GObject *source, GAsyncResult *result, gpointer data)
@@ -2547,7 +2546,17 @@ static GtkWidget *profile_button(App *app, const char *label, ProfileCommand com
     return button;
 }
 
-static GtkWidget *status_row(App *app, const char *section, const char *key, const char *title)
+static GtkWidget *managed_button(App *app, const char *label, GCallback callback)
+{
+    GtkWidget *button = gtk_button_new_with_label(label);
+    gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+    g_signal_connect(button, "clicked", callback, app);
+    g_ptr_array_add(app->operation_widgets, button);
+    return button;
+}
+
+static GtkWidget *status_row(App *app, const char *section, const char *key, const char *title,
+                             const char *action, const char *icon)
 {
     StatusRow *binding = g_new0(StatusRow, 1);
     binding->section = section; binding->key = key;
@@ -2564,28 +2573,18 @@ static GtkWidget *status_row(App *app, const char *section, const char *key, con
     binding->icon = GTK_IMAGE(gtk_image_new_from_icon_name("dialog-question-symbolic"));
     adw_action_row_add_prefix(binding->row, GTK_WIDGET(binding->icon));
     adw_action_row_add_suffix(binding->row, GTK_WIDGET(binding->badge));
-    gboolean dashboard = app->overview_rows == 0;
-    const char *action = g_str_equal(section, "exposures") ? "Review" : NULL;
-    if (dashboard) {
-        static const char *const actions[] = {"Edit rules", "Manage", "Edit", "Inspect", "Manage"};
-        static const char *const icons[] = {"security-high-symbolic", "drive-removable-media-symbolic",
-            "network-wireless-symbolic", "preferences-system-symbolic", "network-transmit-receive-symbolic"};
-        guint i = app->status_rows->len;
-        action = actions[i];
-        gtk_image_set_from_icon_name(binding->icon, icons[i]);
+    if (icon) {
+        gtk_image_set_from_icon_name(binding->icon, icon);
         gtk_widget_add_css_class(GTK_WIDGET(binding->icon), "shield-tile");
         gtk_widget_add_css_class(GTK_WIDGET(binding->row), "shield-control");
     }
     if (action != NULL) {
-        GtkWidget *review = gtk_button_new_with_label(action);
+        GtkWidget *review = managed_button(app, action, G_CALLBACK(review_status_clicked));
         binding->review = GTK_BUTTON(review);
-        gtk_widget_set_valign(review, GTK_ALIGN_CENTER);
         g_object_set_data(G_OBJECT(review), "topic", (gpointer)key);
-        g_signal_connect(review, "clicked", G_CALLBACK(review_status_clicked), app);
-        g_ptr_array_add(app->operation_widgets, review);
         adw_action_row_add_suffix(binding->row, review);
         adw_action_row_set_activatable_widget(binding->row, review);
-        if (dashboard) {
+        if (icon) {
             gtk_widget_add_css_class(review, "suggested-action");
             GtkWidget *more = gtk_menu_button_new();
             gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(more), "view-more-symbolic");
@@ -2634,7 +2633,7 @@ static void update_status_row(StatusRow *row, JsonObject *root, JsonObject *usb)
     if (incomplete) state = "partial";
     if (row->review != NULL && g_str_equal(row->key, "firewall"))
         gtk_button_set_label(row->review, incomplete ? "Review change" : "Edit rules");
-    gboolean managed = g_str_equal(row->section, "controls") && (g_str_equal(row->key, "firewall") || g_str_equal(row->key, "usb") || g_str_equal(row->key, "network") || g_str_equal(row->key, "services") || g_str_equal(row->key, "monitor"));
+    gboolean managed = row->detail != NULL || device;
     if (managed && available != NULL && JSON_NODE_HOLDS_VALUE(available) && json_node_get_value_type(available) == G_TYPE_BOOLEAN && !json_node_get_boolean(available))
         state = "unknown";
     gboolean disabled = boolean_member(data, "disabled_by_profile") &&
@@ -2687,11 +2686,14 @@ static void update_status_row(StatusRow *row, JsonObject *root, JsonObject *usb)
     const char *assignment = device ? string_member(usb, "profile", "not assigned") :
         g_str_equal(row->section, "controls") ? string_member(object_member(profile_state, "assignments"), row->key, NULL) : NULL;
     const char *override = g_str_equal(row->section, "controls") ? string_member(object_member(profile_state, "overrides"), row->key, NULL) : NULL;
-    g_autofree gchar *subtitle = assignment != NULL ? g_strdup_printf("%s%s · %s", assignment, override != NULL ? " (override)" : "", safe) : g_strdup(safe);
     if (row->detail) {
+        g_autofree gchar *note = override ? g_strdup_printf("%s (override)", override) : NULL;
         gtk_label_set_text(row->detail, safe);
-        adw_action_row_set_subtitle(row->row, override ? subtitle : NULL);
-    } else adw_action_row_set_subtitle(row->row, subtitle);
+        adw_action_row_set_subtitle(row->row, note);
+    } else {
+        g_autofree gchar *subtitle = assignment ? g_strdup_printf("%s · %s", assignment, safe) : NULL;
+        adw_action_row_set_subtitle(row->row, subtitle ? subtitle : safe);
+    }
 }
 
 static void update_catalog(App *app, JsonArray *catalog)
@@ -3124,7 +3126,7 @@ static void overview_issues(App *app)
 {
     if (app->overview_issues == NULL) return;
     g_autoptr(GString) items = g_string_new(NULL);
-    for (guint i = 0; i < MIN(app->overview_rows, G_N_ELEMENTS(main_checks)); i++) {
+    for (guint i = 0; i < MIN(app->status_rows->len, G_N_ELEMENTS(main_checks)); i++) {
         StatusRow *row = g_ptr_array_index(app->status_rows, i);
         if (row->issue) g_string_append_printf(items, "%s%s", items->len ? ", " : "", main_checks[i].short_name);
     }
@@ -3267,7 +3269,9 @@ static void render_status(App *app, JsonObject *root, JsonObject *usb)
         incomplete |= pending;
         gtk_widget_set_visible(GTK_WIDGET(app->unfinished_rows[i]), pending);
         const char *assignment = string_member(assignments, key, "unknown");
-        g_autofree gchar *effect = g_strdup_printf("Assigned to %s. %s", assignment, main_checks[i].effect);
+        g_autofree gchar *current = g_strdup_printf("Assigned to %s", assignment);
+        adw_action_row_set_subtitle(app->assignment_rows[i], current);
+        g_autofree gchar *effect = g_strdup_printf("%s. %s", current, main_checks[i].effect);
         adw_action_row_set_subtitle(app->restore_rows[i], effect);
         const char *reason = string_member(object_member(object_member(root, "controls"), key), "summary",
             outcome ? outcome : result);
@@ -3621,26 +3625,8 @@ static void edit_active_profile(GtkButton *button, gpointer data)
     open_profile_editor(app, app->active_profile);
 }
 
-static void finish_review_navigation(GObject *stack, GParamSpec *property, gpointer data)
-{
-    (void)property;
-    App *app = data;
-    if (!gtk_stack_get_transition_running(GTK_STACK(stack)) && app->review_focus != NULL &&
-        app->operation == NULL && app->private_refresh == 0 && administrator_ready(app)) focus_reviewed_row(app);
-}
-
-static GtkWidget *managed_button(App *app, const char *label, GCallback callback)
-{
-    GtkWidget *button = gtk_button_new_with_label(label);
-    gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
-    g_signal_connect(button, "clicked", callback, app);
-    g_ptr_array_add(app->operation_widgets, button);
-    return button;
-}
-
 static void build_overview(App *app)
 {
-    g_signal_connect(app->pages, "notify::transition-running", G_CALLBACK(finish_review_navigation), app);
     GtkWidget *page = page_new(app, "overview", "Dashboard");
     GtkWidget *heading = gtk_widget_get_first_child(page);
     app->profile_edit = managed_button(app, "Edit profile", G_CALLBACK(edit_active_profile));
@@ -3668,8 +3654,8 @@ static void build_overview(App *app)
     gtk_box_append(GTK_BOX(page), banner);
     GtkWidget *group = group_new(page, "Protection", NULL);
     for (gsize i = 0; i < G_N_ELEMENTS(main_checks); i++)
-        group_add(group, status_row(app, "controls", main_checks[i].key, main_checks[i].title));
-    app->overview_rows = G_N_ELEMENTS(main_checks);
+        group_add(group, status_row(app, "controls", main_checks[i].key, main_checks[i].title,
+                                    main_checks[i].action, main_checks[i].icon));
 }
 
 static void edit_profile_changed(GObject *object, GParamSpec *property, gpointer data)
@@ -3690,15 +3676,6 @@ static void profile_card_action(GtkButton *button, gpointer data)
     if (app->operation != NULL || app->preview != NULL || !administrator_ready(app)) return;
     if (g_str_equal(action, "back")) {
         if (!confirm_leave(app, "protections")) leave_editor(app, NULL);
-        return;
-    }
-    if (g_str_equal(action, "current")) {
-        if (!app->active_profile || g_str_equal(app->active_profile, "unmanaged")) {
-            toast(app, "Choose a current profile on Dashboard first.");
-            return;
-        }
-        const char *args[] = {"profile", "apply", app->active_profile, id};
-        start_action(app, "Use current profile", NULL, TRUE, TRUE, G_N_ELEMENTS(args), args);
         return;
     }
     if (g_str_equal(action, "details")) {
@@ -3872,27 +3849,22 @@ static void build_protections(App *app)
     gtk_widget_set_margin_top(settings_box, 12);
     gtk_expander_set_child(app->assignments, settings_box);
     gtk_box_append(GTK_BOX(list), advanced);
-    gtk_box_append(GTK_BOX(settings_box), text_label("Individual assignments", "title-3"));
+    group = group_new(settings_box, "Individual assignments", NULL);
     for (gsize i = 0; i < G_N_ELEMENTS(main_checks); i++) {
-        const char *key = main_checks[i].key;
-        group = group_new(settings_box, "", NULL);
-        group_add(group, status_row(app, "controls", key, main_checks[i].title));
         GtkDropDown *selector = GTK_DROP_DOWN(profile_selector(app));
         GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         gtk_box_append(GTK_BOX(buttons), GTK_WIDGET(selector));
-        gtk_box_append(GTK_BOX(buttons), profile_button(app, "Apply", PROFILE_APPLY, selector, key));
-        group_add(group, control_row("Use another profile", NULL, buttons));
-        buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        gtk_box_append(GTK_BOX(buttons), profile_action_button(app, "Use current profile", "current", key));
-        gtk_box_append(GTK_BOX(buttons), profile_button(app, "Restore original settings", PROFILE_RESTORE, NULL, key));
-        group_add(group, control_row("Remove override", NULL, buttons));
+        gtk_box_append(GTK_BOX(buttons), profile_button(app, "Apply", PROFILE_APPLY, selector, main_checks[i].key));
+        GtkWidget *row = control_row(main_checks[i].title, NULL, buttons);
+        app->assignment_rows[i] = ADW_ACTION_ROW(row);
+        group_add(group, row);
     }
     page = list;
     group = group_new(page, "System protection", "Applies across profiles.");
     static const char *const baseline[] = {"updates", "apparmor"};
     for (gsize i = 0; i < G_N_ELEMENTS(baseline); i++) {
-        GtkWidget *row = status_row(app, "controls", baseline[i], find_action(baseline[i])->title);
-        adw_action_row_add_suffix(ADW_ACTION_ROW(row), action_button(app, baseline[i], "Enable…", FALSE));
+        GtkWidget *row = status_row(app, "controls", baseline[i], find_action(baseline[i])->title, NULL, NULL);
+        adw_action_row_add_suffix(ADW_ACTION_ROW(row), action_button(app, baseline[i], "Enable…"));
         group_add(group, row);
     }
     group = group_new(page, "System checks", NULL);
@@ -3901,7 +3873,7 @@ static void build_protections(App *app)
         {"thunderbolt", "Thunderbolt and USB4"}, {"containers", "Docker ports"}, {"forwarding", "Network forwarding"}
     };
     for (gsize i = 0; i < G_N_ELEMENTS(checks); i++)
-        group_add(group, status_row(app, "exposures", checks[i][0], checks[i][1]));
+        group_add(group, status_row(app, "exposures", checks[i][0], checks[i][1], "Review", NULL));
     group = group_new(page, "GNOME session", NULL);
     group_add(group, action_row(app, "desktop-apply", "Review…", "system-lock-screen-symbolic"));
     group_add(group, action_row(app, "desktop-status", "Inspect", "dialog-information-symbolic"));
@@ -3979,7 +3951,7 @@ static void build_usb(App *app)
 {
     GtkWidget *page = page_new(app, "usb", "Devices");
     GtkWidget *group = group_new(page, "Protection", NULL);
-    GtkWidget *status = status_row(app, "controls", "usb", "USB authorization");
+    GtkWidget *status = status_row(app, "controls", "usb", "USB authorization", NULL, NULL);
     app->usb_action = GTK_BUTTON(gtk_button_new_with_label("Retry"));
     gtk_widget_set_valign(GTK_WIDGET(app->usb_action), GTK_ALIGN_CENTER);
     gtk_widget_add_css_class(GTK_WIDGET(app->usb_action), "suggested-action");
@@ -4271,7 +4243,6 @@ static GtkWidget *affected_permissions(App *app)
  * the page. A delayed reply must not take focus after they navigate away. */
 static void focus_reviewed_row(App *app)
 {
-    if (gtk_stack_get_transition_running(app->pages)) return;
     const char *topic = app->review_focus;
     app->review_focus = NULL;
     const char *page = gtk_stack_get_visible_child_name(app->pages);
@@ -5429,7 +5400,7 @@ static void build_updates(App *app)
     gtk_box_append(GTK_BOX(box), text_label("Installed version " OCTOSHIELD_VERSION, "title-3"));
     app->update_status = GTK_LABEL(text_label("", NULL));
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->update_status));
-    app->update_check = action_button(app, "update-check", "Check for updates", FALSE);
+    app->update_check = action_button(app, "update-check", "Check for updates");
     gtk_box_append(GTK_BOX(box), app->update_check);
     app->update_link = GTK_LINK_BUTTON(gtk_link_button_new(""));
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->update_link));
@@ -5440,7 +5411,7 @@ static void build_monitoring(App *app)
 {
     GtkWidget *page = page_new(app, "monitoring", "Monitoring");
     GtkWidget *group = group_new(page, "System event collector", NULL);
-    app->collector_toggle = action_button(app, "monitor", "Enable…", FALSE);
+    app->collector_toggle = action_button(app, "monitor", "Enable…");
     app->collector_state = ADW_ACTION_ROW(control_row("Security event monitoring", NULL, app->collector_toggle));
     group_add(group, GTK_WIDGET(app->collector_state));
     group_add(group, action_row(app, "monitor-status", "Inspect", "dialog-information-symbolic"));
@@ -5449,7 +5420,7 @@ static void build_monitoring(App *app)
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->monitor_counts));
     group_add(group, action_row(app, "monitor-logs", "View", "text-x-generic-symbolic"));
     group = group_new(page, "Your desktop notifications", "GNOME notification settings and Do Not Disturb can affect delivery. Device approval prompts are separate.");
-    app->notify_toggle = action_button(app, "notify-enable", "Enable…", FALSE);
+    app->notify_toggle = action_button(app, "notify-enable", "Enable…");
     app->notify_state = ADW_ACTION_ROW(control_row("Desktop alerts", NULL, app->notify_toggle));
     group_add(group, GTK_WIDGET(app->notify_state));
     group_add(group, action_row(app, "notify-status", "Inspect", "dialog-information-symbolic"));
@@ -5503,7 +5474,7 @@ static void build_recovery(App *app)
     app->unfinished = group_new(page, "Incomplete operations", "Check the affected protection before retrying or restoring it.");
     gtk_widget_set_visible(app->unfinished, FALSE);
     GtkWidget *group = group_new(page, "Activity", "Private system records. A log entry alone cannot restore settings.");
-    adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), action_button(app, "backups", "Refresh", FALSE));
+    adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), action_button(app, "backups", "Refresh"));
     app->history_note = GTK_LABEL(text_label("Refresh to inspect recent changes.", "dim-label"));
     group_add(group, GTK_WIDGET(app->history_note));
     app->history = boxed_list();
@@ -5522,7 +5493,7 @@ static void build_recovery(App *app)
         group_add(group, GTK_WIDGET(app->restore_rows[i]));
     }
     app->repair_group = group_new(page, "Retired settings", NULL);
-    group_add(app->repair_group, status_row(app, "recovery", "repairs", "Previous sudo timeout"));
+    group_add(app->repair_group, status_row(app, "recovery", "repairs", "Previous sudo timeout", NULL, NULL));
     app->repair_action = action_row(app, "repair", "Review…", "preferences-system-symbolic");
     group_add(app->repair_group, app->repair_action);
     gtk_widget_set_visible(app->repair_group, FALSE);
@@ -5907,8 +5878,6 @@ static void activate(GApplication *application, gpointer data)
     app->theme_handler = g_signal_connect(app->style_manager, "notify::dark", G_CALLBACK(branding_changed), app);
     app->contrast_handler = g_signal_connect(app->style_manager, "notify::high-contrast", G_CALLBACK(branding_changed), app);
     app->pages = GTK_STACK(gtk_stack_new());
-    gtk_stack_set_transition_type(app->pages, GTK_STACK_TRANSITION_TYPE_CROSSFADE);
-    gtk_stack_set_transition_duration(app->pages, 130);
     gtk_widget_set_vexpand(GTK_WIDGET(app->pages), TRUE);
     gtk_widget_set_hexpand(GTK_WIDGET(app->pages), TRUE);
     app->toasts = ADW_TOAST_OVERLAY(adw_toast_overlay_new());

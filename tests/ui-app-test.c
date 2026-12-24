@@ -67,21 +67,10 @@ static void ready_access_fixture(void)
     g_assert_true(show_access(&test_app, root));
 }
 
-static void wait_for_page(void)
-{
-    gint64 deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
-    while (test_app.pages && gtk_stack_get_transition_running(test_app.pages) && g_get_monotonic_time() < deadline) {
-        g_main_context_iteration(NULL, FALSE);
-        g_usleep(1000);
-    }
-    g_assert_false(test_app.pages && gtk_stack_get_transition_running(test_app.pages));
-}
-
 static void save_widget_png(GtkWidget *widget, const char *path)
 {
     if (g_getenv("OCTOSHIELD_TEST_SCREENSHOTS") == NULL)
         return;
-    wait_for_page();
     gint64 deadline = g_get_monotonic_time() + 250 * G_TIME_SPAN_MILLISECOND;
     while (g_get_monotonic_time() < deadline) {
         while (g_main_context_iteration(NULL, FALSE))
@@ -495,7 +484,8 @@ static void test_observed_status_and_overrides(void)
     g_assert_cmpstr(gtk_label_get_text(firewall->badge), ==, "Needs attention");
     g_assert_cmpstr(gtk_button_get_label(firewall->review), ==, "Review change");
     g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Awaiting approval");
-    g_assert_nonnull(strstr(adw_action_row_get_subtitle(usb->row), "office (override)"));
+    g_assert_cmpstr(adw_action_row_get_subtitle(usb->row), ==, "office (override)");
+    g_assert_cmpstr(adw_action_row_get_subtitle(test_app.assignment_rows[1]), ==, "Assigned to office");
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.usb_pending), "2 blocked devices"));
     g_assert_null(test_app.operation);
     g_assert_null(test_app.preview);
@@ -2239,7 +2229,6 @@ static void test_overview_service_warning(void)
     review_status_clicked(services->review, &test_app);
     refresh_test_drain();
     g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "diagnostics");
-    wait_for_page();
     GtkWidget *list = GTK_WIDGET(test_app.diagnostics_findings);
     GtkWidget *row = gtk_widget_get_first_child(list);
     g_assert_true(ADW_IS_EXPANDER_ROW(row));
@@ -2428,7 +2417,6 @@ static void test_privacy_review_pages(void)
     refresh_test_session("privacy-session");
     StatusRow *network = g_ptr_array_index(test_app.status_rows, 2);
     review_status_clicked(network->review, &test_app);
-    wait_for_page();
     refresh_test_drain();
     g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "privacy");
     g_assert_cmpstr(string_member(selected_connection(&test_app), "name", NULL), ==, "Wired");
@@ -2473,7 +2461,6 @@ static void test_privacy_review_pages(void)
 static void test_offline_privacy_draft(void)
 {
     select_page(&test_app, "privacy");
-    wait_for_page();
     g_autoptr(JsonParser) parser = json_parser_new();
     const char *offline = "22222222-2222-2222-2222-222222222222";
     const char *data =
