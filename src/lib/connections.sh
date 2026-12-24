@@ -383,9 +383,9 @@ connections::verify_runtime() {
         case "$state" in verified) ;; pending) pending=$((pending + 1)) ;; *) unknown=$((unknown + 1)) ;; esac
     done <<<"$active"
     if ((pending)); then
-        status::result partial 'Saved privacy policy matches; an active connection needs a reconnect or resolver review. Open Connection privacy for details.'
+        status::result partial 'Saved privacy policy matches; an active connection needs a reconnect or resolver review. Open Connections for details.'
     elif ((unknown)); then
-        status::result unknown 'Saved privacy policy matches; some active settings could not be verified. Open Connection privacy for details.'
+        status::result unknown 'Saved privacy policy matches; some active settings could not be verified. Open Connections for details.'
     elif ((checked)); then
         status::result active 'Saved privacy policy, active connections and resolver discovery settings match.'
     else status::result active 'Saved privacy policy matches. No active Wi-Fi or Ethernet connection currently needs verification.'; fi
@@ -643,7 +643,7 @@ connections::_activate() {
         return 1
     fi
     core::record "CONNECTION $verb $uuid" || return 1
-    core::log 'The selected connection is active. Refresh Connection privacy to review its effective settings.'
+    core::log 'The selected connection is active. Refresh Connections to review its effective settings.'
 }
 
 connections::dispatch() {

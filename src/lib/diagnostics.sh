@@ -198,10 +198,10 @@ diagnostics::network() {
             +" · "+({autoconnect:"Automatic connection",discovery:"Local discovery",mac:"Wi-Fi MAC address"}[$f.field]//$f.field)),
            state:"partial",detail:(.profile+" expects "+$f.expected+". Ubuntu has "+$f.saved+"."),
            source:(if $f.uuid=="" then .defaults_file else $f.uuid end),
-           action:"Open Connection privacy to review the difference. Changes never trigger an automatic reconnect."}]
+           action:"Open Connections to review the difference. Changes never trigger an automatic reconnect."}]
         + [.connections[] | select(.active) | {title:.name,state:(if .runtime.state=="verified" then "active" else "unknown" end),detail:.runtime.summary,
-            source:.uuid,action:"Review saved preferences separately from active settings in Connection privacy."}]' <<<"$report") || return 1
-    summary=$(jq -r 'if .incomplete then "Inspection incomplete. Refresh Connection privacy before drawing conclusions."
+            source:.uuid,action:"Review saved preferences separately from active settings in Connections."}]' <<<"$report") || return 1
+    summary=$(jq -r 'if .incomplete then "Inspection incomplete. Refresh Connections before drawing conclusions."
         elif (.findings|length)>0 then "Review saved differences first. Active connection checks follow."
         else "No recorded differences found. An unmanaged connection may have no comparison record." end' <<<"$report") || return 1
     diagnostics::_document network 'Connection privacy' "$summary" "$findings"
@@ -238,7 +238,7 @@ diagnostics::services() {
             elif .changed then "Review the external change with your administrator. Restore the last recorded state if appropriate, then recheck this unit. OctoShield will not overwrite it."
             elif .missing then "Review whether this service should be installed before enabling it."
             elif $profile=="unmanaged" then "Review whether this service is needed before assigning a services profile."
-            else "Review "+$profile+" under Profiles & protection → Advanced options → Listening services, or use octoshield profile apply "+$profile+" services. Recheck this unit after applying." end)}]
+            else "Review "+$profile+" under Settings → Advanced options → Listening services, or use octoshield profile apply "+$profile+" services. Recheck this unit after applying." end)}]
         | sort_by(.state=="active")' "${tokens[@]}" <<<"$checks") || return 1
     if [[ $findings == '[]' && -n ${DIAGNOSTICS_TARGET:-} ]]; then
         summary='The selected unit, assignment or policy has changed or disappeared. Review all services before continuing.'
