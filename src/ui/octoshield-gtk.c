@@ -245,7 +245,7 @@ struct App {
     GStrv alert_targets;
     const char *diagnostics_topic;
     char diagnostics_target[65];
-    GtkLabel *profile_details;
+    AdwActionRow *editor_permissions;
     GtkLabel *profile_issue;
     GtkEditable *profile_name;
     GtkListBox *history;
@@ -453,6 +453,7 @@ static void reset_profile_choices(App *app)
 {
     if (app->profile_save) g_object_set_data(G_OBJECT(app->profile_save), "fields", NULL);
     if (app->editor_usb) {
+        adw_action_row_set_subtitle(app->editor_permissions, "");
         gtk_expander_set_child(app->editor_usb, NULL);
         gtk_expander_set_expanded(app->editor_usb, FALSE);
         gtk_expander_set_child(app->editor_connections, NULL);
@@ -1289,7 +1290,6 @@ static void launch_request(Request *request)
     if (operation->inspection == PROFILE_INSPECTION) {
         gtk_label_set_text(app->editor_scope, "Loading saved preferences…");
         gtk_widget_set_visible(app->profile_fields, FALSE);
-        gtk_label_set_text(app->profile_details, "");
         reset_profile_choices(app);
     }
     if (!operation->automatic) {
@@ -2299,7 +2299,7 @@ static const char *selected_profile(App *app, GtkDropDown *selector)
 
 static const char *const profile_settings[][2] = {
     {"network.autoconnect", "Trusted automatic connections"}, {"network.discovery", "Local network discovery"},
-    {"services.bluetooth", "Bluetooth"}, {"services.printing", "Printing"}, {"services.ssh", "Incoming SSH"},
+    {"services.bluetooth", "Bluetooth service"}, {"services.printing", "Printing"}, {"services.ssh", "Incoming SSH"},
     {"services.discovery", "Local discovery service"}, {"services.samba", "File sharing"},
     {"services.remote_desktop", "System remote desktop"}, {"monitor.enabled", "Security event monitoring"}
 };
@@ -2317,9 +2317,8 @@ static gboolean profile_removable(App *app, const char *id)
 {
     if (!octoshield_custom_profile_id(id) || app->profile_ids->len < 2 || g_strcmp0(id, app->active_profile) == 0)
         return FALSE;
-    static const char *const controls[] = {"firewall", "usb", "network", "services", "monitor"};
-    for (guint i = 0; i < G_N_ELEMENTS(controls); i++)
-        if (g_strcmp0(id, string_member(app->profile_assignments, controls[i], NULL)) == 0) return FALSE;
+    for (guint i = 0; i < G_N_ELEMENTS(main_checks); i++)
+        if (g_strcmp0(id, string_member(app->profile_assignments, main_checks[i].key, NULL)) == 0) return FALSE;
     return TRUE;
 }
 
@@ -2394,7 +2393,6 @@ static void show_editor(App *app, gboolean editing)
     gtk_widget_set_visible(app->profile_list, !editing);
     if (!editing) {
         reset_profile_choices(app);
-        gtk_label_set_text(app->profile_details, "");
         app->editor_revision++;
     }
 }
@@ -2468,7 +2466,7 @@ static void open_profile_editor(App *app, const char *id)
     gtk_editable_set_text(app->profile_name, "");
     if (!g_ptr_array_find_with_equal_func(app->profile_ids, id, g_str_equal, &index)) {
         gtk_drop_down_set_selected(app->edit_profile, GTK_INVALID_LIST_POSITION);
-        gtk_label_set_text(app->profile_details, "The copy is missing from the current profile list. Refresh and choose a profile.");
+        toast(app, "Profile unavailable. Refresh and try again.");
         return;
     }
     gtk_drop_down_set_selected(app->edit_profile, index);
@@ -2502,7 +2500,7 @@ static void profile_clicked(GtkButton *button, gpointer data)
     const char *profile = binding->profile != NULL ? selected_profile(app, binding->profile) : NULL;
     const char *args[5] = {"profile", NULL};
     const char *title = "Apply profile";
-    const char *impact = "The helper will show the exact changes and ask before applying them. Profile changes can disconnect devices and network services.";
+    const char *impact = "Changing profiles may disconnect devices or interrupt network services.";
     gsize count = 0;
     if (binding->profile != NULL && profile == NULL) {
         toast(app, "Choose a profile to continue.");
@@ -2728,7 +2726,6 @@ static void update_catalog(App *app, JsonArray *catalog)
         app->editor_revision++;
         reset_profile_choices(app);
         gtk_widget_set_visible(app->profile_fields, FALSE);
-        gtk_label_set_text(app->profile_details, "");
         gtk_label_set_text(app->editor_title, "Profile unavailable");
         gtk_label_set_text(app->editor_scope, "The selected profile is no longer available. Choose a profile to continue.");
     }
@@ -2942,38 +2939,35 @@ static gboolean show_usb_saved(App *app, JsonObject *root)
     JsonArray *saved = array_member(root, "saved");
     const char *profile = string_member(root, "profile", "");
     if (saved == NULL || json_array_get_length(saved) > 512 || g_strcmp0(profile, app->usb_profile) != 0) return FALSE;
-    guint count = json_array_get_length(saved);
+    guint count = json_array_get_length(saved), offline = 0;
     for (guint i = 0; i < count; i++) {
         JsonNode *node = json_array_get_element(saved, i);
         if (!JSON_NODE_HOLDS_OBJECT(node)) return FALSE;
         JsonObject *item = json_node_get_object(node);
-        JsonNode *connected = json_object_get_member(item, "connected");
-        if (!octoshield_token_valid(string_member(item, "token", NULL)) || connected == NULL ||
-            !JSON_NODE_HOLDS_VALUE(connected) || json_node_get_value_type(connected) != G_TYPE_BOOLEAN) return FALSE;
+        if (!octoshield_token_valid(string_member(item, "token", NULL)) || !boolean_member_valid(item, "connected")) return FALSE;
+        if (!boolean_member(item, "connected")) offline++;
     }
     clear_list(app->usb_saved);
-    g_autofree gchar *summary = g_strdup_printf("%u saved approval%s in %s. Forget removes the saved permission for this device and port.",
-        count, count == 1 ? "" : "s", profile);
+    g_autofree gchar *summary = g_strdup_printf("%u saved approval%s in %s · %u unplugged", count, count == 1 ? "" : "s", profile, offline);
     gtk_label_set_text(app->usb_saved_summary, summary);
     for (guint i = 0; i < count; i++) {
         JsonObject *item = json_array_get_object_element(saved, i);
+        /* Connected devices already have a Forget action in the live list. */
+        if (boolean_member(item, "connected")) continue;
         const char *label = string_member(item, "label", "");
         const char *functions = string_member(item, "functions", "");
-        gboolean connected = boolean_member(item, "connected");
         g_autofree gchar *title = octoshield_text_sanitize(*label ? label : "Remembered USB device", -1);
-        g_autofree gchar *identity = g_strdup_printf("%s · port %s · %s", *functions ? functions : "Functions unknown",
-            string_member(item, "port", "unknown"), connected ? "Connected" : "Unplugged");
+        g_autofree gchar *identity = g_strdup_printf("%s · port %s · Unplugged", *functions ? functions : "Functions unknown",
+            string_member(item, "port", "unknown"));
         g_autofree gchar *subtitle = octoshield_text_sanitize(identity, -1);
         g_autofree gchar *details = octoshield_text_sanitize(string_member(item, "vendor_product", "Identity unavailable"), -1);
         GtkWidget *row = usb_device_row(title, subtitle, details);
-        if (!connected) {
-            GtkWidget *button = gtk_button_new_with_label("Forget…");
-            gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
-            g_object_set_data_full(G_OBJECT(button), "profile", g_strdup(profile), g_free);
-            g_object_set_data_full(G_OBJECT(button), "token", g_strdup(string_member(item, "token", "")), g_free);
-            g_signal_connect(button, "clicked", G_CALLBACK(usb_forget_saved), app);
-            adw_expander_row_add_suffix(ADW_EXPANDER_ROW(row), button);
-        }
+        GtkWidget *button = gtk_button_new_with_label("Forget…");
+        gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+        g_object_set_data_full(G_OBJECT(button), "profile", g_strdup(profile), g_free);
+        g_object_set_data_full(G_OBJECT(button), "token", g_strdup(string_member(item, "token", "")), g_free);
+        g_signal_connect(button, "clicked", G_CALLBACK(usb_forget_saved), app);
+        adw_expander_row_add_suffix(ADW_EXPANDER_ROW(row), button);
         gtk_list_box_append(app->usb_saved, row);
     }
     return TRUE;
@@ -3048,8 +3042,8 @@ static void show_usb_devices(App *app, JsonArray *devices)
         adw_expander_row_add_prefix(ADW_EXPANDER_ROW(row), icon);
         if (octoshield_token_valid(device->token)) {
             GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-            if (blocked) gtk_box_append(GTK_BOX(buttons), usb_row_button(device, "Review…", NULL));
-            if (allowed) gtk_box_append(GTK_BOX(buttons), usb_row_button(device, "Block…", "block"));
+            if (blocked) gtk_box_append(GTK_BOX(buttons), usb_row_button(device, "Allow…", NULL));
+            if (allowed) gtk_box_append(GTK_BOX(buttons), usb_row_button(device, "Block now…", "block"));
             if (allowed && !device->remembered) gtk_box_append(GTK_BOX(buttons), usb_row_button(device, "Remember…", NULL));
             if (device->remembered) gtk_box_append(GTK_BOX(buttons), usb_row_button(device, "Forget…", "forget"));
             adw_expander_row_add_suffix(ADW_EXPANDER_ROW(row), buttons);
@@ -3063,7 +3057,6 @@ static void show_usb_devices(App *app, JsonArray *devices)
     if (app->usb_inventory_rows->len == 0) {
         GtkWidget *row = adw_action_row_new();
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "No connected USB devices detected");
-        adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Connected devices and their authorization will appear here automatically.");
         gtk_list_box_append(app->usb_devices, row);
     }
     if (app->usb_prompt != NULL) {
@@ -3451,8 +3444,6 @@ static void handle_data_log(App *app, const char *text)
             app->operation->data_seen = TRUE; /* Valid reply for an earlier selection. */
             return;
         }
-        GString *configuration = g_string_new(NULL);
-        g_string_append_printf(configuration, "Saved profile: %s\n", string_member(root, "name", id));
         JsonArray *assigned = array_member(root, "assigned");
         g_autoptr(GString) scope = g_string_new(NULL);
         for (guint i = 0; i < G_N_ELEMENTS(main_checks); i++) {
@@ -3469,7 +3460,7 @@ static void handle_data_log(App *app, const char *text)
             if (used) g_string_append_printf(scope, "%s%s", scope->len ? ", " : "In use by ", main_checks[i].title);
         }
         gtk_label_set_text(app->editor_scope, scope->len ? scope->str : "Edits are saved without switching profiles.");
-        gtk_button_set_label(GTK_BUTTON(app->profile_save), scope->len ? "Review and apply changes" : "Save profile");
+        gtk_button_set_label(GTK_BUTTON(app->profile_save), scope->len ? "Save and apply" : "Save profile");
         JsonObject *reviews = object_member(root, "reviews");
         gtk_expander_set_child(app->editor_usb, text_label(string_member(reviews, "usb", "Saved devices unavailable."), NULL));
         gtk_expander_set_child(app->editor_connections, text_label(string_member(reviews, "network", "Saved choices unavailable."), NULL));
@@ -3510,23 +3501,10 @@ static void handle_data_log(App *app, const char *text)
             }
         }
         JsonArray *rules = array_member(object_member(root, "firewall"), "rules");
-        g_string_append_printf(configuration, "\nSaved firewall exceptions: %u\n", rules != NULL ? json_array_get_length(rules) : 0);
-        if (rules != NULL) for (guint i = 0; i < json_array_get_length(rules); i++) {
-            JsonNode *rule_node = json_array_get_element(rules, i);
-            if (!JSON_NODE_HOLDS_OBJECT(rule_node)) continue;
-            JsonObject *rule = json_node_get_object(rule_node);
-            JsonNode *port = json_object_get_member(rule, "port");
-            gint64 number = port != NULL && JSON_NODE_HOLDS_VALUE(port) && json_node_get_value_type(port) == G_TYPE_INT64 ? json_node_get_int(port) : 0;
-            JsonNode *expires_node = json_object_get_member(rule, "expires_at");
-            gint64 expires = expires_node != NULL && JSON_NODE_HOLDS_VALUE(expires_node) && json_node_get_value_type(expires_node) == G_TYPE_INT64 ? json_node_get_int(expires_node) : -1;
-            g_autoptr(GDateTime) when = expires > 0 ? g_date_time_new_from_unix_local(expires) : NULL;
-            g_autofree gchar *expiry = when != NULL ? g_date_time_format(when, "%Y-%m-%d %H:%M") : g_strdup(expires == 0 ? "no expiry" : "expiry unknown");
-            g_string_append_printf(configuration, "%s: %s port %" G_GINT64_FORMAT " from %s on %s · %s%s\n", string_member(rule, "id", "unknown"), string_member(rule, "protocol", "unknown"), number, string_member(rule, "source", "unknown"), string_member(rule, "interface", "unknown"), expiry, expires > 0 ? " or earlier on firewall reload/reboot" : "");
-        }
+        g_autofree gchar *count = rules ? g_strdup_printf("%u saved", json_array_get_length(rules)) : NULL;
+        adw_action_row_set_subtitle(app->editor_permissions, count);
         gtk_widget_set_visible(app->profile_fields, complete);
         if (!complete) gtk_label_set_text(app->editor_scope, "Some settings could not be read. Go back and reopen this profile.");
-        gtk_label_set_text(app->profile_details, configuration->str);
-        g_string_free(configuration, TRUE);
         app->operation->data_seen = TRUE;
     }
 }
@@ -3649,8 +3627,6 @@ static void edit_profile_changed(GObject *object, GParamSpec *property, gpointer
     app->editor_revision++;
     reset_profile_choices(app);
     profile_actions(app);
-    gtk_label_set_text(app->profile_details, selected_profile(app, app->edit_profile) != NULL ?
-        "Open the editor to view saved settings." : "Choose a profile to continue.");
 }
 
 static void profile_card_action(GtkButton *button, gpointer data)
@@ -3723,7 +3699,8 @@ static void render_profile_cards(App *app, JsonArray *catalog, const char *badge
             gtk_box_append(GTK_BOX(buttons), profile_action_button(app, "Edit", "edit", id));
             gtk_box_append(GTK_BOX(buttons), profile_action_button(app, "Apply", "apply", id));
             GtkWidget *more = gtk_menu_button_new();
-            gtk_menu_button_set_label(GTK_MENU_BUTTON(more), "More");
+            gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(more), "view-more-symbolic");
+            gtk_widget_set_tooltip_text(more, "More profile actions");
             GtkWidget *popover = gtk_popover_new();
             GtkWidget *items = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
             gtk_box_append(GTK_BOX(items), profile_action_button(app, "Copy profile", "copy", id));
@@ -3744,7 +3721,7 @@ static void render_profile_cards(App *app, JsonArray *catalog, const char *badge
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
         if (gtk_widget_get_visible(app->profile_editor) && gtk_drop_down_get_selected(app->edit_profile) == i)
             gtk_label_set_text(app->editor_title, title);
-        const char *summary = "Edit to view saved settings";
+        const char *summary = NULL;
         if (catalog != NULL && i < json_array_get_length(catalog)) {
             JsonNode *entry = json_array_get_element(catalog, i);
             if (JSON_NODE_HOLDS_OBJECT(entry) && g_strcmp0(id, string_member(json_node_get_object(entry), "id", NULL)) == 0)
@@ -3771,13 +3748,15 @@ static void build_protections(App *app)
     gtk_box_append(GTK_BOX(list), GTK_WIDGET(app->create_group));
     GtkWidget *create = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_expander_set_child(app->create_group, create);
-    GtkWidget *group = group_new(create, "", "Names start with a lowercase letter. Use up to 32 lowercase letters, digits or hyphens.");
+    GtkWidget *group = group_new(create, "", NULL);
     app->edit_profile = GTK_DROP_DOWN(profile_selector(app));
     group_add(group, control_row("Start from", NULL, GTK_WIDGET(app->edit_profile)));
     GtkWidget *name = input_row(group, "New profile name");
     app->profile_name = GTK_EDITABLE(name);
-    app->transfer = GTK_CHECK_BUTTON(gtk_check_button_new_with_label("Also transfer permissions"));
-    group_add(group, control_row("Copy preferences", "Optional transfers include USB trust, incoming permissions and connection exceptions. Review them before saving.", GTK_WIDGET(app->transfer)));
+    app->transfer = GTK_CHECK_BUTTON(gtk_check_button_new());
+    GtkWidget *copy = control_row("Also copy permissions", "Includes trusted USB devices, firewall rules and connection exceptions.", GTK_WIDGET(app->transfer));
+    adw_action_row_set_activatable_widget(ADW_ACTION_ROW(copy), GTK_WIDGET(app->transfer));
+    group_add(group, copy);
     app->profile_create = profile_button(app, "Create profile", PROFILE_CREATE, app->edit_profile, NULL);
     app->profile_issue = GTK_LABEL(text_label("", "error"));
     gtk_box_append(GTK_BOX(create), GTK_WIDGET(app->profile_issue));
@@ -3806,8 +3785,9 @@ static void build_protections(App *app)
     app->profile_fields = edit;
     gtk_box_append(GTK_BOX(editor), edit);
     g_ptr_array_add(app->operation_widgets, edit);
-    group = group_new(edit, "Firewall & connections", "Office and Home start with trusted automatic connections. Conference and Public start with these off. All four presets are editable.");
-    group_add(group, control_row("Incoming permissions", NULL, profile_action_button(app, "Review rules", "details", "office")));
+    group = group_new(edit, "Firewall & connections", NULL);
+    app->editor_permissions = ADW_ACTION_ROW(control_row("Incoming permissions", NULL, profile_action_button(app, "View rules", "details", NULL)));
+    group_add(group, GTK_WIDGET(app->editor_permissions));
     app->editor_connections = GTK_EXPANDER(gtk_expander_new("Review connections"));
     group_add(group, GTK_WIDGET(app->editor_connections));
     static const char *const boolean_choices[] = {"Enabled", "Disabled", NULL};
@@ -3818,7 +3798,7 @@ static void build_protections(App *app)
             group = group_new(edit, "USB devices", NULL);
             app->editor_usb = GTK_EXPANDER(gtk_expander_new("Review devices"));
             group_add(group, GTK_WIDGET(app->editor_usb));
-            group = group_new(edit, "Services", "Office and Home originally keep Ubuntu’s printing and Bluetooth settings. Conference and Public disable them. Disabling Bluetooth, SSH or remote desktop may disconnect input or remote access.");
+            group = group_new(edit, "Services", "Disabling Bluetooth, SSH or remote desktop can disconnect you.");
         } else if (g_str_equal(key, "monitor.enabled")) group = group_new(edit, "Monitoring", NULL);
         GtkDropDown *choice = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
         const char *const *values = g_str_has_prefix(key, "services.") ? service_choices : boolean_choices;
@@ -3829,12 +3809,7 @@ static void build_protections(App *app)
         g_signal_connect_swapped(choice, "notify::selected", G_CALLBACK(preference_changed), app);
         group_add(group, row);
     }
-    app->profile_details = GTK_LABEL(text_label("", "dim-label"));
-    gtk_label_set_selectable(app->profile_details, TRUE);
     g_signal_connect(app->edit_profile, "notify::selected", G_CALLBACK(edit_profile_changed), app);
-    GtkWidget *details = gtk_expander_new("Saved permissions and details");
-    gtk_expander_set_child(GTK_EXPANDER(details), GTK_WIDGET(app->profile_details));
-    gtk_box_append(GTK_BOX(editor), details);
     render_profile_cards(app, NULL, NULL);
     GtkWidget *advanced = gtk_expander_new("Advanced options");
     app->assignments = GTK_EXPANDER(advanced);
@@ -3859,20 +3834,21 @@ static void build_protections(App *app)
         group_add(group, control_row("Remove override", NULL, buttons));
     }
     page = list;
-    group = group_new(page, "Baseline protection", "These independent controls stay in place when switching environments.");
-    static const char *const baseline[][3] = {{"updates", "Security updates", "software-update-available-symbolic"}, {"apparmor", "Application confinement", "security-high-symbolic"}};
+    group = group_new(page, "System protection", "Applies across profiles.");
+    static const char *const baseline[] = {"updates", "apparmor"};
     for (gsize i = 0; i < G_N_ELEMENTS(baseline); i++) {
-        group_add(group, status_row(app, "controls", baseline[i][0], baseline[i][1]));
-        group_add(group, action_row(app, baseline[i][0], "Activate", baseline[i][2]));
+        GtkWidget *row = status_row(app, "controls", baseline[i], find_action(baseline[i])->title);
+        adw_action_row_add_suffix(ADW_ACTION_ROW(row), action_button(app, baseline[i], "Enable…", FALSE));
+        group_add(group, row);
     }
-    group = group_new(page, "Your GNOME session", "Desktop settings are changed as your normal user and have their own private baseline.");
+    group = group_new(page, "GNOME session", NULL);
     group_add(group, action_row(app, "desktop-apply", "Review…", "system-lock-screen-symbolic"));
     group_add(group, action_row(app, "desktop-status", "Inspect", "dialog-information-symbolic"));
     group_add(group, action_row(app, "desktop-restore", "Restore…", "edit-undo-symbolic"));
     GtkWidget *accounts = gtk_button_new_with_label("Open Accounts");
     g_signal_connect(accounts, "clicked", G_CALLBACK(accounts_clicked), app);
     g_ptr_array_add(app->operation_widgets, accounts);
-    group_add(group, control_row("Change your password", "Use GNOME Accounts. OctoShield never receives or stores your password.", accounts));
+    group_add(group, control_row("Change your password", NULL, accounts));
 }
 
 static gchar *usb_preferences_path(void)
@@ -3956,9 +3932,8 @@ static void build_usb(App *app)
     gtk_box_append(GTK_BOX(page), app->usb_records);
     app->usb_devices = boxed_list();
     gtk_box_append(GTK_BOX(app->usb_records), GTK_WIDGET(app->usb_devices));
-    gtk_box_append(GTK_BOX(app->usb_records), text_label("Block stops current access. Forget removes a saved approval. Blocking an input or network device can disconnect you. Unmount storage first.", "dim-label"));
-    gtk_box_append(GTK_BOX(app->usb_records), text_label("Remembered devices", "title-3"));
-    app->usb_saved_summary = GTK_LABEL(text_label("", "dim-label"));
+    gtk_box_append(GTK_BOX(app->usb_records), text_label("Block now is temporary. Forget removes approval. Unmount storage before blocking it.", "dim-label"));
+    app->usb_saved_summary = GTK_LABEL(text_label("", "heading"));
     gtk_box_append(GTK_BOX(app->usb_records), GTK_WIDGET(app->usb_saved_summary));
     app->usb_saved = boxed_list();
     gtk_box_append(GTK_BOX(app->usb_records), GTK_WIDGET(app->usb_saved));
@@ -3966,12 +3941,13 @@ static void build_usb(App *app)
     GtkWidget *automatic = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(automatic), app->usb_automatic);
     g_signal_connect(automatic, "notify::active", G_CALLBACK(usb_automatic_changed), app);
-    group_add(group, control_row("Ask when a new device is connected", "USB prompts work independently of general notifications. You can always review devices here.", automatic));
+    group_add(group, control_row("Ask when a new device is connected", "Independent of desktop alerts.", automatic));
     g_ptr_array_add(app->operation_widgets, automatic);
-    group = group_new(page, "Prepare another USB profile", "Review devices individually. Keep essential input available and safely unmount storage before restrictive changes.");
+    group = group_new(page, "Prepare another USB profile", "Keep your keyboard and mouse connected. Unmount storage first.");
     app->usb_enroll_profile = GTK_DROP_DOWN(profile_selector(app));
-    group_add(group, control_row("Destination profile", NULL, GTK_WIDGET(app->usb_enroll_profile)));
-    group_add(group, control_row("Review connected devices", NULL, profile_button(app, "Enroll devices…", PROFILE_ENROLL, app->usb_enroll_profile, NULL)));
+    GtkWidget *devices = control_row("Profile", NULL, GTK_WIDGET(app->usb_enroll_profile));
+    adw_action_row_add_suffix(ADW_ACTION_ROW(devices), profile_button(app, "Enroll devices…", PROFILE_ENROLL, app->usb_enroll_profile, NULL));
+    group_add(group, devices);
 }
 
 typedef struct {
