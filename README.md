@@ -101,23 +101,25 @@ Re-run the same standalone installation procedure to update its program files. S
 
 Conference and Public begin with restrictive discovery and service settings. Office and Home retain incoming-deny firewall protection and disabled discovery, while restoring original printing, Bluetooth and saved Wi-Fi autoconnect choices. Home is not an unprotected mode. Firewall, USB, network privacy, services and monitoring can each follow the selected global profile or another profile. Security updates, AppArmor and screen locking remain independent baseline protections.
 
-Use the profile controls in the application or open `octoshield profile` for the guided Whiptail manager. Initial USB protection requires physical device enrollment, available through **Activate USB protection** / `octoshield apply usb` or the first profile switch. Firewall preparation offers to install UFW when missing, with a separate confirmation before policy changes. Existing 1.0.0 settings remain effective until you explicitly select a profile; they are not guessed from the last command you ran.
+Use the profile controls in the application or open `octoshield profile` for the guided Whiptail manager. Initial USB protection requires physical device enrollment, available through **USB devices** or `octoshield apply usb` or the first profile switch. Firewall preparation offers to install UFW when missing, with a separate confirmation before policy changes. Existing 1.0.0 settings remain effective until you explicitly select a profile; they are not guessed from the last command you ran.
 
 ```bash
 octoshield status
 octoshield profile list
-octoshield profile create workshop conference
+octoshield profile create workshop conference preferences
 octoshield profile apply conference
 octoshield profile apply office usb
 ```
 
 The final command changes only USB, leaving the other protections in Conference. The dashboard shows that override. Profile changes require review and administrator authorization. A successful command alone does not produce a green indicator: observed policy, profile agreement, errors and cache freshness determine status. The root-owned background observer publishes sanitized summaries under `/run/octoshield/status.json`; normal-user readers receive no network passwords or raw USB serial numbers. An unavailable or stale observer is shown as unknown.
 
-When you copy a profile, the editor selects and loads the copy. Check the source and destination in the review before copying existing approvals. Only unused custom profiles can be deleted. Deleting a profile also removes its remembered USB approvals and saved rules.
+In **Profiles & protection**, choose **Edit** on a card to load all preferences together. **Save profile** stores an inactive profile. **Review and apply changes** lists the affected assignments when a profile is in use. **Advanced options** lets you remove a single override or restore a recorded Ubuntu baseline.
+
+**Create profile** copies preferences by default and opens the new profile. Select **Also transfer permissions** only if the new profile should receive the reviewed incoming rules, connection exceptions and USB approvals. Existing deadlines stay in force. The terminal command above also copies preferences only. For compatibility, omitting `preferences` requests a reviewed transfer. Only unused custom profiles can be deleted. Deleting a profile also removes its remembered USB approvals and saved rules.
 
 If a switch stops, **Switch incomplete** shows which controls were verified, failed, could not be verified or were skipped. Review the affected control, then apply the same profile again. OctoShield rechecks earlier successes and retries the remaining steps. A deliberate individual assignment or restore made in the meantime is respected. See [recovery after an incomplete switch](docs/recovery.md#profiles-overrides-and-restoration).
 
-Edit a profile, then explicitly apply it to activate the saved settings. For example, permit incoming TCP port 443 from your chosen subnet on a specific interface for thirty minutes, or enable printing without changing your firewall profile:
+When using the individual terminal commands below, explicitly apply the saved settings. For example, permit incoming TCP port 443 from your chosen subnet on a specific interface for thirty minutes, or enable printing without changing your firewall profile:
 
 ```bash
 octoshield profile rule-add workshop 443 tcp 192.168.1.0/24 wlan0 30
@@ -237,7 +239,7 @@ Installing or upgrading OctoShield does not silently change native security poli
 
 Before initial enrollment, remove **all untrusted devices**. Keep required built-in devices, trusted keyboard/mouse, hubs and dock connected. Read the generated rules, physically verify the complete set, and have a recovery method available. The device set is checked again before enabling policy. Existing unmanaged USBGuard installations are left for manual review rather than overwritten. Re-running setup retains the approved rules and never automatically trusts every currently attached device again.
 
-Unknown devices remain blocked while approval is pending. In an active, unlocked local desktop session, OctoShield offers a device review with **Allow once**, **Remember for this profile**, or **Keep blocked**. Closing or cancelling the review grants nothing. The prompt identifies the effective USB profile, including an individual override: remembering a device in Office does not trust it in Conference. Authentication goes through the system administrator dialog if OctoShield is not already unlocked. The package starts a small user-session USB prompt agent through desktop autostart, and opening the application starts it for the current login. Automatic USB prompts can be disabled in the application without disabling USBGuard. This agent is independent of optional security-event notifications; a locked or inactive session never approves a device.
+Unknown devices remain blocked while approval is pending. In an active, unlocked local desktop session, OctoShield offers a device review with **Allow once**, **Remember in Office** (named for the effective USB profile), or **Keep blocked**. Closing or cancelling the review grants nothing. The prompt identifies the effective USB profile, including an individual override: remembering a device in Office does not trust it in Conference. Authentication goes through the system administrator dialog if OctoShield is not already unlocked. The package starts a small user-session USB prompt agent through desktop autostart, and opening the application starts it for the current login. Automatic USB prompts can be disabled in the application without disabling USBGuard. This agent is independent of optional security-event notifications; a locked or inactive session never approves a device.
 
 The **USB devices** page shows each current attachment and its observed state with actions beside it. Refreshing the list does not ask for another password in the unlocked application. A completed decision refreshes the result; a failed, disconnected or changed attachment remains an explicit error or unknown state. Device or profile changes invalidate the previous review. A dismissed device stays blocked and can be reviewed later from this page, or use the CLI:
 

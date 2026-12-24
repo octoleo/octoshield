@@ -140,17 +140,20 @@ static int refresh_session_fixture(void)
             fixture_text_event("data", id, json);
         } else if (g_str_equal(kind, "profile") && g_str_equal(command, "create")) {
             if (g_strcmp0(json_array_get_string_element(args, 2), "travel") ||
-                g_strcmp0(json_array_get_string_element(args, 3), "office")) return 73;
+                g_strcmp0(json_array_get_string_element(args, 3), "office") ||
+                json_array_get_length(args) != 5 || g_strcmp0(json_array_get_string_element(args, 4), "preferences")) return 73;
         } else if (g_str_equal(kind, "profile") && g_str_equal(command, "show")) {
             if (g_strcmp0(json_array_get_string_element(args, 2), "travel")) return 74;
-            fixture_text_event("log", id, saved ?
-                "{\"id\":\"travel\",\"services\":{\"printing\":\"disabled\"}}" :
-                "{\"id\":\"travel\",\"services\":{\"printing\":\"baseline\"}}");
-        } else if (g_str_equal(kind, "profile") && g_str_equal(command, "set")) {
-            if (g_strcmp0(json_array_get_string_element(args, 2), "travel") ||
-                g_strcmp0(json_array_get_string_element(args, 3), "services.printing") ||
-                g_strcmp0(json_array_get_string_element(args, 4), "disabled") || json_array_get_length(args) != 6 ||
-                g_strcmp0(json_array_get_string_element(args, 5), "baseline")) return 75;
+            g_autofree gchar *travel = g_strdup_printf("{\"id\":\"travel\",\"assigned\":[],\"usb_count\":0,"
+                "\"network\":{\"autoconnect\":%s,\"discovery\":false},\"monitor\":{\"enabled\":true},"
+                "\"services\":{\"printing\":\"%s\",\"bluetooth\":\"baseline\",\"ssh\":\"disabled\","
+                "\"discovery\":\"disabled\",\"samba\":\"disabled\",\"remote_desktop\":\"disabled\"}}",
+                saved ? "false" : "true", saved ? "disabled" : "baseline");
+            fixture_text_event("log", id, travel);
+        } else if (g_str_equal(kind, "profile") && g_str_equal(command, "save")) {
+            if (g_strcmp0(json_array_get_string_element(args, 2), "travel") || json_array_get_length(args) != 5 ||
+                g_strcmp0(json_array_get_string_element(args, 3), "true,false,baseline,baseline,disabled,disabled,disabled,disabled,true") ||
+                g_strcmp0(json_array_get_string_element(args, 4), "false,false,disabled,baseline,disabled,disabled,disabled,disabled,true")) return 75;
             saved = TRUE;
         } else if (g_str_equal(kind, "profile") && g_str_equal(command, "apply")) {
             fixture_text_event("log", id, "Fixture failed network change; refresh its actual state.");
@@ -591,21 +594,19 @@ static void test_profile_choice_freshness(void)
     g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, 0);
     g_assert_cmpuint(gtk_drop_down_get_selected(ssh), ==, 0);
     handle_data_log(&test_app, "{\"id\":\"home\"}");
-    g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, 2);
-    g_assert_cmpuint(gtk_drop_down_get_selected(ssh), ==, 3);
+    g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, GTK_INVALID_LIST_POSITION);
+    g_assert_cmpuint(gtk_drop_down_get_selected(ssh), ==, GTK_INVALID_LIST_POSITION);
     handle_data_log(&test_app, known);
     test_app.operation = NULL;
     for (guint i = 0; i < test_app.profile_ids->len; i++)
         if (g_str_equal(g_ptr_array_index(test_app.profile_ids, i), "office")) gtk_drop_down_set_selected(test_app.edit_profile, i);
-    g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, 2);
-    g_assert_cmpuint(gtk_drop_down_get_selected(ssh), ==, 3);
+    g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, GTK_INVALID_LIST_POSITION);
+    g_assert_cmpuint(gtk_drop_down_get_selected(ssh), ==, GTK_INVALID_LIST_POSITION);
     g_assert_null(strstr(gtk_label_get_text(test_app.profile_details), "Saved profile: home"));
-    ProfileBinding binding = {.app = &test_app, .command = PROFILE_SET, .profile = test_app.edit_profile, .key = "services.ssh", .choice = ssh};
-    profile_clicked(NULL, &binding);
-    g_assert_null(test_app.preview); g_assert_null(test_app.operation);
-    binding.key = "network.autoconnect"; binding.choice = automatic;
-    profile_clicked(NULL, &binding);
-    g_assert_null(test_app.preview); g_assert_null(test_app.operation);
+    g_assert_false(test_app.profile_dirty);
+    save_preferences(NULL, &test_app);
+    g_assert_null(test_app.preview);
+    g_assert_null(test_app.operation);
     update_actions(&test_app);
 }
 
@@ -917,17 +918,41 @@ static JsonObject *usb_fixture(const char *token, const char *profile, const cha
     return usb;
 }
 
+static void request_usb_prompt(const char *profile, const char *token)
+{
+    g_autofree gchar *path = NULL;
+    int fd = g_file_open_tmp("octoshield-pending-XXXXXX", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_autofree gchar *batch = g_strdup_printf("[\"%s:%s\"]", profile, token);
+    g_assert_cmpint(write(fd, batch, strlen(batch)), ==, (ssize_t)strlen(batch));
+    close(fd);
+    usb_requested_keys(&test_app, path);
+    g_assert_cmpint(unlink(path), ==, 0);
+}
+
 static void test_usb_prompt_deduplication_and_cancel(void)
 {
     g_autofree gchar *token = g_strnfill(64, 'a');
     g_autofree gchar *replacement = g_strnfill(64, 'b');
     g_autoptr(JsonObject) usb = usb_fixture(token, "office", "blocked");
+    test_app.local_session_ready = TRUE;
+    render_usb_status(&test_app, usb);
+    g_assert_null(test_app.usb_prompt); /* No repeated decision after restarting the GUI. */
     test_app.local_session_ready = FALSE;
+    request_usb_prompt("office", token);
     render_usb_status(&test_app, usb);
     g_assert_null(test_app.usb_prompt);
     test_app.local_session_ready = TRUE;
+    Operation busy = {.app = &test_app};
+    test_app.operation = &busy;
+    render_usb_status(&test_app, usb);
+    g_assert_null(test_app.usb_prompt);
+    test_app.operation = NULL;
     render_usb_status(&test_app, usb);
     g_assert_nonnull(test_app.usb_prompt);
+    g_assert_cmpstr(adw_message_dialog_get_response_label(test_app.usb_prompt, "profile"), ==, "Remember in Office");
+    g_assert_cmpint(adw_message_dialog_get_response_appearance(test_app.usb_prompt, "block"), ==, ADW_RESPONSE_SUGGESTED);
+    g_assert_cmpint(adw_message_dialog_get_response_appearance(test_app.usb_prompt, "once"), ==, ADW_RESPONSE_DEFAULT);
     g_assert_cmpstr(adw_message_dialog_get_default_response(test_app.usb_prompt), ==, "block");
     g_assert_cmpstr(adw_message_dialog_get_close_response(test_app.usb_prompt), ==, "block");
     g_assert_nonnull(strstr(adw_message_dialog_get_body(test_app.usb_prompt), "office"));
@@ -939,6 +964,7 @@ static void test_usb_prompt_deduplication_and_cancel(void)
     render_usb_status(&test_app, usb);
     g_assert_null(test_app.usb_prompt);
     json_object_set_string_member(json_array_get_object_element(array_member(usb, "devices"), 0), "token", replacement);
+    request_usb_prompt("office", replacement);
     render_usb_status(&test_app, usb);
     g_assert_nonnull(test_app.usb_prompt);
     /* Disconnecting revokes the visible decision without submitting approval. */
@@ -953,6 +979,7 @@ static void test_usb_approval_is_bound_before_authentication(void)
 {
     g_autofree gchar *token = g_strnfill(64, 'c');
     g_autoptr(JsonObject) usb = usb_fixture(token, "conference", "blocked");
+    request_usb_prompt("conference", token);
     test_app.local_session_ready = TRUE;
     render_usb_status(&test_app, usb);
     g_assert_nonnull(test_app.usb_prompt);
@@ -983,6 +1010,7 @@ static void test_usb_profile_and_remembered_decisions(void)
     g_autoptr(JsonObject) usb = usb_fixture(token, "office", "blocked");
     JsonObject *device = json_array_get_object_element(array_member(usb, "devices"), 0);
     json_object_set_boolean_member(device, "remembered", TRUE);
+    request_usb_prompt("office", token);
     json_object_set_string_member(device, "name", "");
     json_object_set_string_member(device, "label", "USB device");
     test_app.local_session_ready = TRUE;
@@ -995,6 +1023,7 @@ static void test_usb_profile_and_remembered_decisions(void)
     json_object_set_string_member(usb, "profile", "home");
     json_object_set_string_member(device, "profile", "home");
     json_object_set_boolean_member(device, "remembered", FALSE);
+    request_usb_prompt("home", token);
     render_usb_status(&test_app, usb);
     g_assert_nonnull(test_app.usb_prompt);
     g_assert_nonnull(strstr(adw_message_dialog_get_body(test_app.usb_prompt), "home"));
@@ -1011,6 +1040,74 @@ static void test_usb_profile_and_remembered_decisions(void)
     g_assert_null(test_app.operation);
     render_usb_status(&test_app, NULL);
     test_app.local_session_ready = FALSE;
+}
+
+static void test_usb_setup_and_inventory(void)
+{
+    g_autofree gchar *token = g_strnfill(64, 'a');
+    g_autoptr(JsonObject) usb = usb_fixture(token, "office", "allowed");
+    const char *const actions[][2] = {{"setup", "Set up"}, {"resume", "Resume"}, {"start", "Start"},
+                                      {"review", "Review changes"}, {"retry", "Retry"}};
+    for (gsize i = 0; i < G_N_ELEMENTS(actions); i++) {
+        json_object_set_string_member(usb, "action", actions[i][0]);
+        render_usb_status(&test_app, usb);
+        g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.usb_action)));
+        g_assert_cmpstr(gtk_button_get_label(test_app.usb_action), ==, actions[i][1]);
+        g_assert_cmpint(test_app.usb_activation, ==, i < 3);
+    }
+    json_object_set_string_member(usb, "action", "none");
+    JsonObject *blocked = json_object_new();
+    json_object_set_int_member(blocked, "id", 77);
+    json_object_set_string_member(blocked, "state", "blocked");
+    json_object_set_string_member(blocked, "name", "Test dock");
+    json_object_set_string_member(blocked, "functions", "Input, Storage, Networking");
+    json_object_set_string_member(blocked, "port", "3-4");
+    json_object_set_string_member(blocked, "vendor_product", "1234:1234");
+    json_array_add_object_element(array_member(usb, "devices"), blocked);
+    json_object_set_int_member(usb, "pending", 1);
+    render_usb_status(&test_app, usb);
+    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(test_app.usb_action)));
+    AdwExpanderRow *first = ADW_EXPANDER_ROW(gtk_list_box_get_row_at_index(test_app.usb_devices, 0));
+    g_assert_cmpstr(adw_preferences_row_get_title(ADW_PREFERENCES_ROW(first)), ==, "Test dock");
+    const char *summary = adw_expander_row_get_subtitle(first);
+    g_assert_nonnull(strstr(summary, "Input, Storage, Networking"));
+    g_assert_nonnull(strstr(summary, "port 3-4"));
+    g_assert_null(strstr(summary, "1234:1234"));
+    g_assert_false(adw_expander_row_get_expanded(first));
+    g_assert_true(widget_has_label_text(GTK_WIDGET(first), "ID 77 · 1234:1234"));
+    json_object_set_boolean_member(usb, "available", FALSE);
+    json_object_set_int_member(usb, "pending", 0);
+    render_usb_status(&test_app, usb);
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.usb_pending), "unavailable"));
+    g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 0);
+    render_usb_status(&test_app, NULL);
+}
+
+static void test_usb_saved_unplugged(void)
+{
+    g_autofree gchar *token = g_strnfill(64, 'a');
+    g_autoptr(JsonObject) usb = usb_fixture(token, "office", "allowed");
+    render_usb_status(&test_app, usb);
+    g_autofree gchar *saved = g_strdup_printf("{\"kind\":\"usb\",\"profile\":\"office\",\"saved\":[{\"label\":\"Fixture storage\","
+        "\"connected\":false,\"port\":\"2-1\",\"functions\":\"Storage\",\"token\":\"%s\"}]}", token);
+    Operation operation = {.app = &test_app, .title = "Check remembered USB devices", .inspection = USB_SAVED_INSPECTION};
+    test_app.operation = &operation;
+    handle_data_log(&test_app, saved);
+    test_app.operation = NULL;
+    g_assert_true(operation.data_seen);
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.usb_saved_summary), "1 saved approval in office"));
+    AdwExpanderRow *row = ADW_EXPANDER_ROW(gtk_list_box_get_row_at_index(test_app.usb_saved, 0));
+    g_assert_nonnull(strstr(adw_expander_row_get_subtitle(row), "Unplugged"));
+    g_assert_true(widget_has_label_text(GTK_WIDGET(row), "Forget…"));
+    json_object_set_string_member(usb, "profile", "home");
+    render_usb_status(&test_app, usb);
+    g_assert_null(gtk_list_box_get_row_at_index(test_app.usb_saved, 0));
+    operation.data_seen = FALSE;
+    test_app.operation = &operation;
+    handle_data_log(&test_app, saved);
+    test_app.operation = NULL;
+    g_assert_false(operation.data_seen);
+    render_usb_status(&test_app, NULL);
 }
 
 static GVariant *login_fixture(gboolean active, gboolean remote, gboolean locked, const char *type, guint uid)
@@ -1679,7 +1776,7 @@ static void test_profile_copy_target(void)
     guint office;
     g_assert_true(g_ptr_array_find_with_equal_func(test_app.profile_ids, "office", g_str_equal, &office));
     gtk_drop_down_set_selected(test_app.edit_profile, office);
-    g_assert_false(gtk_widget_get_sensitive(test_app.profile_delete));
+    g_assert_false(profile_removable(&test_app, "office"));
     const char *invalid[] = {"office", "legacy", "unmanaged", "Travel", "-test", "abcdefghijklmnopqrstuvwxyz1234567"};
     for (guint i = 0; i < G_N_ELEMENTS(invalid); i++) {
         gtk_editable_set_text(test_app.profile_name, invalid[i]);
@@ -1699,15 +1796,23 @@ static void test_profile_copy_target(void)
     GtkDropDown *printing = g_hash_table_lookup(test_app.setting_choices, "services.printing");
     g_assert_cmpuint(gtk_drop_down_get_selected(printing), ==, 2);
     gtk_drop_down_set_selected(printing, 1);
-    ProfileBinding binding = {.app = &test_app, .command = PROFILE_SET, .profile = test_app.edit_profile,
-                              .key = "services.printing", .choice = printing};
-    profile_clicked(NULL, &binding);
+    GtkDropDown *automatic = g_hash_table_lookup(test_app.setting_choices, "network.autoconnect");
+    gtk_drop_down_set_selected(automatic, 1);
+    g_assert_true(test_app.profile_dirty);
+    update_catalog(&test_app, json_node_get_array(json_parser_get_root(parser)));
+    g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, 1);
+    g_assert_true(confirm_leave(&test_app, "overview"));
+    gtk_window_close(GTK_WINDOW(test_app.preview));
+    g_assert_true(test_app.profile_dirty);
+    g_assert_true(gtk_widget_get_sensitive(test_app.profile_save));
+    g_signal_emit_by_name(test_app.profile_save, "clicked");
     refresh_test_drain();
-    binding.command = PROFILE_SHOW;
-    profile_clicked(NULL, &binding);
+    g_assert_false(test_app.profile_dirty);
+    open_profile_editor(&test_app, "travel");
     refresh_test_drain();
     g_assert_cmpuint(gtk_drop_down_get_selected(printing), ==, 1);
-    profile_clicked(NULL, &binding);
+    g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, 1);
+    open_profile_editor(&test_app, "travel");
     gtk_drop_down_set_selected(test_app.edit_profile, 2);
     refresh_test_drain();
     g_assert_null(strstr(gtk_label_get_text(test_app.profile_details), "Saved profile: travel"));
@@ -1715,7 +1820,7 @@ static void test_profile_copy_target(void)
     g_assert_true(json_parser_load_from_data(parser, "[{\"id\":\"conference\"},{\"id\":\"public\"},{\"id\":\"office\"},{\"id\":\"home\"}]", -1, NULL));
     update_catalog(&test_app, json_node_get_array(json_parser_get_root(parser)));
     g_assert_null(selected_profile(&test_app, test_app.edit_profile));
-    g_assert_cmpuint(gtk_drop_down_get_selected(printing), ==, 3);
+    g_assert_cmpuint(gtk_drop_down_get_selected(printing), ==, GTK_INVALID_LIST_POSITION);
     refresh_test_close();
 }
 
@@ -1987,6 +2092,8 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/access/recovery-readiness-and-preserved-draft", test_access_recovery_readiness_and_draft);
     g_test_add_func("/ui/diagnostics/private-data-rejection-and-queue", test_private_data_rejection_and_queue);
     g_test_add_func("/ui/diagnostics/encryption-independent-of-profile", test_independent_encryption_and_details);
+    g_test_add_func("/ui/usb/setup-and-inventory", test_usb_setup_and_inventory);
+    g_test_add_func("/ui/usb/saved-unplugged", test_usb_saved_unplugged);
     g_test_add_func("/ui/usb/prompt-deduplication-and-cancel", test_usb_prompt_deduplication_and_cancel);
     g_test_add_func("/ui/usb/approval-bound-before-authentication", test_usb_approval_is_bound_before_authentication);
     g_test_add_func("/ui/usb/profile-and-remembered-decisions", test_usb_profile_and_remembered_decisions);
