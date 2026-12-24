@@ -146,9 +146,9 @@ api::backup_show() {
 api::activity() {
     local listing='' id line rows='' incomplete=false count=0
     if [[ -e $CORE_STATE || -L $CORE_STATE ]]; then
-        repair::safe_directory "$CORE_STATE" || return 1
+        core::safe_directory "$CORE_STATE" || return 1
         if [[ -e $CORE_STATE/backups || -L $CORE_STATE/backups ]]; then
-            repair::safe_directory "$CORE_STATE/backups" || return 1
+            core::safe_directory "$CORE_STATE/backups" || return 1
             listing=$(find "$CORE_STATE/backups" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort -r | sed -n '1,51p') || return 1
         fi
     fi

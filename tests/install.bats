@@ -5,6 +5,7 @@
 # shellcheck disable=SC1091,SC2317,SC2329,SC2030,SC2031
 
 setup() {
+    source "$BATS_TEST_DIRNAME/../src/lib/core.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/install.sh"
     export CALLS="$BATS_TEST_TMPDIR/calls"
     : >"$CALLS"
@@ -44,8 +45,8 @@ setup() {
 }
 
 mock_install_environment() {
-    install::safe_directory() { [[ -d $1 && ! -L $1 ]]; }
-    install::safe_file() { [[ -f $1 && ! -L $1 ]]; }
+    core::safe_directory() { [[ -d $1 && ! -L $1 ]]; }
+    core::safe_file() { [[ -f $1 && ! -L $1 ]]; }
     install::stage() {
         printf 'stage\n' >>"$CALLS"
         [[ $FAIL != stage ]] || return 1
@@ -199,14 +200,14 @@ mock_bootstrap_download() {
 
 @test 'directory safety rejects writable directories and non-root owners' {
     export TEST_OWNER=0 TEST_MODE=755
-    stat() { if [[ $2 == %u ]]; then printf '%s\n' "$TEST_OWNER"; else printf '%s\n' "$TEST_MODE"; fi; }
-    run install::safe_directory "$INSTALL_LIBRARY"
+    stat() { printf '%s:%s\n' "$TEST_OWNER" "$TEST_MODE"; }
+    run core::safe_directory "$INSTALL_LIBRARY"
     [ "$status" -eq 0 ]
     TEST_MODE=775
-    run install::safe_directory "$INSTALL_LIBRARY"
+    run core::safe_directory "$INSTALL_LIBRARY"
     [ "$status" -ne 0 ]
     TEST_MODE=755 TEST_OWNER=1000
-    run install::safe_directory "$INSTALL_LIBRARY"
+    run core::safe_directory "$INSTALL_LIBRARY"
     [ "$status" -ne 0 ]
 }
 
@@ -471,17 +472,17 @@ mock_bootstrap_download() {
 }
 
 @test 'service preflight rejects unsafe owner permissions and hardlinked unit files' {
-    stat() { printf '1000:644:1\n'; }
-    run install::safe_file "$OCTOSHIELD_ROOT/systemd/octoshield-status.service"
+    stat() { printf '1000:644:1:120\n'; }
+    run core::safe_file "$OCTOSHIELD_ROOT/systemd/octoshield-status.service"
     [ "$status" -ne 0 ]
-    stat() { printf '0:664:1\n'; }
-    run install::safe_file "$OCTOSHIELD_ROOT/systemd/octoshield-status.service"
+    stat() { printf '0:664:1:120\n'; }
+    run core::safe_file "$OCTOSHIELD_ROOT/systemd/octoshield-status.service"
     [ "$status" -ne 0 ]
-    stat() { printf '0:644:2\n'; }
-    run install::safe_file "$OCTOSHIELD_ROOT/systemd/octoshield-status.service"
+    stat() { printf '0:644:2:120\n'; }
+    run core::safe_file "$OCTOSHIELD_ROOT/systemd/octoshield-status.service"
     [ "$status" -ne 0 ]
-    stat() { printf '0:644:1\n'; }
-    run install::safe_file "$OCTOSHIELD_ROOT/systemd/octoshield-status.service"
+    stat() { printf '0:644:1:120\n'; }
+    run core::safe_file "$OCTOSHIELD_ROOT/systemd/octoshield-status.service"
     [ "$status" -eq 0 ]
 }
 

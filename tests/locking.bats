@@ -18,7 +18,7 @@ setup() {
         local metadata
         metadata=$(command stat "$@") || return 1
         case "${2:-}" in
-            '%u:%a' | '%u:%a:%h') metadata="0:${metadata#*:}" ;;
+            '%u:%a' | '%u:%a:%h:%s') metadata="0:${metadata#*:}" ;;
         esac
         printf '%s\n' "$metadata"
     }
