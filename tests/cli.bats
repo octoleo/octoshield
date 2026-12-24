@@ -5,6 +5,8 @@
 
 setup() {
     source "$BATS_TEST_DIRNAME/../src/lib/core.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/api.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/usb.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/office.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profiles.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/access.sh"
@@ -343,4 +345,146 @@ cups.service'
     run cli::diagnostics_menu <<<$'2\nn'
     [ "$status" -eq 0 ]
     [[ $output != *'Last service'* ]]
+}
+
+@test 'guided reads can capture JSON on a local terminal without relaxing mutation or SSH checks' {
+    # Run an installed-style launcher with no native actions or real authentication.
+    cat >"$BATS_TEST_TMPDIR/check" <<'SCRIPT'
+set -eu
+source "$BATS_TEST_DIRNAME/../src/lib/core.sh"
+source "$BATS_TEST_DIRNAME/../src/lib/cli.sh"
+core::supported_os() { :; }
+cli::installed_command() { printf '/bin/true'; }
+sudo() { [[ $1 == -- && $2 == /bin/true ]] && printf 'inventory'; }
+api::validate() { :; }
+api::mutates() { return 1; }
+api::dispatch() { printf 'inventory'; }
+result=$(cli::system profile list)
+[[ $result == inventory ]]
+if result=$(cli::system apply firewall); then exit 10; fi
+if result=$(SSH_CONNECTION=remote cli::system profile list); then exit 11; fi
+printf 'local checks passed\n'
+SCRIPT
+    export BATS_TEST_DIRNAME
+    cd "$BATS_TEST_TMPDIR" || return 1
+    if command -v script >/dev/null; then
+        run script -q -e -c 'bash ./check' /dev/null
+    elif command -v python3 >/dev/null; then
+        run python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(["bash", "./check"])))'
+    else skip 'a pseudo-terminal requires script or python3'; fi
+    [ "$status" -eq 0 ]
+    [[ $output == *'local checks passed'* ]]
+}
+
+@test 'USB review carries the selected attachment and profile, and Enter keeps a blocked device blocked' {
+    local identity
+    identity=$(printf '%064d' 5)
+    cli::system() {
+        if [[ $1 == usb && $2 == devices ]]; then
+            printf '[{"id":41,"token":"%s","label":"Hub","port":"1-2","functions":"Hub and storage","state":"blocked","profile":"travel"}]\n' "$identity"
+        else printf 'SYSTEM %s\n' "$*"; fi
+    }
+    run cli::main usb <<<$'1\n1\n2'
+    [ "$status" -eq 0 ]
+    [[ $output == *'Hub and storage'* && $output == *"SYSTEM usb approve 41 $identity travel profile"* ]]
+    run cli::main usb <<<$'1\n1\n'
+    [ "$status" -eq 0 ]
+    [[ $output != *'SYSTEM usb'* ]]
+    run cli::main usb <<<$'2\n1'
+    [ "$status" -ne 0 ]
+}
+
+@test 'USB terminal commands only accept validated scoped decisions, including forgotten unplugged devices' {
+    local identity
+    identity=$(printf '%064d' 5)
+    run cli::main usb approve 41 "$identity" office once
+    [ "$status" -eq 0 ]
+    run cli::main usb revoke 41 "$identity" office block
+    [ "$status" -eq 0 ]
+    run cli::main usb approve 41 fake office profile
+    [ "$status" -eq 2 ]
+    run cli::main usb approve 41 "$identity" office all
+    [ "$status" -eq 2 ]
+    cli::system() {
+        if [[ $1 == usb && $2 == saved ]]; then
+            printf '{"profile":"travel","saved":[{"label":"Dock","port":"1-2","functions":"Hub","token":"%s","connected":false}]}\n' "$identity"
+        else printf 'SYSTEM %s\n' "$*"; fi
+    }
+    run cli::main usb <<<$'2\n1'
+    [ "$status" -eq 0 ]
+    [[ $output == *'unplugged'* && $output == *"SYSTEM usb forget-saved $identity travel"* ]]
+}
+
+@test 'connection menu selects offline drift first and commits one focused review, without reconnecting' {
+    local identity saved_uuid=12345678-abcd-1234-5678-123456789abc
+    identity=$(printf '%064d' 3)
+    cli::system() {
+        if [[ $1 == connections && $2 == list ]]; then
+            printf '{"profile":"office","connections":[{"name":"Cable","type":"ethernet","active":true,"interface":"enp1s0","uuid":"other"},
+              {"name":"Workshop","type":"wifi","active_known":true,"active":false,"uuid":"%s","token":"%s","autoconnect":"yes","mdns":"2","llmnr":"0","mac":"permanent","runtime":{"summary":"Offline"}}],
+              "findings":[{"uuid":"%s","field":"autoconnect","expected":"Off","saved":"On"}]}\n' "$saved_uuid" "$identity" "$saved_uuid"
+        else printf 'SYSTEM %s\n' "$*"; fi
+    }
+    run cli::connections_menu <<<$'1\n1\n2\n\n1'
+    [ "$status" -eq 0 ]
+    [[ $output == *'expected Off, saved On'* && $output == *"SYSTEM connections save $saved_uuid $identity false keep stable"* ]]
+    [[ $output != *'SYSTEM connections reconnect'* ]]
+    run cli::connections_menu <<<$'1\n1\n1\nq'
+    [ "$status" -eq 0 ]
+    [[ $output != *SYSTEM* ]]
+    run cli::connections_menu <<<$'1\n2'
+    [ "$status" -eq 0 ]
+    [[ $output == *"SYSTEM connections connect $saved_uuid $identity"* ]]
+}
+
+@test 'profile manager copies only preferences by default and reviews assigned changes together' {
+    source "$BATS_TEST_DIRNAME/../src/lib/profile_cli.sh"
+    cli::system() {
+        case "$1 $2" in
+            'profile list') profiles::_defaults | jq '[.profiles.office+{id:"office"}]' ;;
+            'profile show') profiles::_defaults | jq '.profiles.office+{assigned:["monitor"]}' ;;
+            *) printf 'SYSTEM %s\n' "$*" ;;
+        esac
+    }
+    profile_cli::input() { printf 'travel\n'; }
+    profile_cli::choice() { printf '%s\n' "$2"; }
+    run profile_cli::create <<<'1'
+    [ "$status" -eq 0 ]
+    [[ $output == *'SYSTEM profile create travel office preferences'* ]]
+    profile_cli::choice() { IFS= read -r selection && printf '%s\n' "$selection"; }
+    run profile_cli::setting office <<<$'2\nenabled\n8\nfalse\nsave'
+    [ "$status" -eq 0 ]
+    [[ $output == *'SYSTEM profile save office true,false,baseline,baseline,disabled,disabled,disabled,disabled,true true,false,enabled,baseline,disabled,disabled,disabled,disabled,false'* ]]
+    run profile_cli::setting office <<<$'8\nfalse\ndiscard'
+    [ "$status" -eq 0 ]
+    [[ $output != *SYSTEM* ]]
+}
+
+@test 'private activity menu selects by outcome and keeps exact validated record IDs' {
+    run cli::main backups --json
+    [ "$status" -eq 0 ]
+    run cli::main backups --json extra
+    [ "$status" -eq 2 ]
+    cli::system() {
+        if [[ $1 == backups && $2 == --json ]]; then
+            printf '%s\n' '{"incomplete":true,"records":[{"id":"20261224T112233Z-10","action":"profile apply office","outcome":"Partial"}]}'
+        else printf 'SYSTEM %s\n' "$*"; fi
+    }
+    run cli::backup_menu <<<'1'
+    [ "$status" -eq 0 ]
+    [[ $output == *'profile apply office · Partial'* && $output == *'SYSTEM backup-show 20261224T112233Z-10'* ]]
+}
+
+@test 'guided edit shows the previous deadline, keeps it and reuses the selected source only explicitly' {
+    cli::system() {
+        if [[ $1 == access && $2 == list ]]; then
+            printf '%s\n' '{"profile":"office","ready":true,"summary":"Verified","rules":[{"id":"g123-4-5","label":"Web","state":"active","source":"192.0.2.0/24","interface":"enp3s0","ports":"80,443","protocol":"tcp","expires_at":1893456000}]}'
+        else printf 'SYSTEM %s\n' "$*"; fi
+    }
+    run cli::access_menu <<<$'2\n1\n1\n2\n192.0.2.0/24\nenp3s0\n'
+    [ "$status" -eq 0 ]
+    [[ $output == *'2030-01-01T00:00:00Z'* && $output == *'SYSTEM access update office g123-4-5 80,443 tcp 192.0.2.0/24 enp3s0 keep'* ]]
+    run cli::access_menu <<<$'1\n1\n2\nany\nany\n0'
+    [ "$status" -eq 2 ]
+    [[ $output != *SYSTEM* ]]
 }

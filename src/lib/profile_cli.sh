@@ -38,45 +38,99 @@ profile_cli::control() {
         monitor 'Security event monitoring'
 }
 
-profile_cli::setting() {
-    local name=$1 key value
-    key=$(profile_cli::choice 'Choose a setting to save in this profile' \
-        network.autoconnect 'Saved Wi-Fi autoconnect: false disables, true restores original choices' \
-        network.discovery 'Local discovery: false disables, true permits discovery' \
-        services.printing 'Printing service policy' services.bluetooth 'Bluetooth service policy' \
-        services.ssh 'Incoming SSH service policy' services.discovery 'Local discovery service policy' \
-        services.samba 'Samba file sharing service policy' services.remote_desktop 'System remote desktop service policy' \
-        monitor.enabled 'Security event monitoring') || return 0
-    case "$key" in
-        services.*)
-            value=$(profile_cli::choice 'Choose the service behavior' \
-                baseline 'Restore the original service state' enabled 'Enable the installed service' \
-                disabled 'Stop and mask the installed service') || return 0
-            ;;
-        *) value=$(profile_cli::choice 'Choose the setting value' true 'Enabled / restore original autoconnect choices' false 'Disabled') || return 0 ;;
+profile_cli::select() {
+    local profiles choices selected
+    profiles=$(cli::system profile list) || return 1
+    choices=$(jq -c 'map({id,label:(.name+" · "+(.firewall.rules|length|tostring)+" saved ports · monitoring "+
+        (if .monitor.enabled then "on" else "off" end))})' <<<"$profiles") || return 1
+    selected=$(cli::select_item "$1" "$choices") || return 1
+    jq -er .id <<<"$selected"
+}
+
+profile_cli::create() {
+    local name base mode
+    name=$(profile_cli::input 'New profile name (lowercase letters, numbers and hyphens)') || return 0
+    [[ -n $name ]] || return 0
+    profiles::custom_name "$name" || return 2
+    base=$(profile_cli::select 'Copy from profile') || return 0
+    mode=$(profile_cli::choice "Copy $base to $name" preferences 'Copy preferences only' transfer 'Also review transferring incoming rules, network exceptions and USB approvals') || return 0
+    case "$mode" in
+        preferences) cli::system profile create "$name" "$base" preferences ;;
+        transfer) cli::system profile create "$name" "$base" ;;
+        *) return 2 ;;
     esac
-    cli::system profile set "$name" "$key" "$value"
+}
+
+# Keep the same nine-field order as profiles::_edited. The shared save checks
+# the original values and applies only changed controls assigned to this profile.
+profile_cli::setting() {
+    local name=$1 settings before after assigned key value index
+    local -a fields=('Wi-Fi autoconnect' 'Local discovery' Printing Bluetooth 'Incoming SSH' 'Discovery service' 'File sharing' 'Remote desktop' Monitoring)
+    local -a values options
+    settings=$(cli::system profile show "$name") || return 1
+    before=$(jq -er '[.network.autoconnect,.network.discovery,.services.printing,.services.bluetooth,.services.ssh,
+        .services.discovery,.services.samba,.services.remote_desktop,.monitor.enabled]|map(tostring)|join(",")' <<<"$settings") || return 1
+    IFS=, read -r -a values <<<"$before"
+    assigned=$(jq -r '.assigned|if length>0 then join(", ") else "none" end' <<<"$settings") || return 1
+    while :; do
+        options=()
+        for index in "${!fields[@]}"; do options+=("$index" "${fields[index]} · ${values[index]}"); done
+        key=$(profile_cli::choice "Editing $name. Assigned protections: $assigned" "${options[@]}" \
+            save 'Save and review changes to assigned protections' discard 'Discard changes') || return 0
+        case "$key" in
+            discard) return 0 ;;
+            save)
+                after=$(
+                    IFS=,
+                    printf '%s' "${values[*]}"
+                )
+                [[ $before != "$after" ]] || return 0
+                cli::system profile save "$name" "$before" "$after"
+                return
+                ;;
+            2 | 3 | 4 | 5 | 6 | 7)
+                value=$(profile_cli::choice "${fields[key]}" baseline 'Restore original service state' \
+                    enabled 'Enable and start the installed service' disabled 'Stop and mask the installed service') || continue
+                ;;
+            0) value=$(profile_cli::choice 'Wi-Fi autoconnect' true 'Restore original choices' false 'Disable') || continue ;;
+            1 | 8) value=$(profile_cli::choice "${fields[key]}" true Enabled false Disabled) || continue ;;
+            *) return 2 ;;
+        esac
+        values[key]=$value
+    done
+}
+
+profile_cli::rule_remove() {
+    local settings choices selected id
+    settings=$(cli::system profile show "$1") || return 1
+    choices=$(jq -c '.firewall.rules|map({id,label:("\(.protocol)/\(.port) from \(.source) on \(.interface) · "+
+        (if .expires_at==0 then "permanent" else (.expires_at|todateiso8601) end))})' <<<"$settings") || return 1
+    selected=$(cli::select_item "Remove one saved port in $1. Use Access to stop sharing now" "$choices") || return 0
+    id=$(jq -er .id <<<"$selected") || return 1
+    cli::system profile rule-remove "$1" "$id"
 }
 
 profile_cli::rule_add() {
     local name=$1 port protocol source interface minutes
     port=$(profile_cli::input 'Incoming destination port (1-65535)' 443) || return 0
     protocol=$(profile_cli::choice 'Network protocol' tcp TCP udp UDP) || return 0
-    source=$(profile_cli::input 'Allowed source: an IPv4/IPv6 address or CIDR, or any' any) || return 0
-    interface=$(profile_cli::input 'Incoming interface name, or any' any) || return 0
-    minutes=$(profile_cli::input 'Expire after minutes (0 means no automatic expiry)' 0) || return 0
+    source=$(profile_cli::input 'Allowed source: an IPv4/IPv6 address or CIDR, or type any') || return 0
+    [[ -n $source ]] || return 0
+    interface=$(profile_cli::input 'Incoming interface name, or type any') || return 0
+    [[ -n $interface ]] || return 0
+    minutes=$(profile_cli::input 'Minutes from saving (0 means permanent, apply separately)' 60) || return 0
     cli::system profile rule-add "$name" "$port" "$protocol" "$source" "$interface" "$minutes"
 }
 
 profile_cli::menu() {
     core::require_local || return 1
-    local action name base control id result
+    local action name control result
     while :; do
         action=$(profile_cli::choice 'Profiles: inspect, configure and switch protections' \
             status 'Show verified current status' list 'List all profiles' show 'Show a profile and its rules' \
             apply 'Switch every protection to a profile' override 'Switch one protection to a profile' \
-            create 'Create a profile by copying another' setting 'Edit a profile setting' \
-            rule-add 'Add a scoped firewall exception' rule-remove 'Remove a firewall exception' \
+            create 'Create a profile by copying another' setting 'Edit profile preferences together' \
+            rule-add 'Save an incoming port for later application' rule-remove 'Remove a saved port' \
             enroll 'Review trusted USB devices for a profile' delete 'Delete an unused custom profile' \
             restore 'Restore original settings for one or all protections' back 'Return') || return 0
         result=0
@@ -86,30 +140,23 @@ profile_cli::menu() {
             list) cli::system profile list || result=$? ;;
             restore)
                 control=$(profile_cli::choice 'Restore the saved pre-profile baseline' \
-                    all 'All protections with a saved baseline' firewall Firewall usb USB network Network services Services monitor Monitoring) || continue
+                    firewall Firewall usb USB network Network services Services monitor Monitoring all 'All managed protections') || continue
                 if [[ $control == all ]]; then
                     cli::system profile restore || result=$?
                 else cli::system profile restore "$control" || result=$?; fi
                 ;;
-            apply | override | create | setting | rule-add | rule-remove | enroll | delete | show)
-                name=$(profile_cli::input 'Profile identifier: conference, public, office, home, or a custom name' conference) || continue
+            create) profile_cli::create || result=$? ;;
+            apply | override | setting | rule-add | rule-remove | enroll | delete | show)
+                name=$(profile_cli::select "Select a profile for $action") || continue
                 case "$action" in
                     apply) cli::system profile apply "$name" || result=$? ;;
                     override)
                         control=$(profile_cli::control) || continue
                         cli::system profile apply "$name" "$control" || result=$?
                         ;;
-                    create)
-                        base=$(profile_cli::input 'Copy settings from profile' conference) || continue
-                        cli::system profile create "$name" "$base" || result=$?
-                        ;;
                     setting) profile_cli::setting "$name" || result=$? ;;
                     rule-add) profile_cli::rule_add "$name" || result=$? ;;
-                    rule-remove)
-                        cli::system profile show "$name" || continue
-                        id=$(profile_cli::input 'Firewall rule identifier to remove') || continue
-                        cli::system profile rule-remove "$name" "$id" || result=$?
-                        ;;
+                    rule-remove) profile_cli::rule_remove "$name" || result=$? ;;
                     enroll) cli::system usb enroll "$name" || result=$? ;;
                     show | delete) cli::system profile "$action" "$name" || result=$? ;;
                 esac

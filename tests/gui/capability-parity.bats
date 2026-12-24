@@ -51,6 +51,8 @@ setup() {
     monitor::apply() { test::route apply monitor; }
     usb::list() { test::route usb list; }
     usb::allow() { test::route usb allow "$@"; }
+    usb::approve() { test::route usb approve "$@"; }
+    usb::revoke() { test::route usb revoke "$@"; }
     usb::block() { test::route usb block "$@"; }
     usb::forget() { test::route usb forget "$@"; }
     usb::profile_enroll() { test::route usb enroll "$@"; }
@@ -139,6 +141,14 @@ test::reject_privileged() {
 }
 
 @test "USB inspection temporary approval permanent approval and blocking have parity" {
+    local token
+    token=$(printf '%064d' 1)
+    test::privileged_parity usb approve 7 "$token" office once
+    test::privileged_parity usb approve 7 "$token" office profile
+    test::privileged_parity usb revoke 7 "$token" office block
+    test::privileged_parity usb revoke 7 "$token" office forget
+    test::reject_privileged usb approve 7 invalid office profile
+    test::reject_privileged usb revoke 7 "$token" office all
     test::privileged_parity usb list
     test::privileged_parity usb saved
     test::privileged_parity usb forget-saved "$(printf '%064d' 1)" office
