@@ -183,6 +183,30 @@ static void test_changed_review_denied(Fixture *fixture, gconstpointer data)
     gtk_window_destroy(GTK_WINDOW(dialog));
 }
 
+static void test_delayed_diagnostic_during_review(Fixture *fixture, gconstpointer data)
+{
+    (void)data;
+    receive(fixture, "{\"type\":\"log\",\"text\":\"Reviewed settings\"}");
+    receive(fixture, "{\"type\":\"confirm\",\"id\":1,\"text\":\"Apply these settings?\"}");
+    AdwMessageDialog *dialog = fixture->app.confirmation;
+    g_assert_nonnull(dialog);
+    Reader *reader = &fixture->operation.err;
+    const char *message = "late diagnostic";
+    g_byte_array_append(reader->line, (const guint8 *)message, strlen(message));
+    handle_line(reader);
+    g_assert_cmpstr(fixture->operation.review->str, ==, "Reviewed settings\n");
+    GtkTextIter start, end;
+    gtk_text_buffer_get_bounds(fixture->app.log, &start, &end);
+    g_autofree gchar *log = gtk_text_buffer_get_text(fixture->app.log, &start, &end, FALSE);
+    g_assert_nonnull(strstr(log, message));
+    g_assert_true(adw_message_dialog_get_response_enabled(dialog, "accept"));
+    confirmation_response(dialog, "accept", &fixture->app);
+    wait_for_answer(fixture);
+    GMemoryOutputStream *answers = G_MEMORY_OUTPUT_STREAM(fixture->operation.answers);
+    g_assert_cmpmem(g_memory_output_stream_get_data(answers), g_memory_output_stream_get_data_size(answers), "1 yes\n", 6);
+    gtk_window_destroy(GTK_WINDOW(dialog));
+}
+
 static void test_session_stderr_is_not_structured_data(Fixture *fixture, gconstpointer data)
 {
     (void)data;
@@ -234,7 +258,10 @@ static void test_lock_dismisses_pending_confirmation(Fixture *fixture, gconstpoi
     fixture->operation.session_operation = TRUE;
     receive(fixture, "{\"type\":\"confirm\",\"id\":1,\"text\":\"Apply this change?\"}");
     g_assert_nonnull(fixture->app.confirmation);
+    g_autoptr(GtkWindow) dialog = g_object_ref(GTK_WINDOW(fixture->app.confirmation));
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(dialog)));
     session_revoke(&fixture->app, "Locked");
+    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(dialog)));
     g_assert_null(fixture->app.confirmation);
     g_assert_false(fixture->operation.waiting_confirmation);
     g_assert_true(fixture->operation.input_closed);
@@ -332,6 +359,8 @@ int main(int argc, char **argv)
                fixture_setup, test_stale_confirmation_denied, fixture_teardown);
     g_test_add("/ui-lifecycle/truncated-review-denied", Fixture, NULL,
                fixture_setup, test_oversized_review_cannot_be_approved, fixture_teardown);
+    g_test_add("/ui-lifecycle/delayed-diagnostic", Fixture, NULL,
+               fixture_setup, test_delayed_diagnostic_during_review, fixture_teardown);
     g_test_add("/ui-lifecycle/changed-review-denied", Fixture, NULL,
                fixture_setup, test_changed_review_denied, fixture_teardown);
     g_test_add("/ui-lifecycle/session-stderr-excluded-from-data", Fixture, NULL,
