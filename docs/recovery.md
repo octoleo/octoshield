@@ -104,6 +104,8 @@ Before 1.3.3, the firewall verifier required UFW to display `deny (routed)`. UFW
 
 After installing the updated package and reopening the app, select **Overview → Review change**, or open **Access & exceptions → Firewall recovery**. The section identifies the selected saved profile, its recorded assignment, the last result and the current native finding. New grants and edits require a ready firewall. A verified live permission can still be withdrawn with a pending draft or an unavailable observer. Choose **Stop sharing** to withdraw only that permission. **Closure unconfirmed** means you should inspect the current rules before relying on the change. Verification covers new connections. Existing sessions may continue. Applying the whole profile can activate pending edits. Recovery and inspection preserve your pending service, network and duration choices.
 
+If initial adoption fails, OctoShield tries to withdraw its verified grant before offering to restore the original firewall. If closure remains unconfirmed, inspect the live rules, retry **Stop sharing** when available and test a fresh connection from a second device. Restoring the original baseline may disable UFW. Review its preview separately.
+
 Choose the action matching the displayed evidence:
 
 | Action | Reviewed result |
@@ -295,6 +297,8 @@ sudo usbguard list-rules
 Record a private copy of `/etc/usbguard/rules.conf`, then remove only the reviewed allow rule with `sudo usbguard remove-rule RULE_ID`. A rule ID differs from a device ID. Block the currently attached device using `octoshield usb block DEVICE_ID`, then test reconnecting it. Temporary device blocking alone does not remove persistent trust. Do not remove keyboard/controller/hub rules indiscriminately.
 
 ## Services
+
+Open **Overview → View services** or run `sudo octoshield diagnostics show services`. Compare the unit’s expected and observed states with the last recorded state when shown. Resolve the reported difference and select **Recheck this service**. If the unit or policy changed, review the current list again before acting.
 
 For the original service settings, choose **Recovery → Restore original settings** and review the services control. For manual repair, read `service-before:` entries in the transaction’s `actions.log`. The service action masks installed services and sockets; restoring one unit may also require unmasking its activation sockets/path. `octoshield office` handles the paired units for SSH, Avahi, Bluetooth, or CUPS and unmasks, enables and starts the selected service. Firewall access is a separate decision.
 

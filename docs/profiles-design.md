@@ -19,6 +19,11 @@ Existing 1.0 policies remain in place until an administrator chooses a change.
 
 ### Editing and copying
 
+Both editors use the named settings in `PROFILE_SETTINGS` from `src/lib/profiles.sh`.
+This list also defines the order of the existing terminal save arguments.
+An authenticated inspection returns the edited profile’s saved device and
+connection choices. Expanding either list leaves live assignments untouched.
+
 Both editors bind changes to the selected profile. One reviewed save stores
 the preferences and applies only changed controls already using that profile.
 A failed application can leave saved preferences awaiting a retry. The explicit
@@ -38,8 +43,9 @@ verified assignment until the native adapter confirms the change. During a
 global switch an optional `switch` map in the existing schema 1 document
 records each step as skipped, applying, verified, failed or unverified. A
 skipped step retains its earlier operation result and recovery history.
-Overview and `octoshield status` show the incomplete switch separately from
-explicit overrides. A refresh alone cannot dismiss it.
+The backend derives a single switch state from the request, assignments,
+results and outstanding steps. Overview, profile cards, the editor and
+`octoshield status` show the incomplete switch separately from explicit overrides. A refresh alone cannot dismiss it.
 
 Applying the same destination again rechecks completed steps, then reviews
 only the unfinished work. A completed step that can no longer be verified
@@ -91,6 +97,11 @@ Detection must explain limitations rather than imply those facilities have
 been reconfigured. Notifications report blocked USB and network changes while
 the application window is closed. Both interfaces expose the same profile
 operations and approval semantics.
+
+The broker passes validated prompt and result identifiers alongside display
+text. Device labels and translated messages cannot select an approval action
+or declare a save successful. Locking clears private selections and rejects
+pending approval requests.
 
 ## Packaging and updates
 

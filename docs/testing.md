@@ -40,6 +40,18 @@ Worker supervision requires GNU timeout's process-group termination behavior. Ub
 
 Release tests check coherent versions, fixed documentation/media assembly, package-mapped AppStream/DEP-11 catalogues, and APT indexes. APT tests create disposable packages and a temporary signing key, verify signatures and hash chains, and exercise APT with isolated state; they do not install packages, change host sources, or import keys into your normal keyring. Catalogue preparation uses Python's standard library and `appstreamcli` during the build; the installed application has no Python runtime requirement. Production signing credentials are never required for these tests.
 
+The optional Compose test uses the installed plugin executable directly.
+For a standard Docker installation, run the following from the repository root.
+
+```bash
+OCTOSHIELD_TEST_COMPOSE=/usr/libexec/docker/cli-plugins/docker-compose \
+    bats --filter 'real Compose renderer' tests/containers.bats
+```
+
+Adjust the path for your installation. A skip means rendering was untested.
+Rendering needs no running daemon. Live recreation and network access require
+a disposable stack and a second device.
+
 ## Native GUI
 
 ```bash
@@ -134,6 +146,13 @@ Use a disposable Ubuntu Desktop installation or VM with a recoverable console fi
 16. **Privacy and recovery** — With one network offline and discovery unverifiable on the active network, change the offline entry’s saved automatic connection setting. Review that field, save a choice and reopen the editor. Verify the decision persists, the active link stayed connected and no unrelated difference was accepted. Inspect private Activity records and test a missing original baseline and a partial restoration.
 
 Record Ubuntu/kernel/package versions, hardware, and actual results in the PR or follow-up issue. Do not attach connection secrets, sensitive journals, USB serial numbers, or private snapshots publicly. An acceptance item is complete only after it has actually been exercised.
+
+### Warning and permission checks
+
+- Request **This connection only** in both clients. Expect refusal with no new rule. A successful connection-only grant and automatic closure on a network switch remain blocked until the native enforcement path can guarantee them.
+- With two permissions on one interface, interrupt observation. Recover with unchanged readings, then repeat with a changed uplink and a broader published service. Expect one review of both permissions after two fresh uplink observations and one separate service alert. Recreate the same service inside and outside the 180-second grace period. Check for zero network alerts from bridge changes.
+- Change a saved setting beyond the first page while the active connection has an unavailable resolver check. Follow the warning to the offline field. After **Restore**, change the inherited default and verify the entry follows it. Repeat with **Keep** and verify the exception persists. A removed target must never select another entry for mutation.
+- Change one system service among several. Follow **View services** to its unit, verify the expected and observed states, correct the difference and recheck it. Repeat after removing the target. Check that inspection leaves firewall access unchanged.
 
 ## Shared desktop checks
 

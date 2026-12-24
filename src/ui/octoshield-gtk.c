@@ -5643,7 +5643,16 @@ static void build_recovery(App *app)
     GtkWidget *page = page_new(app, "recovery", "Recovery", "Inspect previous changes and review what would be restored.");
     app->unfinished = group_new(page, "Incomplete operations", "Check the affected protection before retrying or restoring it.");
     gtk_widget_set_visible(app->unfinished, FALSE);
-    GtkWidget *group = group_new(page, "Restore original settings",
+    GtkWidget *group = group_new(page, "Activity", "Private system records. A log entry alone cannot restore settings.");
+    adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), action_button(app, "backups", "Refresh", FALSE));
+    app->history_note = GTK_LABEL(text_label("Refresh to inspect recent changes.", "dim-label"));
+    group_add(group, GTK_WIDGET(app->history_note));
+    app->history = GTK_LIST_BOX(gtk_list_box_new());
+    gtk_list_box_set_selection_mode(app->history, GTK_SELECTION_NONE);
+    gtk_widget_add_css_class(GTK_WIDGET(app->history), "boxed-list");
+    group_add(group, GTK_WIDGET(app->history));
+
+    group = group_new(page, "Restore original settings",
         "Restore one protection to its state before OctoShield managed it. Missing or conflicting baselines require review.");
     for (guint i = 0; i < G_N_ELEMENTS(main_checks); i++) {
         const char *key = main_checks[i].key;
@@ -5661,15 +5670,6 @@ static void build_recovery(App *app)
     group_add(app->repair_group, app->repair_action);
     gtk_widget_set_visible(app->repair_group, FALSE);
     gtk_widget_set_visible(app->repair_action, FALSE);
-
-    group = group_new(page, "Activity", "Private system records. A log entry alone cannot restore settings.");
-    adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), action_button(app, "backups", "Refresh", FALSE));
-    app->history_note = GTK_LABEL(text_label("Refresh to inspect recent changes.", "dim-label"));
-    group_add(group, GTK_WIDGET(app->history_note));
-    app->history = GTK_LIST_BOX(gtk_list_box_new());
-    gtk_list_box_set_selection_mode(app->history, GTK_SELECTION_NONE);
-    gtk_widget_add_css_class(GTK_WIDGET(app->history), "boxed-list");
-    group_add(group, GTK_WIDGET(app->history));
 
     group = group_new(page, "Recovery information", "Desktop preferences have their own private restore action in Profiles & protection.");
     group_add(group, action_row(app, "status", "Inspect", "dialog-information-symbolic"));
@@ -5802,7 +5802,9 @@ static GtkWidget *build_sidebar(App *app)
         GtkWidget *row = gtk_list_box_row_new();
         GtkWidget *content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
         gtk_box_append(GTK_BOX(content), gtk_image_new_from_icon_name(destinations[i][1]));
-        gtk_box_append(GTK_BOX(content), text_label(gtk_stack_page_get_title(page), NULL));
+        GtkWidget *title = text_label(gtk_stack_page_get_title(page), NULL);
+        gtk_label_set_wrap_mode(GTK_LABEL(title), PANGO_WRAP_WORD);
+        gtk_box_append(GTK_BOX(content), title);
         gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), content);
         g_object_set_data(G_OBJECT(row), "page-name", (gpointer)name);
         gtk_list_box_append(app->navigation, row);
