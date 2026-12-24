@@ -325,6 +325,18 @@ gboolean octoshield_custom_profile_id(const gchar *value)
     return value != NULL && profile_id(value) && !one_of(value, reserved);
 }
 
+static gboolean rule_scope(const gchar *protocol, const gchar *source,
+                           const gchar *interface, const gchar *minutes)
+{
+    if (!(g_str_equal(protocol, "tcp") || g_str_equal(protocol, "udp")) ||
+        !(g_str_equal(minutes, "0") || decimal(minutes, 10080)) ||
+        !g_regex_match_simple("\\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}\\z", interface, 0, 0))
+        return FALSE;
+    if (g_str_equal(source, "any")) return TRUE;
+    g_autoptr(GInetAddressMask) mask = g_inet_address_mask_new_from_string(source, NULL);
+    return mask != NULL;
+}
+
 static gboolean profile_action(gsize argc, const gchar *const *args)
 {
     static const gchar *const controls[] = {"firewall", "usb", "network", "services", "monitor", NULL};
@@ -359,22 +371,8 @@ static gboolean profile_action(gsize argc, const gchar *const *args)
     }
     if (g_str_equal(args[1], "rule-remove"))
         return argc == 4 && g_regex_match_simple("^r[0-9]{1,16}-[0-9]{1,10}-[0-9]{1,5}$", args[3], 0, 0);
-    if (g_str_equal(args[1], "rule-add")) {
-        if (argc != 8 || !decimal(args[3], 65535) ||
-            !(g_str_equal(args[4], "tcp") || g_str_equal(args[4], "udp")))
-            return FALSE;
-        g_autoptr(GInetAddressMask) source = g_inet_address_mask_new_from_string(args[5], NULL);
-        if (source == NULL && !g_str_equal(args[5], "any"))
-            return FALSE;
-        if (!g_str_equal(args[6], "any")) {
-            if (strlen(args[6]) == 0 || strlen(args[6]) > 15 || !g_ascii_isalnum(args[6][0]))
-                return FALSE;
-            for (const char *p = args[6]; *p; p++)
-                if (!g_ascii_isalnum(*p) && *p != '_' && *p != '-' && *p != '.' && *p != ':')
-                    return FALSE;
-        }
-        return g_str_equal(args[7], "0") || decimal(args[7], 10080);
-    }
+    if (g_str_equal(args[1], "rule-add"))
+        return argc == 8 && decimal(args[3], 65535) && rule_scope(args[4], args[5], args[6], args[7]);
     return FALSE;
 }
 
@@ -401,17 +399,14 @@ static gboolean access_action(gsize argc, const gchar *const *args)
     if (!duration[0] || (duration[1] && (!target[1] || !g_str_equal(duration[1], "disconnect") ||
         !decimal(duration[0], 10080)))) return FALSE;
     g_auto(GStrv) ports = g_strsplit(args[offset], ",", -1);
-    if (g_strv_length(ports) > 32) return FALSE;
+    if (ports[0] == NULL || g_strv_length(ports) > 32) return FALSE;
     for (guint i = 0; ports[i] != NULL; i++) {
         if (!decimal(ports[i], 65535)) return FALSE;
         for (guint j = 0; j < i; j++)
             if (g_str_equal(ports[i], ports[j])) return FALSE;
-        /* Reuse the same strict protocol/address/interface/duration checks. */
-        const gchar *rule[] = {"profile", "rule-add", args[2], ports[i], args[offset + 1], args[offset + 2], target[0],
-            update && g_str_equal(duration[0], "keep") ? "0" : duration[0]};
-        if (!profile_action(8, rule)) return FALSE;
     }
-    return TRUE;
+    const gchar *minutes = update && g_str_equal(duration[0], "keep") ? "0" : duration[0];
+    return rule_scope(args[offset + 1], args[offset + 2], target[0], minutes);
 }
 
 static gboolean connections_action(gsize argc, const gchar *const *args)
