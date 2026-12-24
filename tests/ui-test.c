@@ -380,6 +380,10 @@ static void action_profiles(void)
     static const gchar *const valid[][9] = {
         {"profile", "list", NULL}, {"profile", "show", "office", NULL},
         {"profile", "create", "client-visit", "conference", NULL},
+        {"profile", "create", "travel", "office", "preferences", NULL},
+        {"profile", "save", "travel", "true,false,baseline,baseline,disabled,disabled,disabled,disabled,true",
+         "false,false,disabled,baseline,disabled,disabled,disabled,disabled,true", NULL},
+        {"usb", "saved", NULL},
         {"profile", "delete", "client-visit", NULL},
         {"profile", "apply", "conference", NULL},
         {"profile", "apply", "office", "usb", NULL},
@@ -404,6 +408,10 @@ static void action_profiles_reject(void)
 {
     static const gchar *const invalid[][9] = {
         {"profile", "create", "legacy", "office", NULL},
+        {"profile", "create", "travel", "office", "all", NULL},
+        {"profile", "save", "travel", "true,true", "false,true", NULL},
+        {"profile", "save", "travel", "true,false,baseline,baseline,disabled,disabled,disabled,disabled,true",
+         "true,false,baseline,baseline,disabled,disabled,disabled,disabled,yes", NULL},
         {"profile", "create", "travel", "legacy", NULL},
         {"profile", "delete", "office", NULL},
         {"profile", "delete", "legacy", NULL},
@@ -429,6 +437,11 @@ static void action_profiles_reject(void)
 static void action_usb_bound(void)
 {
     const gchar *token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const gchar *forget[] = {"usb", "forget-saved", token, "office", NULL};
+    assert_action(TRUE, forget);
+    reject_action(FALSE, 4, forget);
+    forget[2] = "123";
+    reject_action(TRUE, 4, forget);
     const gchar *args[] = {"usb", "approve", "7", token, "office", "once", NULL};
     assert_action(TRUE, args);
     args[5] = "profile"; assert_action(TRUE, args);

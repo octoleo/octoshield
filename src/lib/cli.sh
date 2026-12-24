@@ -21,7 +21,8 @@ Usage: octoshield [COMMAND]
   inspect                   Refresh the verified status with administrator access
   profile                   Open the guided profile manager (Whiptail)
   profile list|show NAME    List profiles or inspect one profile
-  profile create NAME BASE Copy a profile into a new editable profile
+  profile create NAME BASE [preferences] Copy with review, or preferences only
+  profile save NAME OLD NEW Review and save a complete preference edit
   profile delete NAME      Delete an unused custom profile
   profile apply NAME [CONTROL] Switch all protections, or override one
   profile restore [CONTROL] Restore saved original settings
@@ -57,6 +58,8 @@ Usage: octoshield [COMMAND]
   usb allow ID [--permanent] Allow once, or remember for the current USB profile
   usb block ID              Block a device
   usb forget ID             Forget this device in the current USB profile and block it
+  usb saved                 List remembered devices in the effective USB profile
+  usb forget-saved TOKEN PROFILE Remove one reviewed saved device
   usb enroll NAME           Physically review trusted devices for a profile
   monitor enable-desktop    Enable security notifications for this user
   monitor disable-desktop   Disable this user's notifications
@@ -591,7 +594,8 @@ cli::main() {
             ;;
         usb)
             case "${1:-}" in
-                list | devices) [[ $# -eq 1 ]] || return 2 ;;
+                list | devices | saved) [[ $# -eq 1 ]] || return 2 ;;
+                forget-saved) [[ $# -eq 3 && $2 =~ ^[a-f0-9]{64}$ ]] && profiles::valid_name "$3" || return 2 ;;
                 enroll) [[ $# -eq 2 ]] && profiles::valid_name "$2" || return 2 ;;
                 allow) [[ ($# -eq 2 || ($# -eq 3 && $3 == --permanent)) && $2 =~ ^[0-9]+$ ]] || return 2 ;;
                 block | forget) [[ $# -eq 2 && $2 =~ ^[0-9]+$ ]] || return 2 ;;

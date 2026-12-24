@@ -321,7 +321,14 @@ static gboolean profile_action(gsize argc, const gchar *const *args)
     if (g_str_equal(args[1], "delete"))
         return argc == 3 && octoshield_custom_profile_id(args[2]);
     if (g_str_equal(args[1], "create"))
-        return argc == 4 && octoshield_custom_profile_id(args[2]) && profile_id(args[3]) && !g_str_equal(args[3], "legacy");
+        return (argc == 4 || (argc == 5 && g_str_equal(args[4], "preferences"))) &&
+               octoshield_custom_profile_id(args[2]) && profile_id(args[3]) && !g_str_equal(args[3], "legacy");
+    if (g_str_equal(args[1], "save")) {
+        /* Three booleans and six service choices, in the fixed editor order. */
+        const char *settings = "\\A(true|false),(true|false),(?:enabled,|disabled,|baseline,){6}(true|false)\\z";
+        return argc == 5 && !g_str_equal(args[3], args[4]) &&
+               g_regex_match_simple(settings, args[3], 0, 0) && g_regex_match_simple(settings, args[4], 0, 0);
+    }
     if (g_str_equal(args[1], "apply"))
         return argc == 3 || (argc == 4 && one_of(args[3], controls));
     if (g_str_equal(args[1], "set")) {
@@ -431,8 +438,10 @@ static gboolean privileged_action(gsize argc, const gchar *const *args)
         if (argc == 3 && g_str_equal(args[1], "enroll"))
             return profile_id(args[2]);
         if (argc == 2) {
-            return g_str_equal(args[1], "list") || g_str_equal(args[1], "devices");
+            return g_str_equal(args[1], "list") || g_str_equal(args[1], "devices") || g_str_equal(args[1], "saved");
         }
+        if (argc == 4 && g_str_equal(args[1], "forget-saved"))
+            return strlen(args[2]) == 64 && g_regex_match_simple("^[0-9a-f]{64}$", args[2], 0, 0) && profile_id(args[3]);
         if (argc < 3 || !decimal(args[2], G_GUINT64_CONSTANT(4294967294))) {
             return FALSE;
         }

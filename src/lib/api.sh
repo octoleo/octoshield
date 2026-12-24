@@ -17,7 +17,8 @@ api::validate() {
             ;;
         usb)
             case "${2-}" in
-                list | devices) [[ $# -eq 2 ]] && return 0 ;;
+                list | devices | saved) [[ $# -eq 2 ]] && return 0 ;;
+                forget-saved) [[ $# -eq 4 && $3 =~ ^[a-f0-9]{64}$ ]] && profiles::valid_name "$4" && return 0 ;;
                 enroll) [[ $# -eq 3 ]] && profiles::valid_name "$3" && return 0 ;;
                 approve | revoke)
                     [[ $# -eq 6 && $4 =~ ^[a-f0-9]{64}$ ]] || return 1
@@ -55,7 +56,7 @@ api::mutates() {
         'connections '*) connections::mutates "${@:2}" ;;
         'diagnostics '*) return 1 ;;
         'profile '*) profiles::mutates "${@:2}" ;;
-        'repair ' | 'apply '* | 'office '* | 'usb allow' | 'usb block' | 'usb forget' | 'usb enroll' | 'usb approve' | 'usb revoke' | 'monitor disable') return 0 ;;
+        'repair ' | 'apply '* | 'office '* | 'usb allow' | 'usb block' | 'usb forget' | 'usb forget-saved' | 'usb enroll' | 'usb approve' | 'usb revoke' | 'monitor disable') return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -198,6 +199,8 @@ api::dispatch() {
             case "$2" in
                 list) usb::list ;;
                 devices) usb::devices_json ;;
+                saved) usb::saved ;;
+                forget-saved) usb::forget_saved "$3" "$4" ;;
                 enroll) usb::profile_enroll "$3" ;;
                 approve) usb::approve "${@:3}" ;;
                 revoke) usb::revoke "${@:3}" ;;
@@ -241,10 +244,11 @@ api::operation() {
     # The background reader cannot take a coherent snapshot during a mutation.
     # Refresh synchronously under our existing operation lock before completion.
     if api::mutates "$@" && declare -F status::refresh >/dev/null; then
-        if [[ $1 == usb ]] && declare -F status::refresh_usb >/dev/null; then
-            core::refresh_status usb >/dev/null 2>&1 || core::log 'USB status refresh failed; the background collector will retry.'
-        else
+        if [[ $1 != usb ]]; then
             core::refresh_status full >/dev/null 2>&1 || core::log 'Live status refresh failed; the background collector will retry.'
+        fi
+        if [[ $1 == usb || $1 == profile || ($1 == apply && $2 == usb) ]] && declare -F status::refresh_usb >/dev/null; then
+            core::refresh_status usb >/dev/null 2>&1 || core::log 'USB status refresh failed; the background collector will retry.'
         fi
     fi
     if api::mutates "$@"; then
@@ -272,6 +276,7 @@ api::serve() (
     case "$callback" in api::operation | user_api::dispatch) ;; *) return 2 ;; esac
     shift
     case "$callback:${1-}:${2-}" in
+        api::operation:usb:saved) structured=usb ;;
         api::operation:access:list) structured=access ;;
         api::operation:connections:list) structured=connections ;;
         api::operation:diagnostics:show) structured=diagnostics ;;

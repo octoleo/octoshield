@@ -55,6 +55,8 @@ setup() {
     usb::forget() { test::route usb forget "$@"; }
     usb::profile_enroll() { test::route usb enroll "$@"; }
     usb::devices_json() { test::route usb devices; }
+    usb::saved() { test::route usb saved; }
+    usb::forget_saved() { test::route usb forget-saved "$@"; }
     profiles::dispatch() { test::route profile "$@"; }
     access::dispatch() { test::route access "$@"; }
     connections::dispatch() { test::route connections "$@"; }
@@ -138,6 +140,8 @@ test::reject_privileged() {
 
 @test "USB inspection temporary approval permanent approval and blocking have parity" {
     test::privileged_parity usb list
+    test::privileged_parity usb saved
+    test::privileged_parity usb forget-saved "$(printf '%064d' 1)" office
     test::privileged_parity usb allow 7
     test::privileged_parity usb allow 7 --permanent
     test::privileged_parity usb block 7
@@ -150,6 +154,8 @@ test::reject_privileged() {
     test::privileged_parity profile list
     test::privileged_parity profile show office
     test::privileged_parity profile create client-visit conference
+    test::privileged_parity profile create travel office preferences
+    test::privileged_parity profile save travel true,false,baseline,baseline,disabled,disabled,disabled,disabled,true false,false,disabled,baseline,disabled,disabled,disabled,disabled,true
     test::privileged_parity profile delete client-visit
     test::privileged_parity profile apply conference
     test::privileged_parity profile apply office usb
