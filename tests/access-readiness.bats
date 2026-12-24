@@ -43,7 +43,8 @@ setup() {
     profiles::_save "$(profiles::_defaults)"
     profiles::_result firewall applied 'Native policy applied; current verification is shown separately.' office
     profile_controls::_capture firewall
-    profile_controls::remember_desired firewall office
+    profile_controls::_firewall_verified() { [[ $OBSERVED_STATE == active ]]; }
+    profile_controls::verify_and_record firewall office "$(profile_controls::snapshot firewall)"
     profile_controls::_record_actual firewall
     SAVED="$(profile_controls::_directory)/firewall.json"
     BASELINE="$(profile_controls::_directory)/firewall-baseline"
