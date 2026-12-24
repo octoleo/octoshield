@@ -100,7 +100,7 @@ install: all gui
 	install -D -m 0644 "$(DESTDIR)/usr/lib/octoshield/systemd/octoshield-status.service" "$(DESTDIR)/usr/lib/systemd/system/octoshield-status.service"
 	install -D -m 0644 "$(DESTDIR)/usr/lib/octoshield/systemd/octoshield-notify.service" "$(DESTDIR)/usr/lib/systemd/user/octoshield-notify.service"
 	install -D -m 0644 data/io.vdm.OctoShield.desktop "$(DESTDIR)/usr/share/applications/io.vdm.OctoShield.desktop"
-	install -D -m 0644 data/branding/OctoShield-light.png "$(DESTDIR)/usr/share/pixmaps/io.vdm.OctoShield.png"
+	install -D -m 0644 data/branding/OctoShield-light.png "$(DESTDIR)/usr/share/icons/hicolor/512x512/apps/io.vdm.OctoShield.png"
 	install -D -m 0644 data/branding/OctoShield-light.png "$(DESTDIR)/usr/share/octoshield/branding/OctoShield-light.png"
 	install -D -m 0644 data/branding/OctoShield-dark.png "$(DESTDIR)/usr/share/octoshield/branding/OctoShield-dark.png"
 	install -D -m 0644 data/io.vdm.OctoShield.metainfo.xml "$(DESTDIR)/usr/share/metainfo/io.vdm.OctoShield.metainfo.xml"

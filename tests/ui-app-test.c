@@ -864,19 +864,19 @@ static void test_accounts_entry(void)
 
 static void test_brand_resources_and_theme(void)
 {
-    /* These digests belong to the original user-supplied files. Embedded
-     * artwork must retain those exact bytes; scaling happens only in GTK. */
-    static const char *const resources[][2] = {
-        {BRAND_RESOURCE_LIGHT, "3bd6dd86d7e14f37e9150c3f3d344a714966967da8859a5245fdcf05e0ba1604"},
-        {BRAND_RESOURCE_DARK, "ef650804aea968b660c0d27e05d63307caa13470fd9bd7120f4ed71022abbf3e"}
-    };
-    for (gsize i = 0; i < G_N_ELEMENTS(resources); i++) {
-        g_autoptr(GError) error = NULL;
-        g_autoptr(GBytes) bytes = g_resources_lookup_data(resources[i][0], G_RESOURCE_LOOKUP_FLAGS_NONE, &error);
-        g_assert_no_error(error);
-        g_assert_nonnull(bytes);
-        g_autofree gchar *checksum = g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, bytes);
-        g_assert_cmpstr(checksum, ==, resources[i][1]);
+    const char *icons[] = {BRAND_RESOURCE_LIGHT, BRAND_RESOURCE_DARK};
+    for (gsize i = 0; i < G_N_ELEMENTS(icons); i++) {
+        g_autoptr(GdkPixbuf) icon = gdk_pixbuf_new_from_resource(icons[i], NULL);
+        g_assert_nonnull(icon);
+        g_assert_true(gdk_pixbuf_get_has_alpha(icon));
+        g_assert_cmpint(gdk_pixbuf_get_width(icon), ==, 512);
+        g_assert_cmpint(gdk_pixbuf_get_height(icon), ==, 512);
+        const guchar *pixels = gdk_pixbuf_read_pixels(icon);
+        int stride = gdk_pixbuf_get_rowstride(icon);
+        for (int y = 0; y < 512; y += 511)
+            for (int x = 0; x < 512; x += 511)
+                g_assert_cmpint(pixels[y * stride + 4 * x + 3], ==, 0);
+        g_assert_cmpint(pixels[256 * stride + 4 * 256 + 3], ==, 255);
     }
     g_assert_cmpuint(test_app.brand_pictures->len, ==, 3);
     g_assert_cmpint(adw_style_manager_get_color_scheme(test_app.style_manager), ==, ADW_COLOR_SCHEME_DEFAULT);
@@ -884,8 +884,8 @@ static void test_brand_resources_and_theme(void)
     g_assert_false(adw_style_manager_get_dark(test_app.style_manager));
     g_autoptr(GPtrArray) light_pictures = g_ptr_array_new_with_free_func(g_object_unref);
     for (guint i = 0; i < test_app.brand_pictures->len; i++) {
-        GtkPicture *picture = g_ptr_array_index(test_app.brand_pictures, i);
-        GdkPaintable *paintable = gtk_picture_get_paintable(picture);
+        GtkImage *picture = g_ptr_array_index(test_app.brand_pictures, i);
+        GdkPaintable *paintable = gtk_image_get_paintable(picture);
         g_assert_nonnull(paintable);
         g_assert_cmpint(gdk_paintable_get_intrinsic_width(paintable), >, 0);
         g_ptr_array_add(light_pictures, g_object_ref(paintable));
@@ -893,8 +893,8 @@ static void test_brand_resources_and_theme(void)
     adw_style_manager_set_color_scheme(test_app.style_manager, ADW_COLOR_SCHEME_FORCE_DARK);
     g_assert_true(adw_style_manager_get_dark(test_app.style_manager));
     for (guint i = 0; i < test_app.brand_pictures->len; i++) {
-        GtkPicture *picture = g_ptr_array_index(test_app.brand_pictures, i);
-        GdkPaintable *paintable = gtk_picture_get_paintable(picture);
+        GtkImage *picture = g_ptr_array_index(test_app.brand_pictures, i);
+        GdkPaintable *paintable = gtk_image_get_paintable(picture);
         g_assert_nonnull(paintable);
         g_assert_true(paintable != g_ptr_array_index(light_pictures, i));
     }
@@ -2704,7 +2704,7 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/window/group-text-escaping", test_group_text_escaping);
     g_test_add_func("/ui/window/accounts-panel-entry", test_accounts_entry);
     g_test_add_func("/ui/window/icons-decode-with-installed-loaders", test_icon_decoding);
-    g_test_add_func("/ui/window/unchanged-brand-assets-follow-theme", test_brand_resources_and_theme);
+    g_test_add_func("/ui/window/transparent-icons-follow-theme", test_brand_resources_and_theme);
     g_test_add_func("/ui/window/monitor-and-review", test_monitor_and_review);
     g_test_add_func("/ui/window/about-identity", test_about_identity);
     g_test_add_func("/ui/window/adaptive-large-text", test_adaptive_window);

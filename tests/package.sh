@@ -358,7 +358,7 @@ for path in \
     usr/lib/octoshield/src/lib/status.sh \
     usr/lib/octoshield/src/notify.sh \
     usr/share/applications/io.vdm.OctoShield.desktop \
-    usr/share/pixmaps/io.vdm.OctoShield.png \
+    usr/share/icons/hicolor/512x512/apps/io.vdm.OctoShield.png \
     usr/share/octoshield/branding/OctoShield-light.png \
     usr/share/octoshield/branding/OctoShield-dark.png \
     usr/share/metainfo/io.vdm.OctoShield.metainfo.xml \
@@ -370,7 +370,7 @@ for path in \
     etc/xdg/autostart/io.vdm.OctoShield.UsbAgent.desktop; do
     [[ -f $fixture/root/$path && ! -L $fixture/root/$path ]] || fail "missing regular package file $path"
 done
-cmp "$repo/data/branding/OctoShield-light.png" "$fixture/root/usr/share/pixmaps/io.vdm.OctoShield.png" || fail 'launcher does not preserve the provided light branding'
+cmp "$repo/data/branding/OctoShield-light.png" "$fixture/root/usr/share/icons/hicolor/512x512/apps/io.vdm.OctoShield.png" || fail 'launcher does not preserve the provided light branding'
 for theme in light dark; do
     cmp "$repo/data/branding/OctoShield-$theme.png" "$fixture/root/usr/share/octoshield/branding/OctoShield-$theme.png" || fail "packaged $theme branding differs from its source"
 done
