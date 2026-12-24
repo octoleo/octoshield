@@ -431,8 +431,8 @@ static void inspect_diagnostics(App *app, const char *topic, guint offset, const
 static gboolean show_diagnostics(App *app, JsonObject *root);
 static gboolean show_container_plan(App *app, JsonObject *root);
 static void review_status_clicked(GtkButton *button, gpointer data);
-static void access_refresh_clicked(GtkButton *button, gpointer data);
-static void connections_refresh_clicked(GtkButton *button, gpointer data);
+static void refresh_access(App *app);
+static void queue_private_refresh(App *app, guint flags);
 static void focus_reviewed_row(App *app);
 static gboolean boolean_member(JsonObject *object, const char *key);
 static gboolean boolean_member_valid(JsonObject *object, const char *name);
@@ -448,6 +448,12 @@ static void access_retain_failure(App *app);
 static gboolean administrator_ready(App *app)
 {
     return !app->auth_required || (app->session != NULL && app->session->ready && !app->session->closed);
+}
+
+static void schedule_private_refresh(App *app)
+{
+    if (app->private_refresh != 0 && app->private_refresh_idle == 0 && !app->shutting_down)
+        app->private_refresh_idle = g_idle_add(refresh_private, app);
 }
 
 static void reset_profile_choices(App *app)
@@ -1125,18 +1131,15 @@ static void operation_maybe_finish(Operation *operation)
         app->connections_loaded = FALSE;
         app->connections_checked_at = 0;
         app->private_refresh |= CONNECTIONS_INSPECTION;
+        if (!success && outcome != 3)
+            gtk_label_set_text(app->privacy_summary, "The change did not complete. Refreshing actual saved and active settings; the operation details explain the failure.");
     }
     if (changed_container && success) {
         gtk_label_set_text(app->diagnostics_summary, "The reviewed host ports are now bound to localhost. Keep the generated override in future deployments. See Applied configuration below. Custom routes and firewall paths remain unverified.");
         if (app->container_apply != NULL) gtk_widget_set_sensitive(app->container_apply, FALSE);
         g_clear_pointer(&app->container_plan, json_object_unref);
     }
-    if (changed_connection && !success && outcome != 3) {
-        app->connections_loaded = FALSE;
-        gtk_label_set_text(app->privacy_summary, "The change did not complete. Refreshing actual saved and active settings; the operation details explain the failure.");
-    }
-    if (app->private_refresh != 0 && app->private_refresh_idle == 0 && !app->shutting_down)
-        app->private_refresh_idle = g_idle_add(refresh_private, app);
+    schedule_private_refresh(app);
     if (app->shutting_down) gtk_window_close(app->window);
     else review_notification(app);
 }
@@ -1323,6 +1326,14 @@ static void launch_request(Request *request)
 static void session_maybe_finish(Session *session);
 static void session_read_next(Session *session);
 
+static GtkStringList *profile_model(GPtrArray *names)
+{
+    GtkStringList *model = gtk_string_list_new(NULL);
+    for (guint i = 0; i < names->len; i++)
+        gtk_string_list_append(model, g_ptr_array_index(names, i));
+    return model;
+}
+
 static void reset_profile_defaults(App *app)
 {
     g_ptr_array_set_size(app->profile_ids, 0);
@@ -1356,13 +1367,11 @@ static void clear_private_state(App *app)
     app->access_syncing = TRUE;
     app->editor_revision++;
     reset_profile_defaults(app);
+    g_autoptr(GtkStringList) defaults = profile_model(app->profile_ids);
+    gtk_string_list_append(defaults, "Choose a profile…");
     for (guint i = 0; i < app->profile_selectors->len; i++) {
         GtkDropDown *selector = g_ptr_array_index(app->profile_selectors, i);
-        g_autoptr(GtkStringList) model = gtk_string_list_new(NULL);
-        for (guint j = 0; j < app->profile_ids->len; j++)
-            gtk_string_list_append(model, g_ptr_array_index(app->profile_ids, j));
-        gtk_string_list_append(model, "Choose a profile…");
-        gtk_drop_down_set_model(selector, G_LIST_MODEL(model));
+        gtk_drop_down_set_model(selector, G_LIST_MODEL(defaults));
         gtk_drop_down_set_selected(selector, app->profile_ids->len);
     }
     app->access_syncing = FALSE;
@@ -2031,8 +2040,7 @@ static void update_actions(App *app)
         gtk_widget_set_sensitive(GTK_WIDGET(app->unlock_primary), available && !app->smoke_test);
     }
     if (enabled && app->private_refresh == 0 && app->review_focus != NULL) focus_reviewed_row(app);
-    if (enabled && app->private_refresh != 0 && app->private_refresh_idle == 0 && !app->shutting_down)
-        app->private_refresh_idle = g_idle_add(refresh_private, app);
+    if (enabled) schedule_private_refresh(app);
 }
 
 static GtkWidget *clicked_button(const char *label, GCallback callback, gpointer data)
@@ -2467,10 +2475,7 @@ static void open_profile_editor(App *app, const char *id)
 
 static GtkWidget *profile_selector(App *app)
 {
-    GtkStringList *model = gtk_string_list_new(NULL);
-    for (guint i = 0; i < app->profile_ids->len; i++)
-        gtk_string_list_append(model, g_ptr_array_index(app->profile_ids, i));
-    GtkWidget *selector = gtk_drop_down_new(G_LIST_MODEL(model), NULL);
+    GtkWidget *selector = gtk_drop_down_new(G_LIST_MODEL(profile_model(app->profile_ids)), NULL);
     gtk_widget_set_size_request(selector, 120, -1);
     g_ptr_array_add(app->profile_selectors, selector);
     g_ptr_array_add(app->operation_widgets, selector);
@@ -2680,30 +2685,25 @@ static void update_catalog(App *app, JsonArray *catalog)
     for (guint i = 0; !changed && i < ids->len; i++)
         changed = !g_str_equal(g_ptr_array_index(ids, i), g_ptr_array_index(app->profile_ids, i));
     if (!changed) return;
+    g_autoptr(GtkStringList) choices = profile_model(names);
     app->access_syncing = TRUE;
     for (guint i = 0; i < app->profile_selectors->len; i++) {
         GtkDropDown *selector = g_ptr_array_index(app->profile_selectors, i);
         const char *selected = selected_profile(app, selector);
-        guint selected_index = GTK_INVALID_LIST_POSITION;
-        GtkStringList *model = gtk_string_list_new(NULL);
-        for (guint j = 0; j < ids->len; j++) {
-            gtk_string_list_append(model, g_ptr_array_index(names, j));
-            if (g_strcmp0(selected, g_ptr_array_index(ids, j)) == 0) selected_index = j;
-        }
-        if (selector == app->access_profile && selected_index == GTK_INVALID_LIST_POSITION &&
-            (selected != NULL || app->access_profile_initialized)) {
-            gtk_string_list_append(model, "Selected profile is no longer available");
+        guint selected_index;
+        g_autoptr(GtkStringList) missing = NULL;
+        if (!selected || !g_ptr_array_find_with_equal_func(ids, selected, g_str_equal, &selected_index)) {
+            gboolean unavailable = selector == app->access_profile && (selected || app->access_profile_initialized);
+            missing = profile_model(names);
+            gtk_string_list_append(missing, unavailable ? "Selected profile is no longer available" : "Choose a profile…");
             selected_index = ids->len;
-            app->access_profile_invalid = TRUE;
-            access_invalidate(app, "Profile unavailable. Choose another profile.");
+            if (unavailable) {
+                app->access_profile_invalid = TRUE;
+                access_invalidate(app, "Profile unavailable. Choose another profile.");
+            }
         }
-        if (selected_index == GTK_INVALID_LIST_POSITION) {
-            gtk_string_list_append(model, "Choose a profile…");
-            selected_index = ids->len;
-        }
-        gtk_drop_down_set_model(selector, G_LIST_MODEL(model));
+        gtk_drop_down_set_model(selector, G_LIST_MODEL(missing ? missing : choices));
         gtk_drop_down_set_selected(selector, selected_index);
-        g_object_unref(model);
     }
     g_ptr_array_unref(app->profile_ids);
     app->profile_ids = g_steal_pointer(&ids);
@@ -3051,7 +3051,7 @@ static void request_usb_saved(App *app)
     if (!app->auth_required || !administrator_ready(app) || !app->usb_cache_valid || app->shutting_down ||
         g_strcmp0(gtk_stack_get_visible_child_name(app->pages), "usb") != 0) return;
     app->private_refresh |= USB_SAVED_INSPECTION;
-    if (app->private_refresh_idle == 0) app->private_refresh_idle = g_idle_add(refresh_private, app);
+    schedule_private_refresh(app);
 }
 
 static void render_usb_status(App *app, JsonObject *usb)
@@ -3181,8 +3181,9 @@ static void render_status(App *app, JsonObject *root, JsonObject *usb)
         if (app->access_profile != NULL && !app->access_profile_initialized) {
             app->access_syncing = TRUE;
             const char *selected = g_str_equal(firewall, "unmanaged") ? "home" : firewall;
-            for (guint i = 0; i < app->profile_ids->len; i++)
-                if (g_str_equal(g_ptr_array_index(app->profile_ids, i), selected)) gtk_drop_down_set_selected(app->access_profile, i);
+            guint index;
+            if (g_ptr_array_find_with_equal_func(app->profile_ids, selected, g_str_equal, &index))
+                gtk_drop_down_set_selected(app->access_profile, index);
             app->access_syncing = FALSE;
             app->access_profile_initialized = TRUE;
         }
@@ -3325,11 +3326,12 @@ static gboolean refresh_status(gpointer data)
 
 static void refresh_clicked(GtkButton *button, gpointer data)
 {
+    (void)button;
     App *app = data;
     if (!administrator_ready(app) || app->shutting_down) return;
     const char *page = gtk_stack_get_visible_child_name(app->pages);
-    if (g_strcmp0(page, "office") == 0) access_refresh_clicked(button, app);
-    else if (g_strcmp0(page, "privacy") == 0) connections_refresh_clicked(button, app);
+    if (g_strcmp0(page, "office") == 0) refresh_access(app);
+    else if (g_strcmp0(page, "privacy") == 0) queue_private_refresh(app, CONNECTIONS_INSPECTION);
     else if (g_strcmp0(page, "diagnostics") == 0 && app->diagnostics_topic != NULL) {
         inspect_diagnostics(app, app->diagnostics_topic, 0, *app->diagnostics_target ? app->diagnostics_target : NULL);
     } else {
@@ -4107,7 +4109,7 @@ static void queue_private_refresh(App *app, guint flags)
 {
     app->private_refresh |= flags;
     app->private_refresh_manual |= flags;
-    if (app->private_refresh_idle == 0) app->private_refresh_idle = g_idle_add(refresh_private, app);
+    schedule_private_refresh(app);
 }
 
 static void ensure_private_refresh(App *app, guint flags)
@@ -4118,22 +4120,13 @@ static void ensure_private_refresh(App *app, guint flags)
         if (app->operation != NULL && app->operation->inspection == resource) continue;
         app->private_refresh |= resource;
     }
-    if (app->private_refresh != 0 && app->private_refresh_idle == 0)
-        app->private_refresh_idle = g_idle_add(refresh_private, app);
+    schedule_private_refresh(app);
 }
 
-static void access_refresh_clicked(GtkButton *button, gpointer data)
+static void refresh_access(App *app)
 {
-    (void)button;
-    App *app = data;
     queue_private_refresh(app, ACCESS_INSPECTION);
     ensure_private_refresh(app, CONNECTIONS_INSPECTION);
-}
-
-static void connections_refresh_clicked(GtkButton *button, gpointer data)
-{
-    (void)button;
-    queue_private_refresh(data, CONNECTIONS_INSPECTION);
 }
 
 static void privacy_page_clicked(GtkButton *button, gpointer data)
@@ -4145,7 +4138,7 @@ static void privacy_page_clicked(GtkButton *button, gpointer data)
     app->connections_loaded = FALSE;
     gtk_drop_down_set_model(app->privacy_connection, NULL);
     g_strlcpy(app->privacy_cursor, cursor, sizeof(app->privacy_cursor));
-    connections_refresh_clicked(NULL, app);
+    queue_private_refresh(app, CONNECTIONS_INSPECTION);
 }
 
 /* Digests identify groups, never individual ports or public interface names. */
@@ -4222,11 +4215,11 @@ static void review_status_clicked(GtkButton *button, gpointer data)
             gtk_drop_down_set_selected(app->access_profile, index);
         }
         app->review_focus = topic;
-        access_refresh_clicked(NULL, app);
+        refresh_access(app);
     } else if (g_str_equal(topic, "network")) {
         select_page(app, "privacy");
         app->review_focus = topic;
-        connections_refresh_clicked(NULL, app);
+        queue_private_refresh(app, CONNECTIONS_INSPECTION);
     } else if (g_str_equal(topic, "usb") || g_str_equal(topic, "monitor")) {
         select_page(app, g_str_equal(topic, "usb") ? "usb" : "monitoring");
         app->review_focus = topic;

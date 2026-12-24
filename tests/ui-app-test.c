@@ -1378,9 +1378,9 @@ static void test_login_requires_local_unlocked_graphical_owner(void)
     g_assert_false(login_properties_eligible(other));
 }
 
-static void test_session_reuses_authenticated_transport(void)
+static Session *open_test_session(const char *fixture_name)
 {
-    const char *const argv[] = {test_executable, "--fixture", "session", NULL};
+    const char *const argv[] = {test_executable, "--fixture", fixture_name, NULL};
     g_autoptr(GError) error = NULL;
     Session *session = g_new0(Session, 1);
     session->app = &test_app;
@@ -1396,6 +1396,29 @@ static void test_session_reuses_authenticated_transport(void)
     gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
     while (!session->ready && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
     g_assert_true(session->ready);
+    return session;
+}
+
+static void close_test_session(void)
+{
+    session_revoke(&test_app, "Test lock");
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (test_app.session != NULL && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
+    g_assert_null(test_app.session);
+    g_assert_false(administrator_ready(&test_app));
+    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.access_pages), ==, "locked");
+    g_assert_false(test_app.connections_loaded);
+    g_assert_false(test_app.access_loaded);
+    g_assert_cmpint(test_app.connections_checked_at, ==, 0);
+    test_app.auth_required = FALSE;
+    test_app.local_session_ready = FALSE;
+    update_actions(&test_app);
+}
+
+static void test_session_reuses_authenticated_transport(void)
+{
+    Session *session = open_test_session("session");
+    gint64 deadline;
     const char *const args[] = {"status"};
     start_action(&test_app, "Session operation one", NULL, TRUE, FALSE, 1, args);
     drain_operation(FALSE);
@@ -1422,14 +1445,7 @@ static void test_session_reuses_authenticated_transport(void)
     g_assert_nonnull(strstr(text, "late diagnostic after done"));
     g_assert_nonnull(strstr(text, "Operation completed successfully."));
     g_assert_cmpuint(session->next_request, ==, 2);
-    session_revoke(&test_app, "Test lock");
-    deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
-    while (test_app.session != NULL && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
-    g_assert_null(test_app.session);
-    g_assert_false(administrator_ready(&test_app));
-    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.access_pages), ==, "locked");
-    test_app.auth_required = FALSE; test_app.local_session_ready = FALSE;
-    update_actions(&test_app);
+    close_test_session();
 }
 
 static void test_access_recovery_uses_session_and_retains_failure(void)
@@ -1444,22 +1460,8 @@ static void test_access_recovery_uses_session_and_retains_failure(void)
     gtk_drop_down_set_selected(test_app.access_duration, 2);
     g_autoptr(JsonObject) initial = access_fixture("office", "incomplete", FALSE);
     g_assert_true(show_access(&test_app, initial));
-    const char *const argv[] = {test_executable, "--fixture", "access-session", NULL};
-    g_autoptr(GError) error = NULL;
-    Session *session = g_new0(Session, 1);
-    session->app = &test_app;
-    session->process = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &error);
-    g_assert_no_error(error);
-    session->input = g_subprocess_get_stdin_pipe(session->process);
-    session->output = g_subprocess_get_stdout_pipe(session->process);
-    session->line = g_byte_array_new();
-    test_app.session = session; test_app.auth_required = TRUE;
-    test_app.local_session_ready = TRUE;
-    session_read_next(session);
-    g_subprocess_wait_async(session->process, NULL, session_waited, session);
-    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
-    while (!session->ready && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
-    g_assert_true(session->ready);
+    Session *session = open_test_session("access-session");
+    gint64 deadline;
     GtkButton *buttons[] = {test_app.access_apply, test_app.access_apply, test_app.access_restore, test_app.access_reconcile, NULL};
     const char *reviews[] = {"access recover office", "access recover office", "access restore", "access reconcile office", "access revoke office"};
     for (guint i = 0; i < G_N_ELEMENTS(buttons); i++) {
@@ -1519,13 +1521,7 @@ static void test_access_recovery_uses_session_and_retains_failure(void)
      * application immediately after these deliberately rapid fixture replies. */
     deadline = g_get_monotonic_time() + 250 * G_TIME_SPAN_MILLISECOND;
     while (g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
-    session_revoke(&test_app, "Test recovery lock");
-    deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
-    while (test_app.session != NULL && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
-    g_assert_null(test_app.session);
-    test_app.auth_required = FALSE;
-    test_app.local_session_ready = FALSE;
-    update_actions(&test_app);
+    close_test_session();
 }
 
 static void test_guided_access_and_connections(void)
@@ -2064,50 +2060,10 @@ static void refresh_test_drain(void)
     g_assert_cmpuint(test_app.private_refresh_idle, ==, 0);
 }
 
-static Session *refresh_test_session(const char *fixture_name)
-{
-    const char *const argv[] = {test_executable, "--fixture", fixture_name, NULL};
-    g_autoptr(GError) error = NULL;
-    Session *session = g_new0(Session, 1);
-    session->app = &test_app;
-    session->process = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &error);
-    g_assert_no_error(error);
-    session->input = g_subprocess_get_stdin_pipe(session->process);
-    session->output = g_subprocess_get_stdout_pipe(session->process);
-    session->line = g_byte_array_new();
-    test_app.session = session; test_app.auth_required = TRUE;
-    test_app.local_session_ready = TRUE;
-    session_read_next(session);
-    g_subprocess_wait_async(session->process, NULL, session_waited, session);
-    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
-    while (!session->ready && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
-    g_assert_true(session->ready);
-    return session;
-}
-
-static Session *refresh_test_open(void)
-{
-    return refresh_test_session("refresh-session");
-}
-
-static void refresh_test_close(void)
-{
-    session_revoke(&test_app, "Refresh regression lock");
-    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
-    while (test_app.session != NULL && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
-    g_assert_null(test_app.session);
-    g_assert_false(test_app.connections_loaded);
-    g_assert_false(test_app.access_loaded);
-    g_assert_cmpint(test_app.connections_checked_at, ==, 0);
-    test_app.auth_required = FALSE;
-    test_app.local_session_ready = FALSE;
-    update_actions(&test_app);
-}
-
 static void test_lock_clears_private_preview(void)
 {
     select_page(&test_app, "overview");
-    refresh_test_open();
+    open_test_session("refresh-session");
     gtk_editable_set_text(test_app.profile_name, "private-copy");
     gtk_list_box_append(test_app.history, gtk_label_new("private-record"));
     gtk_editable_set_text(test_app.access_ports, "8443");
@@ -2138,11 +2094,11 @@ static void test_lock_clears_private_preview(void)
     gtk_window_present(GTK_WINDOW(test_app.preview));
     g_autoptr(GtkWindow) preview = g_object_ref(GTK_WINDOW(test_app.preview));
     g_assert_true(gtk_widget_get_visible(GTK_WIDGET(preview)));
-    refresh_test_close();
+    close_test_session();
     g_assert_false(gtk_widget_get_visible(GTK_WIDGET(preview)));
     g_assert_null(test_app.preview);
     g_assert_null(test_app.operation);
-    Session *next = refresh_test_open();
+    Session *next = open_test_session("refresh-session");
     g_assert_cmpuint(next->next_request, ==, 0);
     g_assert_null(test_app.pending_request);
     g_assert_cmpstr(gtk_editable_get_text(test_app.profile_name), ==, "");
@@ -2157,7 +2113,7 @@ static void test_lock_clears_private_preview(void)
     g_assert_null(test_app.lan_options);
     g_assert_null(gtk_drop_down_get_model(test_app.privacy_connection));
     g_assert_null(gtk_drop_down_get_model(test_app.access_network));
-    refresh_test_close();
+    close_test_session();
 }
 
 static void test_cancel_authentication_and_retry(void)
@@ -2192,7 +2148,7 @@ static void test_cancel_authentication_and_retry(void)
 static void test_overview_requests_new_evidence(void)
 {
     select_page(&test_app, "overview");
-    Session *session = refresh_test_open();
+    Session *session = open_test_session("refresh-session");
     refresh_clicked(test_app.access_inspect, &test_app);
     g_assert_nonnull(test_app.operation);
     g_assert_true(test_app.operation->automatic);
@@ -2202,7 +2158,7 @@ static void test_overview_requests_new_evidence(void)
     g_assert_cmpuint(test_app.progress_timer, ==, 0);
     g_assert_cmpuint(session->next_request, ==, 1);
     g_assert_true(session->ready);
-    refresh_test_close();
+    close_test_session();
 }
 
 static void test_overview_service_warning(void)
@@ -2221,7 +2177,7 @@ static void test_overview_service_warning(void)
     render_status(&test_app, root, NULL);
     g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Needs attention");
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
-    refresh_test_open();
+    open_test_session("refresh-session");
     review_status_clicked(services->review, &test_app);
     refresh_test_drain();
     g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "diagnostics");
@@ -2257,14 +2213,14 @@ static void test_overview_service_warning(void)
     refresh_test_drain();
     g_assert_true(widget_has_label_text(list, "Review this difference"));
     g_assert_true(widget_has_label_text(list, "ssh.service"));
-    refresh_test_close();
+    close_test_session();
     select_page(&test_app, "overview");
 }
 
 static void test_alert_rechecks_same_service(void)
 {
     select_page(&test_app, "overview");
-    refresh_test_open();
+    open_test_session("refresh-session");
     test_app.alert_topic = "containers";
     test_app.alert_targets = g_strsplit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ",", -1);
     review_notification(&test_app);
@@ -2278,14 +2234,14 @@ static void test_alert_rechecks_same_service(void)
     g_assert_false(widget_has_label_text(list, "demo / web"));
     g_assert_true(widget_has_label_text(list, "Show all findings"));
     g_assert_null(test_app.container_apply);
-    refresh_test_close();
+    close_test_session();
     g_assert_cmpstr(test_app.diagnostics_target, ==, "");
 }
 
 static void test_profile_copy_target(void)
 {
     select_page(&test_app, "overview");
-    refresh_test_open();
+    open_test_session("refresh-session");
     guint office;
     g_assert_true(g_ptr_array_find_with_equal_func(test_app.profile_ids, "office", g_str_equal, &office));
     gtk_drop_down_set_selected(test_app.edit_profile, office);
@@ -2348,7 +2304,7 @@ static void test_profile_copy_target(void)
     update_catalog(&test_app, json_node_get_array(json_parser_get_root(parser)));
     g_assert_null(selected_profile(&test_app, test_app.edit_profile));
     g_assert_cmpuint(gtk_drop_down_get_selected(printing), ==, GTK_INVALID_LIST_POSITION);
-    refresh_test_close();
+    close_test_session();
 }
 
 static void test_transient_progress_and_private_result(void)
@@ -2412,7 +2368,7 @@ static void test_privacy_review_pages(void)
     select_page(&test_app, "overview");
     /* Start a new session after the missing-selection fixture. */
     clear_private_state(&test_app);
-    refresh_test_session("privacy-session");
+    open_test_session("privacy-session");
     StatusRow *network = g_ptr_array_index(test_app.status_rows, 2);
     review_status_clicked(network->review, &test_app);
     refresh_test_drain();
@@ -2446,10 +2402,10 @@ static void test_privacy_review_pages(void)
     g_assert_null(selected_connection(&test_app));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.privacy_summary), "disappeared"));
     g_assert_false(gtk_widget_get_sensitive(test_app.privacy_save));
-    connections_refresh_clicked(NULL, &test_app);
+    queue_private_refresh(&test_app, CONNECTIONS_INSPECTION);
     refresh_test_drain();
     g_assert_null(selected_connection(&test_app));
-    refresh_test_close();
+    close_test_session();
     g_assert_cmpstr(test_app.privacy_cursor, ==, "");
     g_assert_cmpstr(test_app.privacy_next_cursor, ==, "");
     select_page(&test_app, "overview");
@@ -2611,7 +2567,7 @@ static void test_refresh_navigation_and_failures(void)
     test_app.access_checked_at = 0; test_app.connections_checked_at = 0;
     clear_activity(&test_app);
     gtk_text_buffer_set_text(test_app.log, "Previous reviewed Office operation", -1);
-    Session *session = refresh_test_open();
+    Session *session = open_test_session("refresh-session");
     select_page(&test_app, "privacy");
     gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
     while (test_app.operation == NULL && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
@@ -2628,7 +2584,7 @@ static void test_refresh_navigation_and_failures(void)
     g_autofree gchar *original = log_text();
     g_assert_cmpstr(original, ==, "Previous reviewed Office operation");
 
-    connections_refresh_clicked(NULL, &test_app);
+    queue_private_refresh(&test_app, CONNECTIONS_INSPECTION);
     refresh_test_drain();
     g_assert_cmpuint(session->next_request, ==, 3);
     g_assert_null(test_app.result_window);
@@ -2670,14 +2626,14 @@ static void test_refresh_navigation_and_failures(void)
     g_assert_true(test_app.connections_loaded);
     g_autofree gchar *mutation = log_text();
     g_assert_nonnull(strstr(mutation, "Fixture failed network change"));
-    refresh_test_close();
+    close_test_session();
 
     select_page(&test_app, "overview");
-    session = refresh_test_open();
+    session = open_test_session("refresh-session");
     select_page(&test_app, "office");
     refresh_test_drain();
     g_assert_cmpuint(session->next_request, ==, 2);
-    refresh_test_close();
+    close_test_session();
 }
 
 static void test_refresh_resource_metadata(void)
