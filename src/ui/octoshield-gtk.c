@@ -1424,7 +1424,7 @@ static void clear_private_state(App *app)
     app->container_apply = NULL;
     clear_list(app->diagnostics_findings);
     gtk_label_set_text(app->diagnostics_title, "Protection details");
-    gtk_label_set_text(app->diagnostics_summary, "Inspect this computer to see current findings.");
+    gtk_label_set_text(app->diagnostics_summary, "Choose a system check in Settings to see its findings.");
     g_hash_table_remove_all(app->usb_requested);
     render_status(app, NULL, NULL);
     clear_list(app->usb_saved);
@@ -5256,11 +5256,19 @@ static gboolean show_diagnostics(App *app, JsonObject *root)
     return TRUE;
 }
 
+static void close_inspection(GtkButton *button, gpointer data)
+{
+    (void)button;
+    App *app = data;
+    select_page(app, g_strcmp0(app->diagnostics_topic, "services") == 0 ? "overview" : "protections");
+}
+
 static void build_diagnostics(App *app)
 {
     GtkWidget *page = page_new(app, "diagnostics", "Inspection");
+    gtk_box_append(GTK_BOX(gtk_widget_get_first_child(page)), managed_button(app, "Back", G_CALLBACK(close_inspection)));
     app->diagnostics_title = GTK_LABEL(text_label("System checks", "title-2"));
-    app->diagnostics_summary = GTK_LABEL(text_label("", "dim-label"));
+    app->diagnostics_summary = GTK_LABEL(text_label("Choose a system check in Settings to see its findings.", "dim-label"));
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->diagnostics_title));
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->diagnostics_summary));
     app->diagnostics_findings = boxed_list();
@@ -5473,15 +5481,19 @@ static void build_recovery(App *app)
     GtkWidget *page = page_new(app, "recovery", "Activity");
     app->unfinished = group_new(page, "Incomplete operations", "Check the affected protection before retrying or restoring it.");
     gtk_widget_set_visible(app->unfinished, FALSE);
-    GtkWidget *group = group_new(page, "Activity", "Private system records. A log entry alone cannot restore settings.");
+    GtkWidget *group = group_new(page, "Recent changes", NULL);
     adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), action_button(app, "backups", "Refresh"));
     app->history_note = GTK_LABEL(text_label("Refresh to inspect recent changes.", "dim-label"));
     group_add(group, GTK_WIDGET(app->history_note));
     app->history = boxed_list();
     group_add(group, GTK_WIDGET(app->history));
 
-    group = group_new(page, "Restore original settings",
-        "Restore one protection to its state before OctoShield managed it. Missing or conflicting baselines require review.");
+    GtkWidget *restore_options = gtk_expander_new("Restore original settings");
+    gtk_widget_add_css_class(restore_options, "shield-card");
+    gtk_box_append(GTK_BOX(page), restore_options);
+    GtkWidget *options = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_expander_set_child(GTK_EXPANDER(restore_options), options);
+    group = group_new(options, "", "Review the settings saved before OctoShield took control.");
     for (guint i = 0; i < G_N_ELEMENTS(main_checks); i++) {
         const char *key = main_checks[i].key;
         GtkWidget *review = managed_button(app, "Review", G_CALLBACK(review_status_clicked));
@@ -5502,7 +5514,7 @@ static void build_recovery(App *app)
     group = group_new(page, "Recovery information", "Desktop preferences have their own private restore action in Settings.");
     group_add(group, action_row(app, "status", "Inspect", "dialog-information-symbolic"));
     group_add(group, action_row(app, "recovery", "Read", "help-browser-symbolic"));
-    group = group_new(page, "Restore all managed protections", "This can reduce protection. If a step fails, earlier changes may remain in effect.");
+    group = group_new(options, "Restore all managed protections", "This can reduce protection. If a step fails, earlier changes may remain in effect.");
     group_add(group, control_row("Original system settings", "Excludes GNOME preferences, Ubuntu updates and AppArmor.",
         profile_button(app, "Restore all…", PROFILE_RESTORE, NULL, NULL)));
 }

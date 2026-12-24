@@ -973,8 +973,6 @@ static void test_page_screenshots(void)
     static const char *const labels[] = {"light", "dark"};
     if (g_getenv("OCTOSHIELD_TEST_SCREENSHOTS") != NULL)
         g_assert_cmpint(g_mkdir_with_parents("build/screenshots", 0755), ==, 0);
-    GtkStackTransitionType previous = gtk_stack_get_transition_type(test_app.pages);
-    gtk_stack_set_transition_type(test_app.pages, GTK_STACK_TRANSITION_TYPE_NONE);
     for (gsize theme = 0; theme < G_N_ELEMENTS(schemes); theme++) {
         adw_style_manager_set_color_scheme(test_app.style_manager, schemes[theme]);
         for (gsize i = 0; i < G_N_ELEMENTS(pages); i++) {
@@ -985,7 +983,6 @@ static void test_page_screenshots(void)
         }
     }
     select_page(&test_app, "overview");
-    gtk_stack_set_transition_type(test_app.pages, previous);
     adw_style_manager_set_color_scheme(test_app.style_manager, ADW_COLOR_SCHEME_DEFAULT);
 }
 
@@ -2414,6 +2411,8 @@ static void settle_window(void)
 static void test_privacy_review_pages(void)
 {
     select_page(&test_app, "overview");
+    /* Start a new session after the missing-selection fixture. */
+    clear_private_state(&test_app);
     refresh_test_session("privacy-session");
     StatusRow *network = g_ptr_array_index(test_app.status_rows, 2);
     review_status_clicked(network->review, &test_app);
