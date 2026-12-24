@@ -2188,6 +2188,7 @@ static void test_cancel_authentication_and_retry(void)
     g_assert_cmpstr(gtk_button_get_label(test_app.unlock_primary), ==, "Unlock OctoShield");
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.unlock_primary)));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.access_status), "cancelled"));
+    g_assert_false(gtk_widget_get_mapped(GTK_WIDGET(test_app.toasts)));
     save_widget_png(GTK_WIDGET(test_app.window), "build/ui-locked.png");
     test_app.auth_required = FALSE;
     test_app.local_session_ready = FALSE;
@@ -2362,6 +2363,8 @@ static void test_transient_progress_and_private_result(void)
 {
     g_assert_null(test_app.operation);
     clear_activity(&test_app);
+    select_page(&test_app, "overview");
+    g_assert_false(gtk_widget_is_ancestor(test_app.progress, GTK_WIDGET(test_app.toasts)));
     int height = gtk_widget_get_height(GTK_WIDGET(test_app.window));
     Operation op = {.app = &test_app, .title = "Fixture inspection", .automatic = TRUE};
     test_app.operation = &op;
