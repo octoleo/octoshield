@@ -328,3 +328,19 @@ cups.service'
     [ "$status" -eq 2 ]
     [[ $output != *SYSTEM* && $output != *USER* ]]
 }
+
+@test 'guided diagnostics reaches findings after the first page and stops on request' {
+    cli::system() {
+        case "$*" in
+            'diagnostics show containers 0') printf '%s\n' '{"title":"Services","summary":"Page one","findings":[],"next_offset":20}' ;;
+            'diagnostics show containers 20') printf '%s\n' '{"title":"Services","summary":"Page two","findings":[{"title":"Last service","state":"active","detail":"Local","source":"","action":""}]}' ;;
+            *) return 2 ;;
+        esac
+    }
+    run cli::diagnostics_menu <<<$'2\ny'
+    [ "$status" -eq 0 ]
+    [[ $output == *'Last service'* ]]
+    run cli::diagnostics_menu <<<$'2\nn'
+    [ "$status" -eq 0 ]
+    [[ $output != *'Last service'* ]]
+}

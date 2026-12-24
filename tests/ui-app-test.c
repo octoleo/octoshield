@@ -506,6 +506,36 @@ static void test_overview_service_warning(void)
     select_page(&test_app, "overview");
 }
 
+static void test_recovery_activity(void)
+{
+    g_autoptr(JsonParser) parser = json_parser_new();
+    const char *data = "{\"records\":[{\"id\":\"20261012T120000Z-123\",\"action\":\"profile apply office network\",\"outcome\":\"Partial\"}],\"incomplete\":true}";
+    g_assert_true(json_parser_load_from_data(parser, data, -1, NULL));
+    JsonObject *root = json_node_get_object(json_parser_get_root(parser));
+    g_assert_true(show_activity(&test_app, root));
+    GtkListBoxRow *row = gtk_list_box_get_row_at_index(test_app.history, 0);
+    g_assert_nonnull(row);
+    g_assert_cmpstr(adw_preferences_row_get_title(ADW_PREFERENCES_ROW(row)), ==, "Profile apply office network");
+    g_assert_nonnull(strstr(adw_action_row_get_subtitle(ADW_ACTION_ROW(row)), "2026-10-12  12:00:00 UTC · Partial"));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.history_note), "verified"));
+    g_assert_false(adw_preferences_row_get_use_markup(ADW_PREFERENCES_ROW(row)));
+    json_object_set_string_member(json_array_get_object_element(array_member(root, "records"), 0), "id", "../../etc/passwd");
+    g_assert_false(show_activity(&test_app, root));
+    g_assert_null(gtk_list_box_get_row_at_index(test_app.history, 0));
+    const char *partial = "{\"checked_at\":1,\"profiles\":{\"active\":\"office\",\"assignments\":{\"network\":\"office\"},"
+        "\"results\":{\"network\":{\"status\":\"failed\",\"message\":\"Review the retained baseline.\"}}}}";
+    g_assert_true(json_parser_load_from_data(parser, partial, -1, NULL));
+    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)));
+    g_assert_true(gtk_widget_get_visible(test_app.unfinished));
+    for (guint i = 0; i < G_N_ELEMENTS(main_checks); i++) {
+        gboolean network = g_str_equal(main_checks[i].key, "network");
+        g_assert_cmpint(gtk_widget_get_visible(GTK_WIDGET(test_app.unfinished_rows[i])), ==, network);
+        if (network) g_assert_nonnull(strstr(adw_action_row_get_subtitle(test_app.restore_rows[i]), "office"));
+    }
+    render_status(&test_app, NULL);
+    g_assert_false(gtk_widget_get_visible(test_app.unfinished));
+}
+
 static void test_repair_status_and_removed_control(void)
 {
     for (gsize i = 0; i < G_N_ELEMENTS(actions); i++) g_assert_cmpstr(actions[i].id, !=, "sudo");
@@ -528,7 +558,8 @@ static void test_repair_status_and_removed_control(void)
     render_status(&test_app, root);
     g_assert_true(test_app.cache_valid);
     g_assert_cmpstr(gtk_label_get_text(repair_row->badge), ==, "Needs review");
-    g_assert_nonnull(strstr(adw_action_row_get_subtitle(repair_row->row), "Select Repair system"));
+    g_assert_nonnull(strstr(adw_action_row_get_subtitle(repair_row->row), "Refresh"));
+    g_assert_false(gtk_widget_get_visible(test_app.repair_action));
     JsonObject *recovery = json_object_new();
     JsonObject *repairs = json_object_new();
     json_object_set_object_member(root, "recovery", recovery);
@@ -541,6 +572,7 @@ static void test_repair_status_and_removed_control(void)
         json_object_set_string_member(repairs, "summary", "Inspect <retired> settings & recovery evidence.");
         render_status(&test_app, root);
         g_assert_cmpstr(gtk_label_get_text(repair_row->badge), ==, cases[i].badge);
+        g_assert_cmpint(gtk_widget_get_visible(test_app.repair_action), ==, g_str_equal(cases[i].state, "partial"));
         g_assert_cmpstr(adw_action_row_get_subtitle(repair_row->row), ==, "Inspect <retired> settings & recovery evidence.");
         g_assert_false(adw_preferences_row_get_use_markup(ADW_PREFERENCES_ROW(repair_row->row)));
     }
@@ -548,7 +580,8 @@ static void test_repair_status_and_removed_control(void)
     json_object_set_int_member(repairs, "summary", 10);
     render_status(&test_app, root);
     g_assert_cmpstr(gtk_label_get_text(repair_row->badge), ==, "Needs review");
-    g_assert_nonnull(strstr(adw_action_row_get_subtitle(repair_row->row), "Select Repair system"));
+    g_assert_nonnull(strstr(adw_action_row_get_subtitle(repair_row->row), "Refresh"));
+    g_assert_false(gtk_widget_get_visible(test_app.repair_action));
     json_object_set_string_member(repairs, "state", "complete");
     json_object_set_string_member(repairs, "summary", "Invalid state must not claim success.");
     render_status(&test_app, root);
@@ -568,9 +601,19 @@ static void test_data_models(void)
     g_assert_cmpstr(device->id, ==, "22");
     g_assert_cmpstr(device->name, ==, "<b>untrusted keyboard</b>");
     operation.title = "Check for OctoShield updates";
+    operation.checking_release = TRUE;
     handle_data_log(&test_app, "{\"current\":\"1.1.0\",\"latest\":\"1.2.0\",\"message\":\"Update available\",\"download_url\":\"https://evil.invalid/package.deb\"}");
     g_assert_cmpstr(gtk_link_button_get_uri(test_app.update_link), ==, "https://github.com/octoleo/octoshield/releases/latest");
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.update_status), "1.2.0"));
+    handle_data_log(&test_app, "{\"status\":\"available\",\"available\":true,\"platform\":\"ubuntu26.04/amd64\",\"latest\":\"2.1.0\","
+        "\"download_url\":\"https://github.com/octoleo/octoshield/releases/download/v2.1.0/octoshield_2.1.0_ubuntu26.04_amd64.deb\"}");
+    g_assert_true(g_str_has_suffix(gtk_link_button_get_uri(test_app.update_link), "ubuntu26.04_amd64.deb"));
+    release_reset(&test_app, "Checking…");
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(test_app.update_link)), ==, "View releases");
+    handle_data_log(&test_app, "{\"status\":\"error\",\"message\":\"Offline\"}");
+    g_assert_cmpstr(gtk_label_get_text(test_app.update_status), ==, "Offline");
+    g_assert_cmpstr(gtk_link_button_get_uri(test_app.update_link), ==, "https://github.com/octoleo/octoshield/releases/latest");
+    operation.checking_release = FALSE;
     /* Unrelated device/log output must never alter update controls. */
     operation.title = "Apply profile";
     handle_data_log(&test_app, "{\"current\":\"fake\",\"latest\":\"fake\",\"message\":\"fake\"}");
@@ -725,6 +768,44 @@ static void test_brand_resources_and_theme(void)
     adw_style_manager_set_color_scheme(test_app.style_manager, ADW_COLOR_SCHEME_DEFAULT);
 }
 
+static void test_monitor_and_review(void)
+{
+    App *app = &test_app;
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser,
+        "{\"controls\":{\"monitor\":{\"state\":\"partial\",\"summary\":\"Inspect the service\"}},"
+        "\"monitoring\":{\"checked_at\":1700000000,\"running\":true,\"auth\":\"7\",\"firewall\":\"5\",\"usb\":\"8\"}}", -1, NULL));
+    show_monitoring(app, json_node_get_object(json_parser_get_root(parser)));
+    g_assert_nonnull(strstr(gtk_label_get_text(app->monitor_counts), "Authentication 7"));
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(app->collector_toggle)), ==, "Disable…");
+    desktop_preference(app, "disabled");
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(app->notify_toggle)), ==, "Enable…");
+    desktop_preference(app, "enabled");
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(app->notify_toggle)), ==, "Disable…");
+    show_monitoring(app, NULL);
+    desktop_preference(app, "");
+    g_assert_false(gtk_widget_get_visible(app->collector_toggle));
+    g_assert_false(gtk_widget_get_visible(app->notify_toggle));
+    g_assert_null(strstr(gtk_label_get_text(app->monitor_counts), "Authentication 7"));
+    char *args[] = {"octoshield-gtk", "--review", "monitor", NULL};
+    app->alert_topic = notification_topic(3, args);
+    g_assert_cmpstr(app->alert_topic, ==, "monitor");
+    review_notification(app);
+    g_assert_cmpstr(gtk_stack_get_visible_child_name(app->pages), ==, "monitoring");
+    args[2] = "apply";
+    g_assert_null(notification_topic(3, args));
+    args[2] = "containers";
+    args[3] = "../../private";
+    g_assert_null(notification_topic(4, args));
+    args[3] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    g_assert_cmpstr(notification_topic(4, args), ==, "containers");
+    args[2] = "firewall";
+    g_assert_cmpstr(notification_topic(4, args), ==, "firewall");
+    args[2] = "usb";
+    g_assert_null(notification_topic(4, args));
+    select_page(app, "overview");
+}
+
 static void test_about_identity(void)
 {
     GtkWidget *about = about_window(&test_app);
@@ -737,7 +818,9 @@ static void test_about_identity(void)
     g_assert_cmpstr(adw_about_window_get_version(ADW_ABOUT_WINDOW(about)), ==, OCTOSHIELD_VERSION);
     g_assert_nonnull(strstr(adw_about_window_get_comments(ADW_ABOUT_WINDOW(about)), "Octoleo"));
     g_assert_true(about_link(ADW_ABOUT_WINDOW(about), "octoshield:updates", &test_app));
-    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "recovery");
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.updates_window)));
+    g_assert_true(gtk_widget_is_ancestor(test_app.update_check, GTK_WIDGET(test_app.updates_window)));
+    gtk_window_close(test_app.updates_window);
     select_page(&test_app, "overview");
 }
 
@@ -1518,6 +1601,52 @@ static void test_access_rows_and_edit(void)
     g_assert_cmpstr(refreshed[2], ==, "home");
 }
 
+static GtkExpander *first_details_expander(GtkWidget *widget)
+{
+    if (GTK_IS_EXPANDER(widget)) return GTK_EXPANDER(widget);
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+        GtkExpander *expander = first_details_expander(child);
+        if (expander) return expander;
+    }
+    return NULL;
+}
+
+static void test_diagnostics_paging_and_plan(void)
+{
+    g_autoptr(JsonParser) parser = json_parser_new();
+    const char *details = "{\"kind\":\"diagnostics\",\"topic\":\"containers\",\"title\":\"Docker ports\",\"summary\":\"Shared services.\","
+        "\"offset\":0,\"next_offset\":1,\"total\":21,\"truncated\":true,\"findings\":[{\"title\":\"demo / web\",\"state\":\"partial\","
+        "\"detail\":\"Published on [::]:8443\",\"action\":\"Check the Compose service.\"}]}";
+    g_assert_true(json_parser_load_from_data(parser, details, -1, NULL));
+    JsonObject *data = json_node_get_object(json_parser_get_root(parser));
+    g_assert_true(show_diagnostics(&test_app, data));
+    GtkWidget *list = GTK_WIDGET(test_app.diagnostics_findings);
+    g_assert_true(widget_has_label_text(list, "Next findings"));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.diagnostics_summary), "of 21 findings"));
+    g_assert_true(widget_has_label_text(list, "Published on [::]:8443"));
+    json_object_set_int_member(data, "next_offset", 0);
+    g_assert_false(show_diagnostics(&test_app, data));
+    const char *plan = "{\"kind\":\"container-plan\",\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
+        "\"token\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\","
+        "\"current\":[\"[::]:8443 → 443/tcp\"],\"proposed\":[\"[::1]:8443 → 443/tcp\"],"
+        "\"snapshot_path\":\"/synthetic/web.reviewed.json\",\"warning\":\"Keep Applied configuration private.\"}";
+    g_assert_true(json_parser_load_from_data(parser, plan, -1, NULL));
+    data = json_node_get_object(json_parser_get_root(parser));
+    g_assert_true(show_container_plan(&test_app, data));
+    g_assert_true(widget_has_label_text(list, "[::]:8443 → 443/tcp"));
+    g_assert_true(widget_has_label_text(list, "[::1]:8443 → 443/tcp"));
+    GtkExpander *expander = first_details_expander(list);
+    g_assert_nonnull(expander);
+    g_assert_false(gtk_expander_get_expanded(expander));
+    gtk_expander_set_expanded(expander, TRUE);
+    g_assert_true(widget_has_label_text(list, "Applied configuration"));
+    json_object_remove_member(data, "current");
+    g_assert_false(show_container_plan(&test_app, data));
+    clear_list(test_app.diagnostics_findings);
+    g_clear_pointer(&test_app.container_plan, json_object_unref);
+    test_app.container_apply = NULL;
+}
+
 static void test_independent_encryption_and_details(void)
 {
     g_autoptr(JsonParser) parser = json_parser_new();
@@ -1535,7 +1664,16 @@ static void test_independent_encryption_and_details(void)
     g_assert_true(json_parser_load_from_data(parser, details, -1, NULL));
     show_diagnostics(&test_app, json_node_get_object(json_parser_get_root(parser)));
     g_assert_cmpstr(gtk_label_get_text(test_app.diagnostics_title), ==, "Storage encryption");
-    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.diagnostics_findings), "/dev/mapper/system-root"));
+    GtkWidget *list = GTK_WIDGET(test_app.diagnostics_findings);
+    g_assert_true(adw_expander_row_get_expanded(ADW_EXPANDER_ROW(gtk_widget_get_first_child(list))));
+    g_assert_true(widget_has_label_text(list, "What was found"));
+    g_assert_true(widget_has_label_text(list, "Next step"));
+    GtkExpander *source = first_details_expander(list);
+    g_assert_nonnull(source);
+    g_assert_false(gtk_expander_get_expanded(source));
+    gtk_expander_set_expanded(source, TRUE);
+    g_assert_true(widget_has_label_text(list, "/dev/mapper/system-root"));
+    gtk_expander_set_expanded(source, FALSE);
     g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.diagnostics_findings), "No change is required for this filesystem."));
     update_actions(&test_app);
     select_page(&test_app, "diagnostics");
@@ -1750,7 +1888,7 @@ static void test_lock_clears_private_preview(void)
     select_page(&test_app, "overview");
     refresh_test_open();
     gtk_editable_set_text(test_app.profile_name, "private-copy");
-    gtk_editable_set_text(test_app.backup_transaction, "private-record");
+    gtk_list_box_append(test_app.history, gtk_label_new("private-record"));
     gtk_editable_set_text(test_app.access_ports, "8443");
     gtk_text_buffer_set_text(test_app.log, "Private activity", -1);
     gtk_text_buffer_set_text(test_app.access_failure_log, "Private failure", -1);
@@ -1786,7 +1924,7 @@ static void test_lock_clears_private_preview(void)
     g_assert_cmpuint(next->next_request, ==, 0);
     g_assert_null(test_app.pending_request);
     g_assert_cmpstr(gtk_editable_get_text(test_app.profile_name), ==, "");
-    g_assert_cmpstr(gtk_editable_get_text(test_app.backup_transaction), ==, "");
+    g_assert_null(gtk_list_box_get_row_at_index(test_app.history, 0));
     g_assert_cmpstr(gtk_editable_get_text(test_app.access_ports), ==, "");
     g_assert_null(strstr(gtk_label_get_text(test_app.profile_details), "Private profile"));
     g_assert_cmpint(gtk_text_buffer_get_char_count(test_app.log), ==, 0);
@@ -2209,11 +2347,13 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/window/accounts-panel-entry", test_accounts_entry);
     g_test_add_func("/ui/window/icons-decode-with-installed-loaders", test_icon_decoding);
     g_test_add_func("/ui/window/unchanged-brand-assets-follow-theme", test_brand_resources_and_theme);
+    g_test_add_func("/ui/window/monitor-and-review", test_monitor_and_review);
     g_test_add_func("/ui/window/about-identity", test_about_identity);
     g_test_add_func("/ui/window/adaptive-large-text", test_adaptive_window);
     g_test_add_func("/ui/window/screenshots-real-pages-light-and-dark", test_page_screenshots);
     g_test_add_func("/ui/status/observed-partial-and-overrides", test_observed_status_and_overrides);
     g_test_add_func("/ui/status/repair-and-retired-control", test_repair_status_and_removed_control);
+    g_test_add_func("/ui/status/private-activity-and-incomplete-recovery", test_recovery_activity);
     g_test_add_func("/ui/status/catalog-preserves-selection", test_profile_catalog_selection);
     g_test_add_func("/ui/status/overview-service-warning", test_overview_service_warning);
     g_test_add_func("/ui/status/device-and-update-models", test_data_models);
@@ -2229,6 +2369,7 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/access/withdrawal-closure-unconfirmed", test_access_withdrawal_unconfirmed);
     g_test_add_func("/ui/access/recovery-readiness-and-preserved-draft", test_access_recovery_readiness_and_draft);
     g_test_add_func("/ui/diagnostics/private-data-rejection-and-queue", test_private_data_rejection_and_queue);
+    g_test_add_func("/ui/diagnostics/pagination-and-ports", test_diagnostics_paging_and_plan);
     g_test_add_func("/ui/diagnostics/encryption-independent-of-profile", test_independent_encryption_and_details);
     g_test_add_func("/ui/usb/setup-and-inventory", test_usb_setup_and_inventory);
     g_test_add_func("/ui/usb/saved-unplugged", test_usb_saved_unplugged);

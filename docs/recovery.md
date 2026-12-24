@@ -48,7 +48,7 @@ After removal, an offline user's previous enablement may remain as a dangling li
 
 ## Repair retired OctoShield settings
 
-After upgrading, open **Recovery & updates → Repair system**, or run this from your normal local terminal:
+After upgrading, open **Recovery → Repair system**, or run this from your normal local terminal:
 
 ```bash
 octoshield repair
@@ -90,7 +90,7 @@ For saved network settings, **Connection privacy → Review external changes** o
 
 **Restore** also finds baselines created by individual connection edits when no profile is active. Network restoration previews its actual saved-setting changes and checks them after writing. Connections added outside the baseline remain intact; deleted profiles are not recreated. Active connections are not reconnected. A restore rejected before native changes leaves its expected state unchanged, including on repeated attempts. A partial native restore retains the baseline for a later retry. Accepting external settings and subsequently restoring the original baseline can undo those reviewed external settings; inspect the restore preview first.
 
-An action record is an audit trail, not proof that the requested setting succeeded. Open **Recovery & updates → Inspect transaction**, or use `sudo octoshield backup-show ID` with the transaction ID from the operation details. A failed connection save refreshes actual connection details automatically. Automatic-connection preferences need no reconnect; discovery and MAC-address changes can require one.
+An action record is an audit trail, not proof that the requested setting succeeded. Open **Recovery → Activity**, or use `sudo octoshield backup-show ID` with the transaction ID from the operation details. A failed connection save refreshes actual connection details automatically. Automatic-connection preferences need no reconnect; discovery and MAC-address changes can require one.
 
 The status cache is ephemeral at `/run/octoshield/status.json`. If it is stale, inspect `sudo journalctl -u octoshield-status.service -n 50 --no-pager` and `systemctl status octoshield-status.service`. After resolving the cause, restart only that observer with `sudo systemctl restart octoshield-status.service`. Stopping it prevents fresh status and automatic cleanup of expired rule records, but does not disable UFW, USBGuard or timed rules' kernel-enforced UTC deadlines. Cleanup resumes under the operation lock when the observer runs; delays do not extend timed access.
 
@@ -112,7 +112,7 @@ Choose the action matching the displayed evidence:
 | **Review and apply PROFILE** | Reapplies only that selected saved firewall profile and its saved exceptions, then verifies it. Other protection areas and the pending permission form are retained. |
 | **Review external changes** | Shows native rule differences and current configuration before accepting the displayed state for conflict checks. It retains the original baseline, changes no firewall rules, and still requires a separate Apply or Restore. |
 | **Restore original firewall** | Previews and restores the retained pre-profile configuration, including whether UFW was enabled. Native readback must succeed before the original recovery evidence is released. If the original firewall was inactive, restoration will disable UFW. |
-| **View last change** | Opens the verified private transaction reference when the result contains one. Older results without that reference remain inspectable through **Recovery & updates → Inspect transaction**. |
+| **View last change** | Opens the verified private transaction reference when the result contains one. Older results without that reference remain inspectable through **Recovery → Activity**. |
 
 For the reported Office profile, the equivalent reviewed terminal workflow is:
 
@@ -172,6 +172,8 @@ The GUI Recovery page offers the same listing and an action-history view. From t
 read -r -p 'Transaction ID to inspect: ' snapshot_id
 octoshield backup-show "$snapshot_id"
 ```
+
+Choose **Refresh** under **Recovery → Activity** to see recent private action records and their outcomes. Opening a record does not replay it. A missing or unsafe original baseline prevents restoration. Use the scoped restore for that protection, or explicitly review **Restore all**. Personal desktop settings use a separate baseline under **Profiles & protection**.
 
 System transactions are stored under `/var/lib/octoshield/backups/DATE-PID/` with root-only access. The actual identifier is printed after each operation. Each transaction contains:
 
@@ -296,7 +298,7 @@ For other units such as Samba, inspect the recorded state and unmask only the re
 
 ## Sudo, updates, and AppArmor
 
-First use **Recovery & updates → Repair system** or `octoshield repair` to review the retired sudo policy. For a conflict requiring manual recovery, retain a private copy of the current `/etc/sudoers.d/99-octoshield` outside `/etc/sudoers.d` and inspect the relevant activation transactions from an existing trusted administrator shell. Restore the saved original file if its marker says `existing`; remove only the unchanged OctoShield-generated drop-in if the genuine original marker says `absent`. Later activation backups can contain the already-installed zero-timeout policy, so inspect the earlier history before choosing a baseline. Preserve administrator changes and unrelated sudo rules. Validate the complete configuration with `visudo --check` before closing the administrator shell. OctoShield does not remove existing passwordless grants.
+First use **Recovery → Repair system** or `octoshield repair` to review the retired sudo policy. For a conflict requiring manual recovery, retain a private copy of the current `/etc/sudoers.d/99-octoshield` outside `/etc/sudoers.d` and inspect the relevant activation transactions from an existing trusted administrator shell. Restore the saved original file if its marker says `existing`; remove only the unchanged OctoShield-generated drop-in if the genuine original marker says `absent`. Later activation backups can contain the already-installed zero-timeout policy, so inspect the earlier history before choosing a baseline. Preserve administrator changes and unrelated sudo rules. Validate the complete configuration with `visudo --check` before closing the administrator shell. OctoShield does not remove existing passwordless grants.
 
 Automatic-update settings live in `/etc/apt/apt.conf.d/90-octoshield`. Restore/remove only this drop-in according to its snapshot marker, then inspect `apt-config dump`. Timer enablement is separate runtime state; review the timers before changing them. AppArmor activation retains installed profile modes; diagnose a specific denied application using its logs instead of disabling AppArmor globally.
 

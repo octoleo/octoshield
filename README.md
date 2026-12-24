@@ -59,6 +59,8 @@ fi
 
 Open **OctoShield** from GNOME's application launcher, or run `octoshield-gtk`. No reboot is required. Run it as your normal desktop user: select **Unlock** to open the system administrator dialog once, and its authenticated session lasts until the window closes. You can then refresh status and review changes without entering a password for every action. Locking the application or desktop also ends the authorization and requires another unlock. The GTK process still runs as your own user; only the fixed system-control helper receives administrator privileges. Installation starts the background status observer, but does not apply hardening, enroll USB devices, select a profile, or enable security-event collection automatically.
 
+Open **About OctoShield → Application updates** for a manual release check. **Download Debian package** appears only for an exact matching newer build. **View releases** opens GitHub. If the check fails, the previous package link is cleared.
+
 To upgrade an existing installation from a direct download, get the newer package for the same Ubuntu release and open it with your desktop's Debian package installer, or use the same `sudo apt install ./...deb` command. The package manager requests administrator permission and upgrades the existing `octoshield` package in place. Policies, profile settings, user preferences and recovery snapshots are retained; installation does not switch you into a new protection profile. If your desktop does not associate `.deb` files with an installer, use APT. The application offers **Check for updates**; the equivalent CLI command is `octoshield updates check`. This checks the fixed official GitHub release source on request and offers the matching download; installation remains a package-manager operation.
 
 Version 1.2.1 fixes upgrades incorrectly blocked by background status inspection. The installer pauses that observer before acquiring its replacement lock and restores its previous running state afterward. An older package may print a failed `prerm` warning before dpkg automatically recovers using the new package's script. You do not need to uninstall first or delete a lock file. A real protection change must finish before replacement; the installer waits briefly and safely refuses if that operation is still busy. See [upgrade troubleshooting](docs/distribution.md#upgrade-troubleshooting).
@@ -173,9 +175,9 @@ The eight destinations share the same navigation and controls.
 | USB devices | Inspect blocked/allowed devices, review a numeric device ID, allow temporarily or remember for the effective USB profile, and revoke trust. |
 | Access & exceptions | Inspect and recover a failed firewall change; allow web/SSH/custom service access on a selected network; review, edit and revoke grouped permissions. |
 | Connection privacy | Select a named connection, adjust privacy settings, inspect active verification, and explicitly reconnect. |
-| Details & fixes | Read the evidence and configuration sources behind encryption, Docker, forwarding and network findings; review supported Docker repairs. |
-| Monitoring | Enable/disable collection, inspect status/logs, and control this user's notifications. |
-| Recovery & updates | Review and repair known retired OctoShield settings, check official application updates, read recovery guidance, list saved change transactions, and inspect their action history. |
+| Details & fixes | Inspect encryption, Secure Boot, Thunderbolt, forwarding and Docker bindings. Expand sources and page through findings. |
+| Monitoring | Check collector health and alert counts, inspect the service log, and choose desktop notifications for this user. |
+| Recovery | Check incomplete operations, review scoped restoration and open private change records under Activity. |
 
 The desktop and CLI use the same control functions. A fixed helper validates each privileged request. Review the target and consequences before approving a change. Cancel is the default. An incomplete or changed review cannot be approved.
 
@@ -231,7 +233,7 @@ octoshield recovery
 
 ## Repair after an update
 
-Open **Recovery & updates → Repair system** or run `octoshield repair` from your normal local terminal. The action inspects the installed version's fixed repair catalogue, explains each applicable change, and asks for confirmation before writing. The GUI uses its existing administrator session; the CLI elevates the complete operation once. Private snapshots and the action history record completed and failed changes. Repeating repair checks the current native state again, so a completed cleanup needs no further change.
+Open **Recovery → Repair system** or run `octoshield repair` from your normal local terminal. The action inspects the installed version's fixed repair catalogue, explains each applicable change, and asks for confirmation before writing. The GUI uses its existing administrator session; the CLI elevates the complete operation once. Private snapshots and the action history record completed and failed changes. Repeating repair checks the current native state again, so a completed cleanup needs no further change.
 
 The first repair retires **Fresh administrator authentication**, which previously installed `/etc/sudoers.d/99-octoshield` with `timestamp_timeout=0`. This policy disabled reuse of recent sudo authentication across the computer. Repair removes the unchanged generated policy or restores the verified configuration it replaced, using the saved transaction history. It validates the complete sudoers configuration and preserves locally modified or unsafe files for explicit review. Existing distribution and administrator policy determines the resulting timeout.
 
@@ -272,6 +274,10 @@ Desktop notifications are optional for the standalone CLI. On a GNOME system, in
 | UFW block log entries | 5 within a 60-second aggregation window |
 | sudo/SSH failure log entries | 5 within a 60-second aggregation window |
 | USBGuard block/reject decision | 1 |
+
+**Monitoring** shows when OctoShield last read the collector’s counters. **Service log** opens the service journal. The desktop notification preference is separate from collection.
+
+OctoShield compares physical connections, VPNs and default routes separately from published service bindings. Restarting Docker bridges does not count as switching networks. A changed uplink can lead you to a permission that needs review. A newly broadened binding opens that service in **Details & fixes**. Alerts never switch profiles or change Traefik or firewall settings.
 
 Each category has a five-minute cooldown. These are **log events**, not unique attacks, packets, or password attempts. UFW/journald rate limits can suppress events. Collection starts with new events; it is not a forensic history viewer. The notifier reports unavailable monitoring when the counter heartbeat becomes stale.
 

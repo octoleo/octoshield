@@ -35,6 +35,7 @@
 #define MAX_REVIEW_BYTES (256U * 1024U)
 #define PRIVATE_INSPECTION_MAX_AGE (30 * G_TIME_SPAN_SECOND)
 #define USB_SAVED_INSPECTION 16U
+#define ACTIVITY_INSPECTION 32U
 #define OCTOSHIELD_APPLICATION_ID "io.vdm.OctoShield"
 #define BRAND_RESOURCE_DARK "/io/vdm/OctoShield/branding/OctoShield-dark.png"
 #define BRAND_RESOURCE_LIGHT "/io/vdm/OctoShield/branding/OctoShield-light.png"
@@ -154,12 +155,12 @@ static const Action actions[] = {
     {"desktop-status", "Inspect GNOME settings", "Read the current controls in your own desktop session.", NULL, FALSE, FALSE, {"desktop", "status", NULL}},
     {"usb-list", "Refresh device list", "Refresh connected devices and their current authorization.", NULL, TRUE, FALSE, {"usb", "devices", NULL}},
     {"monitor-status", "System monitor status", "Inspect the privileged collector's service state.", NULL, TRUE, FALSE, {"monitor", "status", NULL}},
-    {"monitor-logs", "Recent monitor events", "Read recent collector service output.", NULL, TRUE, FALSE, {"monitor", "logs", NULL}},
+    {"monitor-logs", "Service log", "Read recent collector service messages.", NULL, TRUE, FALSE, {"monitor", "logs", NULL}},
     {"monitor-disable", "Disable system monitoring", "Stop collecting new security-event notifications.", "Stop the OctoShield system monitor. Existing firewall, USB and other preventive controls remain configured, but monitoring will stop reporting new events.", TRUE, TRUE, {"monitor", "disable", NULL}},
     {"notify-enable", "Enable desktop notifications", "Receive security alerts in this user's GNOME session.", "Enable this user's notification service. The system collector must already be installed and running. GNOME notification preferences and Do Not Disturb can affect visibility.", FALSE, TRUE, {"monitor", "enable-desktop", NULL}},
     {"notify-disable", "Disable desktop notifications", "Stop notifications for this user without changing policy.", "Disable the notification service for this user. The system collector and preventive controls continue independently.", FALSE, TRUE, {"monitor", "disable-desktop", NULL}},
     {"notify-status", "Desktop notification status", "Inspect this user's notification service.", NULL, FALSE, FALSE, {"monitor", "status", NULL}},
-    {"backups", "List configuration backups", "Show recorded system changes and recovery transactions.", NULL, TRUE, FALSE, {"backups", NULL}},
+    {"backups", "Refresh activity", "Read recent private system change records.", NULL, TRUE, FALSE, {"backups", NULL}},
     {"repair", "Repair system", "Inspect and clean up known retired OctoShield settings.", "Review the exact retired settings to repair. Changes run through this administrator session after your confirmation.", TRUE, TRUE, {"repair", NULL}},
     {"recovery", "Read recovery guide", "Inspect the installed recovery and backup instructions.", NULL, FALSE, FALSE, {"recovery", NULL}},
     {"update-check", "Check for OctoShield updates", "Check the official GitHub release for a newer Debian package.", NULL, FALSE, FALSE, {"updates", "check", NULL}}
@@ -175,8 +176,7 @@ static const char *const accounts_argv[] = {
 typedef enum {
     INPUT_OFFICE_FIREWALL,
     INPUT_OFFICE_NETWORK,
-    INPUT_OFFICE_SERVICE,
-    INPUT_BACKUP_SHOW
+    INPUT_OFFICE_SERVICE
 } InputAction;
 
 typedef struct {
@@ -241,6 +241,7 @@ struct Operation {
     gboolean answer_pending;
     gboolean input_closed;
     gboolean review_truncated;
+    gboolean checking_release;
     gboolean data_seen;
     gboolean data_truncated;
     gboolean structured_data;
@@ -274,6 +275,14 @@ struct Session {
     guint64 next_request;
 };
 
+static const struct { const char *key; const char *title; const char *short_name; const char *effect; } main_checks[] = {
+    {"firewall", "Network firewall", "Firewall", "Reinstate the original UFW rules and enabled state."},
+    {"usb", "USB authorization", "USB", "Return to the earlier USB policy. Devices may disconnect."},
+    {"network", "Connection privacy", "Network", "Return to saved network settings without reconnecting."},
+    {"services", "Listening services", "Services", "Reinstate earlier service and socket states."},
+    {"monitor", "Monitoring", "Monitoring", "Reinstate the earlier system collector state."}
+};
+
 struct App {
     AdwApplication *application;
     GtkWindow *window;
@@ -287,6 +296,11 @@ struct App {
     GtkCssProvider *style;
     AdwOverlaySplitView *split;
     AdwWindowTitle *page_title;
+    GtkWidget *collector_toggle, *notify_toggle;
+    AdwActionRow *collector_state, *notify_state;
+    GtkLabel *monitor_counts;
+    gboolean notify_reading;
+    GtkWindow *updates_window;
     GtkWidget *update_check;
     GtkTextBuffer *log;
     GtkWidget *progress;
@@ -313,12 +327,19 @@ struct App {
     GtkButton *profile_switch;
     GtkLabel *overview_issues;
     guint overview_rows;
-    const char *review_focus;
+    const char *review_focus, *alert_topic;
+    char alert_token[65];
     const char *diagnostics_topic;
     GtkLabel *profile_details;
     GtkLabel *profile_issue;
     GtkEditable *profile_name;
-    GtkEditable *backup_transaction;
+    GtkListBox *history;
+    GtkLabel *history_note;
+    GtkWidget *repair_group;
+    GtkWidget *repair_action;
+    GtkWidget *unfinished;
+    AdwActionRow *unfinished_rows[G_N_ELEMENTS(main_checks)];
+    AdwActionRow *restore_rows[G_N_ELEMENTS(main_checks)];
     GtkWidget *profile_create;
     GtkWidget *profile_save;
     GtkWidget *profile_editor;
@@ -470,6 +491,7 @@ static void open_profile_editor(App *app, const char *id);
 static void maybe_prompt_usb(App *app);
 static void launch_request(Request *request);
 static void session_unlock(App *app);
+static void review_notification(App *app);
 static void session_revoke(App *app, const char *reason);
 static void clear_activity(App *app);
 static void render_status(App *app, JsonObject *root);
@@ -484,6 +506,7 @@ static void privacy_actions(App *app, gboolean enabled);
 static void privacy_clear_draft(App *app);
 static GtkDropDown *privacy_field(App *app, guint i);
 static void privacy_findings(App *app, JsonObject *root);
+static void inspect_diagnostics(App *app, const char *topic, guint offset, const char *target);
 static gboolean show_diagnostics(App *app, JsonObject *root);
 static gboolean show_container_plan(App *app, JsonObject *root);
 static void review_status_clicked(GtkButton *button, gpointer data);
@@ -491,7 +514,9 @@ static void access_refresh_clicked(GtkButton *button, gpointer data);
 static void connections_refresh_clicked(GtkButton *button, gpointer data);
 static void focus_reviewed_row(App *app);
 static gboolean boolean_member(JsonObject *object, const char *key);
+static gboolean boolean_member_valid(JsonObject *object, const char *name);
 static void clear_list(GtkListBox *list);
+static gboolean show_activity(App *app, JsonObject *root);
 static void access_cancel_edit(GtkButton *button, gpointer data);
 static void access_update_actions(App *app, gboolean enabled);
 static void access_invalidate(App *app, const char *message);
@@ -1013,7 +1038,7 @@ static void remember_result(Operation *op, gboolean success, int outcome)
         const char *next = op->firewall_change || op->inspection == 1 ? "Refresh Access & exceptions and review the live rules." :
             op->connection_change || op->inspection == 2 ? "Refresh Connection privacy and check the saved and active settings." :
             op->profile_target != NULL ? "Choose the profile again and inspect its saved settings." :
-            op->changes ? "Check the last change in Recovery & updates before retrying." :
+            op->changes ? "Check the last change in Recovery before retrying." :
             "Refresh this view and retry the inspection.";
         const char *warning = op->access_withdrawal && !g_str_has_prefix(reason, "Closure unconfirmed") ? "Closure unconfirmed. " : "";
         app->result_summary = g_strdup_printf("%s%s\n\n%s %s", warning, reason, effect, next);
@@ -1027,6 +1052,13 @@ static void remember_result(Operation *op, gboolean success, int outcome)
     /* Structured inspections already have a destination on their page. */
     if (!op->background && (!success || (!op->changes && op->data_output == NULL)))
         result_clicked(NULL, app);
+}
+
+static void release_reset(App *app, const char *message)
+{
+    gtk_label_set_text(app->update_status, message);
+    gtk_link_button_set_uri(app->update_link, "https://github.com/octoleo/octoshield/releases/latest");
+    gtk_button_set_label(GTK_BUTTON(app->update_link), "View releases");
 }
 
 static void operation_maybe_finish(Operation *operation)
@@ -1065,11 +1097,15 @@ static void operation_maybe_finish(Operation *operation)
         success = FALSE;
         app->private_refresh = 0;
     }
+    if (!success && operation->checking_release)
+        release_reset(app, "Unable to check releases. Check your connection and try again.");
     if (!success) {
+        if (operation->inspection == ACTIVITY_INSPECTION)
+            gtk_label_set_text(app->history_note, "Could not verify private records. Refresh to try again.");
         if (operation->inspection == USB_SAVED_INSPECTION)
             gtk_label_set_text(app->usb_saved_summary, "Remembered approvals could not be verified. Refresh to try again.");
         app->private_refresh_manual = 0;
-        operation_present_details(operation);
+        if (!operation->checking_release) operation_present_details(operation);
     } else {
         /* A successful exit alone is not a valid inspection: data_seen above
          * is set only after structured result validation and rendering. */
@@ -1142,6 +1178,8 @@ static void operation_maybe_finish(Operation *operation)
     release_operation(operation);
     refresh_status(app);
     if (reload_usb) request_usb_saved(app);
+    if (reload_usb && g_strcmp0(gtk_stack_get_visible_child_name(app->pages), "recovery") == 0)
+        app->private_refresh |= ACTIVITY_INSPECTION;
     if (leave != NULL && !app->shutting_down) {
         leave_editor(app, leave);
         if (g_str_equal(leave, "close")) return;
@@ -1160,7 +1198,7 @@ static void operation_maybe_finish(Operation *operation)
         app->private_refresh |= 2U;
     }
     if (changed_container && success) {
-        gtk_label_set_text(app->diagnostics_summary, "This service's reviewed published host ports are now bound to localhost. Custom routing and firewall paths remain outside that verification. Keep the generated override in future deployments; open the latest result for the recovery snapshot and command.");
+        gtk_label_set_text(app->diagnostics_summary, "The reviewed host ports are now bound to localhost. Keep the generated override in future deployments. See Applied configuration below. Custom routes and firewall paths remain unverified.");
         if (app->container_apply != NULL) gtk_widget_set_sensitive(app->container_apply, FALSE);
         g_clear_pointer(&app->container_plan, json_object_unref);
     }
@@ -1171,6 +1209,7 @@ static void operation_maybe_finish(Operation *operation)
     if (app->private_refresh != 0 && app->private_refresh_idle == 0 && !app->shutting_down)
         app->private_refresh_idle = g_idle_add(refresh_private, app);
     if (app->shutting_down) gtk_window_close(app->window);
+    else review_notification(app);
 }
 
 static void request_free(Request *request)
@@ -1244,6 +1283,7 @@ static void launch_request(Request *request)
     operation->app = app;
     operation->process = process;
     operation->session_operation = session_operation;
+    operation->checking_release = !privileged && g_str_equal(request->argv[2], "updates");
     if (editor_request) {
         operation->profile_target = g_strdup(request->argv[4]);
         operation->editor_revision = app->editor_revision;
@@ -1271,11 +1311,15 @@ static void launch_request(Request *request)
         } else if (count >= 2 && g_str_equal(args[1], "list")) {
             if (g_str_equal(args[0], "access")) operation->inspection = 1U;
             if (g_str_equal(args[0], "connections")) operation->inspection = 2U;
+        } else if (count == 1 && g_str_equal(args[0], "backups")) {
+            operation->inspection = ACTIVITY_INSPECTION;
+            clear_list(app->history);
+            gtk_label_set_text(app->history_note, "Reading private records…");
         } else if (count == 2 && g_str_equal(args[0], "usb") && g_str_equal(args[1], "saved")) {
             operation->inspection = USB_SAVED_INSPECTION;
             clear_list(app->usb_saved);
             gtk_label_set_text(app->usb_saved_summary, "Checking remembered approvals…");
-        } else if (count == 3 && g_str_equal(args[0], "diagnostics") && g_str_equal(args[1], "show")) {
+        } else if (count >= 3 && g_str_equal(args[0], "diagnostics") && g_str_equal(args[1], "show")) {
             operation->inspection = 4U;
         }
     }
@@ -1285,15 +1329,15 @@ static void launch_request(Request *request)
     operation->answers = session_operation ? app->session->input : g_subprocess_get_stdin_pipe(process);
     operation->title = g_strdup(request->title);
     operation->review = g_string_new(NULL);
-    if (operation->inspection == USB_SAVED_INSPECTION || g_str_equal(request->title, "Inspect profile configuration") ||
+    if (operation->inspection == ACTIVITY_INSPECTION || operation->inspection == USB_SAVED_INSPECTION || g_str_equal(request->title, "Inspect profile configuration") ||
         g_str_equal(request->title, "Refresh device list") ||
-        g_str_equal(request->title, "Check for OctoShield updates") ||
+        operation->checking_release ||
         g_str_equal(request->title, "Refresh access permissions") ||
         g_str_equal(request->title, "Refresh connections") ||
         g_str_equal(request->title, "Review protection details") ||
         g_str_equal(request->title, "Review container local access"))
         operation->data_output = g_string_new(NULL);
-    operation->structured_data = operation->inspection == USB_SAVED_INSPECTION || g_str_equal(request->title, "Refresh access permissions") ||
+    operation->structured_data = operation->inspection == ACTIVITY_INSPECTION || operation->inspection == USB_SAVED_INSPECTION || g_str_equal(request->title, "Refresh access permissions") ||
         g_str_equal(request->title, "Refresh connections") || g_str_equal(request->title, "Review protection details") ||
         g_str_equal(request->title, "Review container local access");
     if (g_str_equal(request->title, "Refresh access permissions")) {
@@ -1364,7 +1408,8 @@ static void reset_profile_defaults(App *app)
  * targets, tokens, selectable details and undo history in the next session. */
 static void clear_private_state(App *app)
 {
-    app->review_focus = app->diagnostics_topic = NULL;
+    app->alert_topic = app->review_focus = app->diagnostics_topic = NULL;
+    *app->alert_token = 0;
     app->private_refresh = app->private_refresh_manual = 0;
     g_clear_handle_id(&app->private_refresh_idle, g_source_remove);
     clear_activity(app);
@@ -1401,7 +1446,7 @@ static void clear_private_state(App *app)
     gtk_label_set_text(app->editor_scope, "");
     adw_action_row_set_subtitle(app->editor_usb, NULL);
     render_profile_cards(app, NULL);
-    GtkEditable *fields[] = {app->profile_name, app->backup_transaction, app->access_ports,
+    GtkEditable *fields[] = {app->profile_name, app->access_ports,
                              app->access_source, app->access_interface};
     for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
         gboolean undo = gtk_editable_get_enable_undo(fields[i]);
@@ -1418,6 +1463,8 @@ static void clear_private_state(App *app)
     g_clear_pointer(&app->lan_options, g_ptr_array_unref);
     privacy_clear_draft(app);
     clear_list(app->privacy_findings);
+    clear_list(app->history);
+    gtk_label_set_text(app->history_note, "Refresh to inspect recent changes.");
     gtk_drop_down_set_model(app->privacy_connection, NULL);
     gtk_widget_set_visible(app->privacy_connect, FALSE);
     for (guint i = 0; i < 3; i++) adw_action_row_set_subtitle(app->privacy_rows[i], NULL);
@@ -1482,6 +1529,7 @@ static void session_revoke(App *app, const char *reason)
         }
     }
     app->usb_review_launch = FALSE;
+    if (app->updates_window) gtk_widget_set_visible(GTK_WIDGET(app->updates_window), FALSE);
     g_clear_pointer(&app->pending_request, request_free);
     /* Closing invokes each dialog's safe close response and removes the
      * window. Emitting a response alone leaves the private content visible. */
@@ -1565,11 +1613,15 @@ static void session_event(Session *session)
         const char *page = gtk_stack_get_visible_child_name(app->pages);
         if (g_strcmp0(page, "office") == 0) app->private_refresh |= 3U;
         if (g_strcmp0(page, "privacy") == 0) app->private_refresh |= 2U;
+        if (g_strcmp0(page, "recovery") == 0) app->private_refresh |= ACTIVITY_INSPECTION;
         update_actions(app);
         if (app->pending_request != NULL) {
             Request *request = app->pending_request; app->pending_request = NULL;
             launch_request(request);
-        } else maybe_prompt_usb(app);
+        } else {
+            review_notification(app);
+            maybe_prompt_usb(app);
+        }
         return;
     }
     if (g_str_equal(type, "closed")) {
@@ -1989,9 +2041,9 @@ static void start_action_full(App *app, const char *title, const char *impact, g
         session_unlock(app);
         return;
     }
-    /* Privileged helpers present their actual plan before mutation. A second
-     * generic desktop confirmation adds no evidence and obscures that plan. */
-    if (!changes || privileged) {
+    /* The helper, GNOME and Compose actions present a concrete plan before mutation. */
+    if (!changes || privileged || (argc == 2 && g_str_equal(args[0], "desktop")) ||
+        (argc >= 2 && g_str_equal(args[0], "containers") && g_str_equal(args[1], "localize"))) {
         launch_request(request);
         return;
     }
@@ -2020,6 +2072,13 @@ static void fixed_action_clicked(GtkButton *button, gpointer data)
     gsize count = 0;
     while (action->args[count] != NULL)
         count++;
+    if (action == find_action("update-check")) {
+        release_reset(binding->app, "Checking official releases…");
+        start_action_full(binding->app, action->title, NULL, FALSE, FALSE, count, action->args, TRUE);
+        if (!binding->app->operation)
+            release_reset(binding->app, "Could not start the release check. Please retry.");
+        return;
+    }
     start_action(binding->app, action->title, action->impact, action->privileged,
                  action->changes, count, action->args);
 }
@@ -2032,7 +2091,6 @@ static void input_action_clicked(GtkButton *button, gpointer data)
     const char *second = binding->second != NULL ? gtk_editable_get_text(binding->second) : NULL;
     const char *args[5] = {NULL};
     const char *title = "Review change";
-    gboolean changes = TRUE;
     gsize count = 0;
     g_autofree gchar *impact = NULL;
     switch (binding->input_action) {
@@ -2056,13 +2114,8 @@ static void input_action_clicked(GtkButton *button, gpointer data)
         impact = g_strdup_printf("Unmask, enable and start %s and its related activation units. Granting firewall access is a separate decision.", units[index]);
         break;
     }
-    case INPUT_BACKUP_SHOW:
-        args[0] = "backup-show"; args[1] = first; count = 2;
-        title = "Inspect backup transaction";
-        changes = FALSE;
-        break;
     }
-    start_action(binding->app, title, impact, TRUE, changes, count, args);
+    start_action(binding->app, title, impact, TRUE, TRUE, count, args);
 }
 
 static void update_actions(App *app)
@@ -2070,6 +2123,7 @@ static void update_actions(App *app)
     gboolean enabled = administrator_ready(app) && app->operation == NULL && app->preview == NULL && app->usb_prompt == NULL && !app->smoke_test;
     for (guint i = 0; i < app->operation_widgets->len; i++)
         gtk_widget_set_sensitive(g_ptr_array_index(app->operation_widgets, i), enabled);
+    if (app->history != NULL) gtk_widget_set_sensitive(GTK_WIDGET(app->history), enabled);
     if (app->usb_devices != NULL) gtk_widget_set_sensitive(GTK_WIDGET(app->usb_devices), enabled);
     if (app->usb_saved != NULL) gtk_widget_set_sensitive(GTK_WIDGET(app->usb_saved), enabled);
     access_update_actions(app, enabled);
@@ -2281,7 +2335,7 @@ static gboolean about_link(AdwAboutWindow *window, const char *uri, gpointer dat
     App *app = data;
     gtk_window_close(GTK_WINDOW(window));
     if (administrator_ready(app)) {
-        select_page(app, "recovery");
+        gtk_window_present(app->updates_window);
         gtk_widget_grab_focus(app->update_check);
     }
     return TRUE;
@@ -2612,7 +2666,8 @@ static GtkWidget *status_row(App *app, const char *section, const char *key, con
     else if (g_str_equal(key, "usb") && app->overview_rows == 0) action = "Review device";
     else if (g_str_equal(key, "services") && app->overview_rows == 0) action = "View services";
     else if (g_str_equal(key, "monitor")) action = "View monitoring";
-    else if (g_str_equal(key, "disk_encryption") || g_str_equal(key, "containers") || g_str_equal(key, "forwarding"))
+    else if (g_str_equal(key, "disk_encryption") || g_str_equal(key, "containers") || g_str_equal(key, "forwarding") ||
+             g_str_equal(key, "secure_boot") || g_str_equal(key, "thunderbolt"))
         action = "Review";
     if (action != NULL) {
         GtkWidget *review = gtk_button_new_with_label(action);
@@ -2681,7 +2736,11 @@ static void update_status_row(StatusRow *row, JsonObject *root)
     }
     if (g_str_equal(state, "active") && g_str_equal(row->key, "disk_encryption")) label = "Encryption detected";
     if (g_str_equal(state, "active") && g_str_equal(row->key, "containers")) label = "Bindings inspected";
-    if (g_str_equal(state, "unknown") && g_str_equal(row->key, "forwarding")) label = "Review routing";
+    if (g_str_equal(row->key, "forwarding") && boolean_member(data, "context_only")) {
+        label = "Network context";
+        icon = "dialog-information-symbolic";
+        row->issue = FALSE;
+    }
     if (repairs) {
         if (g_str_equal(state, "active")) label = "Up to date";
         else if (g_str_equal(state, "partial")) label = "Repair available";
@@ -2697,7 +2756,7 @@ static void update_status_row(StatusRow *row, JsonObject *root)
     gtk_widget_add_css_class(GTK_WIDGET(row->badge), css);
     gtk_widget_add_css_class(GTK_WIDGET(row->icon), css);
     const char *summary = string_member(data, "summary", repairs ?
-        "System repairs have not been inspected yet. Select Repair system to review known retired settings." :
+        "Refresh to check for retired settings." :
         "No recent verified observation. Check the status service or run an inspection.");
     g_autofree gchar *safe = octoshield_text_sanitize(summary, -1);
     JsonObject *profiles = object_member(root, "profiles");
@@ -3147,12 +3206,6 @@ static void render_usb_status(App *app, JsonObject *usb)
     show_usb_devices(app, app->usb_cache_valid ? devices : NULL);
 }
 
-static const struct { const char *key; const char *title; const char *short_name; } main_checks[] = {
-    {"firewall", "Network firewall", "Firewall"}, {"usb", "USB authorization", "USB"},
-    {"network", "Connection privacy", "Network"}, {"services", "Listening services", "Services"},
-    {"monitor", "Monitoring", "Monitoring"}
-};
-
 static void overview_issues(App *app)
 {
     if (app->overview_issues == NULL) return;
@@ -3166,12 +3219,88 @@ static void overview_issues(App *app)
     gtk_widget_set_visible(GTK_WIDGET(app->overview_issues), app->cache_valid);
 }
 
+static void monitoring_choice(GtkWidget *button, const char *state, const char *enable, const char *disable)
+{
+    Binding *binding = g_object_get_data(G_OBJECT(button), "binding");
+    gboolean active = g_str_equal(state, "active");
+    binding->action = find_action(active ? disable : enable);
+    gtk_button_set_label(GTK_BUTTON(button), active ? "Disable…" : "Enable…");
+    gtk_widget_set_visible(button, active || g_str_equal(state, "inactive"));
+}
+
+static void desktop_preference(App *app, const char *state)
+{
+    gboolean enabled = g_str_equal(state, "enabled") || g_str_equal(state, "enabled-runtime");
+    gboolean disabled = g_str_equal(state, "disabled");
+    adw_action_row_set_subtitle(app->notify_state, enabled ? "Enabled for this user" : disabled ?
+                       "Disabled for this user" : "Desktop preference unavailable. Inspect the user service.");
+    monitoring_choice(app->notify_toggle, enabled ? "active" : disabled ? "inactive" : "unknown",
+                      "notify-enable", "notify-disable");
+}
+
+static void desktop_preference_ready(GObject *bus, GAsyncResult *result, gpointer data)
+{
+    App *app = data;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(bus), result, NULL);
+    app->notify_reading = FALSE;
+    if (app->shutting_down || !administrator_ready(app)) return;
+    const char *state = "";
+    if (reply) g_variant_get(reply, "(&s)", &state);
+    desktop_preference(app, state);
+}
+
+static void read_desktop_preference(App *app)
+{
+    if (app->notify_reading || !app->auth_required || !administrator_ready(app) || app->shutting_down) return;
+    GDBusConnection *bus = g_application_get_dbus_connection(G_APPLICATION(app->application));
+    if (!bus) return;
+    app->notify_reading = TRUE;
+    g_dbus_connection_call(bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager", "GetUnitFileState",
+        g_variant_new("(s)", "octoshield-notify.service"), G_VARIANT_TYPE("(s)"),
+        G_DBUS_CALL_FLAGS_NONE, 3000, NULL, desktop_preference_ready, app);
+}
+
+static void show_monitoring(App *app, JsonObject *root)
+{
+    if (!app->collector_toggle) return;
+    JsonObject *monitor = object_member(object_member(root, "controls"), "monitor");
+    JsonObject *heartbeat = object_member(root, "monitoring");
+    const char *state = string_member(monitor, "state", "unknown");
+    const char *profile = string_member(object_member(object_member(root, "profiles"), "assignments"), "monitor", NULL);
+    g_autofree gchar *summary = g_strdup_printf("%s%s%s", profile ? profile : "", profile ? " · " : "",
+        string_member(monitor, "summary", "Collector status unavailable. Inspect the service."));
+    adw_action_row_set_subtitle(app->collector_state, summary);
+    if (boolean_member_valid(heartbeat, "running"))
+        state = boolean_member(heartbeat, "running") ? "active" : "inactive";
+    monitoring_choice(app->collector_toggle, state, "monitor", "monitor-disable");
+    gint64 when = 0;
+    const char *firewall = string_member(heartbeat, "firewall", NULL);
+    const char *auth = string_member(heartbeat, "auth", NULL);
+    const char *usb = string_member(heartbeat, "usb", NULL);
+    g_autoptr(GDateTime) observed = heartbeat && session_integer(heartbeat, "checked_at", &when) && when > 0 ?
+        g_date_time_new_from_unix_local(when) : NULL;
+    if (observed && firewall && auth && usb) {
+        g_autofree gchar *stamp = g_date_time_format(observed, "%x %X");
+        g_autofree gchar *counts = g_strdup_printf("Firewall %s  ·  Authentication %s  ·  USB %s\nObserved %s", firewall, auth, usb, stamp);
+        gtk_label_set_text(app->monitor_counts, counts);
+    } else gtk_label_set_text(app->monitor_counts, "Current alert counts unavailable.");
+    if (g_strcmp0(gtk_stack_get_visible_child_name(app->pages), "monitoring") == 0)
+        read_desktop_preference(app);
+}
+
 static void render_status(App *app, JsonObject *root)
 {
     if (app->status_rows == NULL) return;
     app->cache_valid = root != NULL;
+    show_monitoring(app, root);
     for (guint i = 0; i < app->status_rows->len; i++)
         update_status_row(g_ptr_array_index(app->status_rows, i), root);
+    JsonObject *repairs = object_member(object_member(root, "recovery"), "repairs");
+    gboolean repair_available = g_str_equal(string_member(repairs, "state", ""), "partial") &&
+        g_utf8_strlen(string_member(repairs, "summary", ""), -1) > 0 && strlen(string_member(repairs, "summary", "")) <= 1024;
+    gtk_widget_set_visible(app->repair_action, repair_available);
+    gtk_widget_set_visible(app->repair_group, repair_available || g_str_equal(string_member(repairs, "state", ""), "unknown"));
     JsonObject *profiles = object_member(root, "profiles");
     update_catalog(app, array_member(profiles, "catalog"));
     const char *firewall = string_member(object_member(profiles, "assignments"), "firewall", NULL);
@@ -3218,7 +3347,17 @@ static void render_status(App *app, JsonObject *root)
         const char *outcome = string_member(steps, key, NULL);
         const char *override = string_member(overrides, key, NULL);
         const char *result = string_member(object_member(results, key), "status", "");
-        incomplete |= g_str_equal(result, "failed") || g_str_equal(result, "pending") || g_str_equal(result, "applying");
+        gboolean pending = g_str_equal(result, "failed") || g_str_equal(result, "pending") ||
+            g_str_equal(result, "applying") || (outcome && !g_str_equal(outcome, "verified"));
+        incomplete |= pending;
+        gtk_widget_set_visible(GTK_WIDGET(app->unfinished_rows[i]), pending);
+        const char *assignment = string_member(assignments, key, "unknown");
+        g_autofree gchar *effect = g_strdup_printf("Assigned to %s. %s", assignment, main_checks[i].effect);
+        adw_action_row_set_subtitle(app->restore_rows[i], effect);
+        const char *reason = string_member(object_member(results, key), "message", "");
+        g_autofree gchar *detail = g_strdup_printf("%s · %s. %s", assignment, outcome ? outcome : result, reason);
+        g_autofree gchar *safe = octoshield_text_sanitize(detail, -1);
+        adw_action_row_set_subtitle(app->unfinished_rows[i], safe);
         if (outcome != NULL) g_string_append_printf(summary, "%s %s. ", name, outcome);
         if (override != NULL) g_string_append_printf(mixed, "%s%s · %s", mixed->len ? ", " : "", name, override);
     }
@@ -3232,6 +3371,7 @@ static void render_status(App *app, JsonObject *root)
     else if (first) g_string_append(summary, "Choose a profile to configure your protections.");
     if (active != NULL && mixed->len)
         g_string_append_printf(summary, "%sOverrides: %s", summary->len ? "\n" : "", mixed->str);
+    gtk_widget_set_visible(app->unfinished, incomplete);
     gtk_label_set_text(app->overview_title, title);
     gtk_label_set_text(app->overview_summary, summary->str);
     gtk_widget_set_visible(GTK_WIDGET(app->overview_summary), summary->len > 0);
@@ -3346,8 +3486,7 @@ static void refresh_clicked(GtkButton *button, gpointer data)
     if (g_strcmp0(page, "office") == 0) access_refresh_clicked(button, app);
     else if (g_strcmp0(page, "privacy") == 0) connections_refresh_clicked(button, app);
     else if (g_strcmp0(page, "diagnostics") == 0 && app->diagnostics_topic != NULL) {
-        const char *args[] = {"diagnostics", "show", app->diagnostics_topic};
-        start_action_full(app, "Review protection details", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, TRUE);
+        inspect_diagnostics(app, app->diagnostics_topic, 0, NULL);
     } else {
         const char *args[] = {"inspect"};
         start_action_full(app, "Check protections", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, TRUE);
@@ -3371,6 +3510,9 @@ static void handle_data_log(App *app, const char *text)
     if (!JSON_NODE_HOLDS_OBJECT(node)) return;
     JsonObject *root = json_node_get_object(node);
     const char *kind = string_member(root, "kind", "");
+    if (app->operation->inspection == ACTIVITY_INSPECTION && g_str_equal(kind, "activity")) {
+        app->operation->data_seen = show_activity(app, root); return;
+    }
     if (app->operation->inspection == USB_SAVED_INSPECTION && g_str_equal(kind, "usb")) {
         app->operation->data_seen = show_usb_saved(app, root); return;
     }
@@ -3386,16 +3528,22 @@ static void handle_data_log(App *app, const char *text)
     if (g_str_equal(app->operation->title, "Review container local access") && g_str_equal(kind, "container-plan")) {
         app->operation->data_seen = show_container_plan(app, root); return;
     }
-    if (g_str_equal(app->operation->title, "Check for OctoShield updates")) {
-        const char *current = string_member(root, "current", "unknown");
-        const char *latest = string_member(root, "latest", "unknown");
+    if (app->operation->checking_release) {
+        const char *latest = string_member(root, "latest", "");
+        const char *platform = string_member(root, "platform", "");
         const char *message = string_member(root, "message", "Unable to determine the latest package.");
-        g_autofree gchar *label = g_strdup_printf("Installed %s · latest %s\n%s", current, latest, message);
-        gtk_label_set_text(app->update_status, label);
-        const char *url = string_member(root, "download_url", "");
-        if (!g_str_has_prefix(url, "https://github.com/octoleo/octoshield/releases/download/v"))
-            url = "https://github.com/octoleo/octoshield/releases/latest";
-        gtk_link_button_set_uri(app->update_link, url);
+        g_autofree gchar *label = *latest ? g_strdup_printf("Latest version %s\n%s", latest, message) : g_strdup(message);
+        release_reset(app, label);
+        if (boolean_member(root, "available") && g_str_equal(string_member(root, "status", ""), "available") &&
+            (g_str_equal(platform, "ubuntu24.04/amd64") || g_str_equal(platform, "ubuntu26.04/amd64")) &&
+            g_regex_match_simple("^[0-9]+[.][0-9]+[.][0-9]+\\z", latest, 0, 0)) {
+            g_autofree gchar *url = g_strdup_printf("https://github.com/octoleo/octoshield/releases/download/v%s/octoshield_%s_%.11s_amd64.deb",
+                                                    latest, latest, platform);
+            if (g_str_equal(url, string_member(root, "download_url", ""))) {
+                gtk_link_button_set_uri(app->update_link, url);
+                gtk_button_set_label(GTK_BUTTON(app->update_link), "Download Debian package");
+            }
+        }
         app->operation->data_seen = TRUE;
     } else if (g_str_equal(app->operation->title, "Inspect profile configuration")) {
         const char *id = string_member(root, "id", NULL);
@@ -3819,7 +3967,7 @@ static void build_protections(App *app)
         group_add(group, action_row(app, baseline[i][0], "Activate", baseline[i][2]));
     }
     group = group_new(page, "Your GNOME session", "Desktop settings are changed as your normal user and have their own private baseline.");
-    group_add(group, action_row(app, "desktop-apply", "Activate", "system-lock-screen-symbolic"));
+    group_add(group, action_row(app, "desktop-apply", "Review…", "system-lock-screen-symbolic"));
     group_add(group, action_row(app, "desktop-status", "Inspect", "dialog-information-symbolic"));
     group_add(group, action_row(app, "desktop-restore", "Restore…", "edit-undo-symbolic"));
     GtkWidget *accounts = gtk_button_new_with_label("Open Accounts");
@@ -4111,6 +4259,9 @@ static gboolean refresh_private(gpointer data)
     } else if (resource == 2U) {
         const char *args[] = {"connections", "list"};
         start_action_full(app, "Refresh connections", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, automatic);
+    } else if (resource == ACTIVITY_INSPECTION) {
+        const char *args[] = {"backups"};
+        start_action_full(app, "Refresh activity", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, automatic);
     } else if (resource == USB_SAVED_INSPECTION) {
         const char *args[] = {"usb", "saved"};
         start_action_full(app, "Check remembered USB devices", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, automatic);
@@ -4174,7 +4325,16 @@ static void focus_reviewed_row(App *app)
             }
         }
     } else if (g_str_equal(topic, "firewall") && g_strcmp0(page, "office") == 0) {
-        if (app->access_ready) target = gtk_widget_get_first_child(GTK_WIDGET(app->access_rules));
+        if (*app->alert_token) {
+            for (GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(app->access_rules)); row; row = gtk_widget_get_next_sibling(row)) {
+                AccessRule *rule = g_object_get_data(G_OBJECT(row), "access-rule");
+                if (!rule) continue;
+                g_autofree gchar *key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, string_member(rule->rule, "id", ""), -1);
+                if (g_str_equal(key, app->alert_token)) { target = row; break; }
+            }
+            *app->alert_token = 0;
+            if (!target) toast(app, "The affected permission is no longer in the verified list. Review the current firewall.");
+        } else if (app->access_ready) target = gtk_widget_get_first_child(GTK_WIDGET(app->access_rules));
         else if (app->access_can_reconcile) target = GTK_WIDGET(app->access_reconcile);
         else if (gtk_widget_get_visible(GTK_WIDGET(app->access_last_change))) target = GTK_WIDGET(app->access_last_change);
         if (target == NULL) target = GTK_WIDGET(app->access_profile);
@@ -4227,8 +4387,6 @@ static void focus_reviewed_row(App *app)
         }
     } else if (g_str_equal(topic, "diagnostics") && g_strcmp0(page, "diagnostics") == 0) {
         target = gtk_widget_get_first_child(GTK_WIDGET(app->diagnostics_findings));
-        for (GtkWidget *row = target; row != NULL; row = gtk_widget_get_next_sibling(row))
-            if (g_object_get_data(G_OBJECT(row), "needs-review") != NULL) { target = row; break; }
     }
     if (target == NULL) return;
     for (GtkWidget *widget = target; widget != NULL; widget = gtk_widget_get_parent(widget)) {
@@ -4257,7 +4415,7 @@ static void review_status_clicked(GtkButton *button, gpointer data)
         }
         app->review_focus = topic;
         access_refresh_clicked(NULL, app);
-    } else if (g_str_equal(topic, "network") && !g_object_get_data(G_OBJECT(button), "inspect-network")) {
+    } else if (g_str_equal(topic, "network")) {
         select_page(app, "privacy");
         app->review_focus = topic;
         connections_refresh_clicked(NULL, app);
@@ -4267,14 +4425,31 @@ static void review_status_clicked(GtkButton *button, gpointer data)
         app->review_focus = topic;
         focus_reviewed_row(app);
     } else {
-        const char *args[] = {"diagnostics", "show", topic};
-        select_page(app, "diagnostics");
-        app->review_focus = "diagnostics";
-        app->diagnostics_topic = topic;
-        gtk_label_set_text(app->diagnostics_summary, "Inspecting current evidence and configuration sources…");
-        clear_list(app->diagnostics_findings);
-        start_action_full(app, "Review protection details", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, TRUE);
+        inspect_diagnostics(app, topic, 0, NULL);
     }
+}
+
+static void inspect_diagnostics(App *app, const char *topic, guint offset, const char *target)
+{
+    if (!topic || !administrator_ready(app) || app->operation || app->preview) return;
+    g_autofree gchar *number = g_strdup_printf("%u", offset);
+    const char *args[] = {"diagnostics", "show", topic, number, target};
+    select_page(app, "diagnostics");
+    app->review_focus = "diagnostics";
+    app->diagnostics_topic = topic;
+    app->container_apply = NULL;
+    g_clear_pointer(&app->container_plan, json_object_unref);
+    gtk_label_set_text(app->diagnostics_title, "Checking current evidence…");
+    gtk_label_set_text(app->diagnostics_summary, "");
+    clear_list(app->diagnostics_findings);
+    start_action_full(app, "Review protection details", NULL, TRUE, FALSE, target ? 5 : offset ? 4 : 3, args, TRUE);
+}
+
+static void diagnostics_more_clicked(GtkButton *button, gpointer data)
+{
+    App *app = data;
+    guint offset = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "offset"));
+    inspect_diagnostics(app, app->diagnostics_topic, offset, NULL);
 }
 
 static GtkWidget *managed_button(App *app, const char *label, GCallback callback)
@@ -5016,6 +5191,15 @@ static gboolean show_container_plan(App *app, JsonObject *root)
     const char *id = string_member(root, "id", "");
     const char *token = string_member(root, "token", "");
     if (!g_regex_match_simple("^[a-f0-9]{64}$", id, 0, 0) || !g_regex_match_simple("^[a-f0-9]{64}$", token, 0, 0)) return FALSE;
+    static const char *const bindings[][2] = {{"current", "Current host bindings"}, {"proposed", "Proposed host bindings"}};
+    for (guint i = 0; i < G_N_ELEMENTS(bindings); i++) {
+        JsonArray *items = array_member(root, bindings[i][0]);
+        if (!items || !json_array_get_length(items) || json_array_get_length(items) > 64) return FALSE;
+        for (guint j = 0; j < json_array_get_length(items); j++) {
+            JsonNode *node = json_array_get_element(items, j);
+            if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING || !*json_node_get_string(node)) return FALSE;
+        }
+    }
     g_clear_pointer(&app->container_plan, json_object_unref);
     app->container_plan = json_object_ref(root);
     clear_list(app->diagnostics_findings);
@@ -5024,41 +5208,30 @@ static gboolean show_container_plan(App *app, JsonObject *root)
     gtk_label_set_text(app->diagnostics_title, title); gtk_label_set_text(app->diagnostics_summary, summary);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_set_margin_top(box, 16); gtk_widget_set_margin_bottom(box, 16); gtk_widget_set_margin_start(box, 16); gtk_widget_set_margin_end(box, 16);
-    static const char *const fields[][2] = {{"service", "Affected service"}, {"override_path", "Local access override"}, {"snapshot_path", "Private recovery snapshot"}, {"command", "Recreation command"}, {"warning", "Before applying"}};
-    for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
-        const char *value = string_member(root, fields[i][0], "");
-        if (*value == '\0') continue;
-        gtk_box_append(GTK_BOX(box), text_label(fields[i][1], "heading"));
-        g_autofree gchar *safe = octoshield_text_sanitize(value, -1);
-        GtkWidget *label = text_label(safe, NULL); gtk_label_set_selectable(GTK_LABEL(label), TRUE); gtk_box_append(GTK_BOX(box), label);
-    }
-    JsonArray *sources = array_member(root, "sources");
-    if (sources != NULL) {
-        gtk_box_append(GTK_BOX(box), text_label("Original Compose files", "heading"));
-        for (guint i = 0; i < MIN(json_array_get_length(sources), 16U); i++) {
-            JsonNode *node = json_array_get_element(sources, i);
-            if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) continue;
-            g_autofree gchar *safe = octoshield_text_sanitize(json_node_get_string(node), -1);
-            GtkWidget *label = text_label(safe, NULL); gtk_label_set_selectable(GTK_LABEL(label), TRUE); gtk_box_append(GTK_BOX(box), label);
-        }
-    }
-    JsonArray *ports = array_member(root, "ports");
-    if (ports != NULL) {
-        gtk_box_append(GTK_BOX(box), text_label("Published ports become local-only", "heading"));
-        for (guint i = 0; i < MIN(json_array_get_length(ports), 64U); i++) {
-            JsonNode *node = json_array_get_element(ports, i);
-            if (!JSON_NODE_HOLDS_OBJECT(node)) continue;
-            JsonObject *port = json_node_get_object(node);
-            JsonNode *target_node = json_object_get_member(port, "target");
-            JsonNode *published_node = json_object_get_member(port, "published");
-            g_autofree gchar *target = target_node != NULL && JSON_NODE_HOLDS_VALUE(target_node) && json_node_get_value_type(target_node) == G_TYPE_INT64 ? g_strdup_printf("%" G_GINT64_FORMAT, json_node_get_int(target_node)) : g_strdup(string_member(port, "target", "?"));
-            g_autofree gchar *published = published_node != NULL && JSON_NODE_HOLDS_VALUE(published_node) && json_node_get_value_type(published_node) == G_TYPE_INT64 ? g_strdup_printf("%" G_GINT64_FORMAT, json_node_get_int(published_node)) : g_strdup(string_member(port, "published", "?"));
-            g_autofree gchar *raw = g_strdup_printf("%s:%s → container port %s/%s", string_member(port, "host_ip", "localhost"), published, target, string_member(port, "protocol", "tcp"));
-            g_autofree gchar *safe = octoshield_text_sanitize(raw, -1);
+    for (guint i = 0; i < G_N_ELEMENTS(bindings); i++) {
+        JsonArray *items = array_member(root, bindings[i][0]);
+        gtk_box_append(GTK_BOX(box), text_label(bindings[i][1], "heading"));
+        for (guint j = 0; j < json_array_get_length(items); j++) {
+            g_autofree gchar *safe = octoshield_text_sanitize(json_array_get_string_element(items, j), -1);
             gtk_box_append(GTK_BOX(box), text_label(safe, NULL));
         }
     }
-    GtkWidget *apply = gtk_button_new_with_label("Review and restrict to this computer");
+    GtkWidget *expander = gtk_expander_new("Configuration and deployment command");
+    GtkWidget *details = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_expander_set_child(GTK_EXPANDER(expander), details);
+    static const char *const fields[][2] = {{"warning", "Before applying"}, {"override_path", "Local access override"}, {"snapshot_path", "Applied configuration"}, {"command", "Future deployment command"}};
+    for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
+        const char *value = string_member(root, fields[i][0], "");
+        if (!*value) continue;
+        GtkBox *section = GTK_BOX(i == 0 ? box : details);
+        gtk_box_append(section, text_label(fields[i][1], "heading"));
+        g_autofree gchar *safe = octoshield_text_sanitize(value, -1);
+        GtkWidget *label = text_label(safe, NULL);
+        gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+        gtk_box_append(section, label);
+    }
+    gtk_box_append(GTK_BOX(box), expander);
+    GtkWidget *apply = gtk_button_new_with_label("Restrict to this computer…");
     app->container_apply = apply;
     gtk_widget_add_css_class(apply, "suggested-action");
     g_signal_connect(apply, "clicked", G_CALLBACK(container_apply_clicked), app);
@@ -5069,12 +5242,24 @@ static gboolean show_container_plan(App *app, JsonObject *root)
 static gboolean show_diagnostics(App *app, JsonObject *root)
 {
     JsonArray *findings = array_member(root, "findings");
-    if (findings == NULL || json_array_get_length(findings) > 256) return FALSE;
+    if (findings == NULL || json_array_get_length(findings) > 20) return FALSE;
+    gint64 offset = 0, total = json_array_get_length(findings), next = 0;
+    if (json_object_has_member(root, "offset") && (!session_integer(root, "offset", &offset) || offset < 0 || offset > 9999)) return FALSE;
+    if (json_object_has_member(root, "total") && (!session_integer(root, "total", &total) || total < 0 || total > 10000)) return FALSE;
+    if (boolean_member(root, "truncated") && (!session_integer(root, "next_offset", &next) ||
+        next <= offset || next >= total || next != offset + json_array_get_length(findings))) return FALSE;
     g_clear_pointer(&app->container_plan, json_object_unref);
     app->container_apply = NULL;
     g_autofree gchar *title = octoshield_text_sanitize(string_member(root, "title", "Protection details"), -1);
     g_autofree gchar *summary = octoshield_text_sanitize(string_member(root, "summary", "Review the observed evidence and next steps."), -1);
-    gtk_label_set_text(app->diagnostics_title, title); gtk_label_set_text(app->diagnostics_summary, summary);
+    gtk_label_set_text(app->diagnostics_title, title);
+    if (offset || next) {
+        g_autofree gchar *range = json_array_get_length(findings) ?
+            g_strdup_printf("%s Showing %u–%u of %u findings.", summary, (guint)offset + 1,
+                            (guint)offset + json_array_get_length(findings), (guint)total) :
+            g_strdup("The inventory has changed. Inspect this area again.");
+        gtk_label_set_text(app->diagnostics_summary, range);
+    } else gtk_label_set_text(app->diagnostics_summary, summary);
     clear_list(app->diagnostics_findings);
     for (guint i = 0; i < json_array_get_length(findings); i++) {
         JsonNode *node = json_array_get_element(findings, i);
@@ -5085,14 +5270,13 @@ static gboolean show_diagnostics(App *app, JsonObject *root)
         g_autofree gchar *heading = octoshield_text_sanitize(string_member(finding, "title", "Observation"), -1);
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), heading);
         const char *state = string_member(finding, "state", "unknown");
-        if (!g_str_equal(state, "active") && !g_str_equal(state, "unsupported"))
-            g_object_set_data(G_OBJECT(row), "needs-review", GINT_TO_POINTER(1));
-        adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(row), g_str_equal(state, "active") ? "Verified within the stated scope" : g_str_equal(state, "partial") ? "Review the indicated exposure" : g_str_equal(state, "unsupported") ? "Not available on this system" : "Inspection limits or further review");
+        adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(row), g_str_equal(string_member(root, "topic", ""), "forwarding") ? "Network context" :
+            g_str_equal(state, "active") ? "Verified within the stated scope" : g_str_equal(state, "partial") ? "Review this difference" : g_str_equal(state, "unsupported") ? "Not available on this system" : "Inspection limits or further review");
         GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
         gtk_widget_set_margin_top(content, 12); gtk_widget_set_margin_bottom(content, 16);
         gtk_widget_set_margin_start(content, 18); gtk_widget_set_margin_end(content, 18);
-        static const char *const fields[] = {"detail", "source", "action"};
-        static const char *const labels[] = {"What was found", "Configuration source", "Next step"};
+        static const char *const fields[] = {"detail", "action"};
+        static const char *const labels[] = {"What was found", "Next step"};
         for (guint j = 0; j < G_N_ELEMENTS(fields); j++) {
             const char *value = string_member(finding, fields[j], "");
             if (*value == '\0') continue;
@@ -5100,6 +5284,15 @@ static gboolean show_diagnostics(App *app, JsonObject *root)
             g_autofree gchar *safe = octoshield_text_sanitize(value, -1);
             GtkWidget *label = text_label(safe, NULL); gtk_label_set_selectable(GTK_LABEL(label), TRUE);
             gtk_box_append(GTK_BOX(content), label);
+        }
+        const char *source = string_member(finding, "source", "");
+        if (*source) {
+            GtkWidget *details = gtk_expander_new("Configuration source");
+            g_autofree gchar *safe = octoshield_text_sanitize(source, -1);
+            GtkWidget *label = text_label(safe, NULL);
+            gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+            gtk_expander_set_child(GTK_EXPANDER(details), label);
+            gtk_box_append(GTK_BOX(content), details);
         }
         const char *id = string_member(finding, "container_id", "");
         if (g_str_equal(string_member(finding, "fix", ""), "localize") && g_regex_match_simple("^[a-f0-9]{64}$", id, 0, 0)) {
@@ -5109,8 +5302,14 @@ static gboolean show_diagnostics(App *app, JsonObject *root)
             gtk_box_append(GTK_BOX(content), button);
         }
         adw_expander_row_add_row(ADW_EXPANDER_ROW(row), content);
-        adw_expander_row_set_expanded(ADW_EXPANDER_ROW(row), json_array_get_length(findings) <= 3);
+        adw_expander_row_set_expanded(ADW_EXPANDER_ROW(row), i == 0);
         gtk_list_box_append(app->diagnostics_findings, row);
+    }
+    if (next || offset) {
+        GtkWidget *more = gtk_button_new_with_label(next ? "Next findings" : "Back to first findings");
+        g_object_set_data(G_OBJECT(more), "offset", GUINT_TO_POINTER((guint)next));
+        g_signal_connect(more, "clicked", G_CALLBACK(diagnostics_more_clicked), app);
+        gtk_list_box_append(app->diagnostics_findings, more);
     }
     return TRUE;
 }
@@ -5118,19 +5317,18 @@ static gboolean show_diagnostics(App *app, JsonObject *root)
 static void build_diagnostics(App *app)
 {
     GtkWidget *page = page_new(app, "diagnostics", "Details & fixes", "Inspect the evidence, locate configuration and review the precise next step. Coverage limits are stated explicitly.");
-    GtkWidget *group = group_new(page, "Inspect an area", "Inspection does not change disk encryption, stop containers or disable forwarding.");
-    static const char *const topics[][2] = {{"disk_encryption", "Storage encryption"}, {"containers", "Docker ports and configuration"}, {"forwarding", "Forwarding and firewall paths"}, {"network", "Connection privacy evidence"}};
-    for (guint i = 0; i < G_N_ELEMENTS(topics); i++) {
-        GtkWidget *button = managed_button(app, "Inspect", G_CALLBACK(review_status_clicked));
-        g_object_set_data(G_OBJECT(button), "topic", (gpointer)topics[i][0]);
-        g_object_set_data(G_OBJECT(button), "inspect-network", GINT_TO_POINTER(1));
-        group_add(group, control_row(topics[i][1], NULL, button));
-    }
     app->diagnostics_title = GTK_LABEL(text_label("Choose an area to inspect", "title-2"));
     app->diagnostics_summary = GTK_LABEL(text_label("Details are read through your unlocked administrator session. Configuration sources are not published in the public status cache.", "dim-label"));
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->diagnostics_title)); gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->diagnostics_summary));
     app->diagnostics_findings = GTK_LIST_BOX(gtk_list_box_new()); gtk_list_box_set_selection_mode(app->diagnostics_findings, GTK_SELECTION_NONE);
     gtk_widget_add_css_class(GTK_WIDGET(app->diagnostics_findings), "boxed-list"); gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->diagnostics_findings));
+    GtkWidget *group = group_new(page, "Inspect an area", "Inspection does not change disk encryption, stop containers or disable forwarding.");
+    static const char *const topics[][2] = {{"disk_encryption", "Storage encryption"}, {"secure_boot", "Secure Boot"}, {"thunderbolt", "Thunderbolt and USB4"}, {"containers", "Docker ports and configuration"}, {"forwarding", "Forwarding and firewall paths"}, {"network", "Connection privacy evidence"}};
+    for (guint i = 0; i < G_N_ELEMENTS(topics); i++) {
+        GtkWidget *button = managed_button(app, "Inspect", G_CALLBACK(review_status_clicked));
+        g_object_set_data(G_OBJECT(button), "topic", (gpointer)topics[i][0]);
+        group_add(group, control_row(topics[i][1], NULL, button));
+    }
 }
 
 static void access_profile_changed(GObject *object, GParamSpec *property, gpointer data)
@@ -5262,47 +5460,131 @@ static void build_office(App *app)
     gtk_box_append(GTK_BOX(service_form), input_button(app, "Enable and start…", INPUT_OFFICE_SERVICE, NULL, NULL, NULL, service));
 }
 
+static void build_updates(App *app)
+{
+    app->updates_window = GTK_WINDOW(gtk_window_new());
+    gtk_window_set_title(app->updates_window, "OctoShield updates");
+    gtk_window_set_transient_for(app->updates_window, app->window);
+    gtk_window_set_destroy_with_parent(app->updates_window, TRUE);
+    gtk_window_set_hide_on_close(app->updates_window, TRUE);
+    gtk_window_set_default_size(app->updates_window, 440, -1);
+    gtk_window_set_titlebar(app->updates_window, gtk_header_bar_new());
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_window_set_child(app->updates_window, box);
+    gtk_widget_set_margin_top(box, 20);
+    gtk_widget_set_margin_bottom(box, 20);
+    gtk_widget_set_margin_start(box, 20);
+    gtk_widget_set_margin_end(box, 20);
+    gtk_box_append(GTK_BOX(box), text_label("Installed version " OCTOSHIELD_VERSION, "title-3"));
+    app->update_status = GTK_LABEL(text_label("", NULL));
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->update_status));
+    app->update_check = action_button(app, "update-check", "Check for updates", FALSE);
+    gtk_box_append(GTK_BOX(box), app->update_check);
+    app->update_link = GTK_LINK_BUTTON(gtk_link_button_new(""));
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->update_link));
+    release_reset(app, "Check the official GitHub release when you choose. Open a downloaded Debian package with Ubuntu’s installer.");
+}
+
 static void build_monitoring(App *app)
 {
-    GtkWidget *page = page_new(app, "monitoring", "Monitoring", "See meaningful activity from existing system security events, with restrained notifications in your GNOME session.");
-    GtkWidget *group = group_new(page, "System event collector", "Collects repeated firewall blocks, trusted authentication failures and USBGuard denials. Passive network sniffing cannot reliably be detected from the laptop.");
-    group_add(group, action_row(app, "monitor", "Enable…", "network-transmit-receive-symbolic"));
+    GtkWidget *page = page_new(app, "monitoring", "Monitoring", "Review the system collector and choose whether to receive alerts in your session.");
+    GtkWidget *group = group_new(page, "System event collector", NULL);
+    app->collector_toggle = action_button(app, "monitor", "Enable…", FALSE);
+    app->collector_state = ADW_ACTION_ROW(control_row("Security event monitoring", NULL, app->collector_toggle));
+    group_add(group, GTK_WIDGET(app->collector_state));
     group_add(group, action_row(app, "monitor-status", "Inspect", "dialog-information-symbolic"));
+    group = group_new(page, "Alerts since the collector started", "Repeated firewall blocks, authentication failures and USBGuard denials can trigger alerts. These counts do not establish a compromise.");
+    app->monitor_counts = GTK_LABEL(text_label("", NULL));
+    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->monitor_counts));
     group_add(group, action_row(app, "monitor-logs", "View", "text-x-generic-symbolic"));
-    group_add(group, action_row(app, "monitor-disable", "Disable…", "media-playback-stop-symbolic"));
-    group = group_new(page, "Your desktop notifications", "Enable the system collector first, then enable notifications for this user. Check GNOME's notification settings if alerts are hidden.");
-    group_add(group, action_row(app, "notify-enable", "Enable…", "preferences-system-notifications-symbolic"));
+    group = group_new(page, "Your desktop notifications", "GNOME notification settings and Do Not Disturb can affect delivery. Device approval prompts are separate.");
+    app->notify_toggle = action_button(app, "notify-enable", "Enable…", FALSE);
+    app->notify_state = ADW_ACTION_ROW(control_row("Desktop alerts", NULL, app->notify_toggle));
+    group_add(group, GTK_WIDGET(app->notify_state));
     group_add(group, action_row(app, "notify-status", "Inspect", "dialog-information-symbolic"));
-    group_add(group, action_row(app, "notify-disable", "Disable…", "notifications-disabled-symbolic"));
-    gtk_box_append(GTK_BOX(page), text_label("An alert describes observed events, not proof of compromise. If activity is unexpected, inspect it and consider disconnecting Wi-Fi or Ethernet while you investigate.", "dim-label"));
+    desktop_preference(app, "");
+    show_monitoring(app, NULL);
+}
+
+static void activity_open(GtkButton *button, gpointer data)
+{
+    const char *args[] = {"backup-show", g_object_get_data(G_OBJECT(button), "transaction")};
+    start_action(data, "Inspect change record", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args);
+}
+
+static gboolean show_activity(App *app, JsonObject *root)
+{
+    JsonArray *records = array_member(root, "records");
+    if (!records || json_array_get_length(records) > 50 || !boolean_member_valid(root, "incomplete")) return FALSE;
+    clear_list(app->history);
+    for (guint i = 0; i < json_array_get_length(records); i++) {
+        JsonNode *node = json_array_get_element(records, i);
+        JsonObject *record = JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+        const char *id = string_member(record, "id", "");
+        const char *action = string_member(record, "action", "");
+        const char *outcome = string_member(record, "outcome", "");
+        const char *args[] = {"backup-show", id};
+        g_auto(GStrv) checked = octoshield_action_argv(TRUE, G_N_ELEMENTS(args), args, NULL);
+        if (!checked || !*action || strlen(action) > 210 || !*outcome || strlen(outcome) > 64) {
+            clear_list(app->history);
+            return FALSE;
+        }
+        g_autofree gchar *title = octoshield_text_sanitize(action, -1);
+        title[0] = g_ascii_toupper(title[0]);
+        g_autofree gchar *result = octoshield_text_sanitize(outcome, -1);
+        g_autofree gchar *summary = g_strdup_printf("%.4s-%.2s-%.2s  %.2s:%.2s:%.2s UTC · %s",
+            id, id + 4, id + 6, id + 9, id + 11, id + 13, result);
+        GtkWidget *open = gtk_button_new_with_label("Inspect");
+        g_object_set_data_full(G_OBJECT(open), "transaction", g_strdup(id), g_free);
+        g_signal_connect(open, "clicked", G_CALLBACK(activity_open), app);
+        gtk_list_box_append(app->history, control_row(title, summary, open));
+    }
+    gtk_label_set_text(app->history_note, boolean_member(root, "incomplete") ?
+        "Some records are older than the latest 50 or could not be verified. Only verified records appear here." :
+        json_array_get_length(records) ? "Newest first. Records show what happened. Original settings are restored separately." :
+        "No system changes have been recorded.");
+    return TRUE;
 }
 
 static void build_recovery(App *app)
 {
-    GtkWidget *page = page_new(app, "recovery", "Recovery & updates", "Restore recorded settings with an explicit preview. Updates install over the existing Debian package and retain your saved configuration.");
-    GtkWidget *group = group_new(page, "System repairs", "Inspect known retired OctoShield settings and review exact changes before they run through this administrator session.");
-    group_add(group, status_row(app, "recovery", "repairs", "Known retired settings"));
-    group_add(group, action_row(app, "repair", "Review…", "preferences-system-symbolic"));
-    group = group_new(page, "Restore system settings", "Restore the baseline recorded before profile management. The helper previews changes and reports any incomplete recovery.");
-    group_add(group, control_row("Previous system settings", NULL, profile_button(app, "Restore…", PROFILE_RESTORE, NULL, NULL)));
-    group = group_new(page, "OctoShield updates", "Download the Debian package for your Ubuntu version, then open it with the system installer. Administrator authentication is handled by the package manager.");
-    app->update_check = action_button(app, "update-check", "Check for updates", FALSE);
-    group_add(group, control_row("Installed version " OCTOSHIELD_VERSION, NULL, app->update_check));
-    app->update_status = GTK_LABEL(text_label("Installed " OCTOSHIELD_VERSION ". Check when you are ready; opening this app does not contact the repository.", "dim-label"));
-    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->update_status));
-    app->update_link = GTK_LINK_BUTTON(gtk_link_button_new_with_label("https://github.com/octoleo/octoshield/releases/latest", "Download the latest Debian package"));
-    gtk_widget_set_halign(GTK_WIDGET(app->update_link), GTK_ALIGN_START);
-    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->update_link));
-    group = group_new(page, "Recovery information", "System configuration backups remain administrator-only. The detail view shows a transaction's action record, not stored configuration secrets.");
+    GtkWidget *page = page_new(app, "recovery", "Recovery", "Inspect previous changes and review what would be restored.");
+    app->unfinished = group_new(page, "Incomplete operations", "Check the affected protection before retrying or restoring it.");
+    gtk_widget_set_visible(app->unfinished, FALSE);
+    GtkWidget *group = group_new(page, "Restore original settings",
+        "Restore one protection to its state before OctoShield managed it. Missing or conflicting baselines require review.");
+    for (guint i = 0; i < G_N_ELEMENTS(main_checks); i++) {
+        const char *key = main_checks[i].key;
+        GtkWidget *review = managed_button(app, "Review", G_CALLBACK(review_status_clicked));
+        g_object_set_data(G_OBJECT(review), "topic", (gpointer)key);
+        app->unfinished_rows[i] = ADW_ACTION_ROW(control_row(main_checks[i].title, NULL, review));
+        group_add(app->unfinished, GTK_WIDGET(app->unfinished_rows[i]));
+        GtkWidget *restore = profile_button(app, "Restore…", PROFILE_RESTORE, NULL, key);
+        app->restore_rows[i] = ADW_ACTION_ROW(control_row(main_checks[i].title, main_checks[i].effect, restore));
+        group_add(group, GTK_WIDGET(app->restore_rows[i]));
+    }
+    app->repair_group = group_new(page, "Retired settings", NULL);
+    group_add(app->repair_group, status_row(app, "recovery", "repairs", "Previous sudo timeout"));
+    app->repair_action = action_row(app, "repair", "Review…", "preferences-system-symbolic");
+    group_add(app->repair_group, app->repair_action);
+    gtk_widget_set_visible(app->repair_group, FALSE);
+    gtk_widget_set_visible(app->repair_action, FALSE);
+
+    group = group_new(page, "Activity", "Private system records. A log entry alone cannot restore settings.");
+    adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), action_button(app, "backups", "Refresh", FALSE));
+    app->history_note = GTK_LABEL(text_label("Refresh to inspect recent changes.", "dim-label"));
+    group_add(group, GTK_WIDGET(app->history_note));
+    app->history = GTK_LIST_BOX(gtk_list_box_new());
+    gtk_list_box_set_selection_mode(app->history, GTK_SELECTION_NONE);
+    gtk_widget_add_css_class(GTK_WIDGET(app->history), "boxed-list");
+    group_add(group, GTK_WIDGET(app->history));
+
+    group = group_new(page, "Recovery information", "Desktop preferences have their own private restore action in Profiles & protection.");
     group_add(group, action_row(app, "status", "Inspect", "dialog-information-symbolic"));
     group_add(group, action_row(app, "recovery", "Read", "help-browser-symbolic"));
-    group_add(group, action_row(app, "backups", "List", "document-open-recent-symbolic"));
-    GtkWidget *transaction = input_row(group, "Backup transaction ID · copy from the backup list");
-    app->backup_transaction = GTK_EDITABLE(transaction);
-    gtk_box_append(GTK_BOX(page), input_button(app, "Inspect transaction", INPUT_BACKUP_SHOW, transaction, NULL, NULL, NULL));
-    group = group_new(page, "Restore your desktop baseline", "This restores the original recorded GNOME preferences; use Access & exceptions for narrow system exceptions.");
-    group_add(group, action_row(app, "desktop-restore", "Restore…", "edit-undo-symbolic"));
-    gtk_box_append(GTK_BOX(page), text_label("If a system operation fails after an earlier step completed, some changes may already be in effect. Keep the operation details and inspect the recorded transaction before retrying or recovering.", "dim-label"));
+    group = group_new(page, "Restore all managed protections", "This can reduce protection. If a step fails, earlier changes may remain in effect.");
+    group_add(group, control_row("Original system settings", "Excludes GNOME preferences, Ubuntu updates and AppArmor.",
+        profile_button(app, "Restore all…", PROFILE_RESTORE, NULL, NULL)));
 }
 
 static void navigation_activated(GtkListBox *list, GtkListBoxRow *row, gpointer data)
@@ -5333,10 +5615,15 @@ static void navigation_selected(GtkListBox *list, GtkListBoxRow *row, gpointer d
     GtkStackPage *current = gtk_stack_get_page(app->pages, gtk_stack_get_visible_child(app->pages));
     adw_window_title_set_title(app->page_title, gtk_stack_page_get_title(current));
     if (changed) navigation_activated(list, row, app);
+    if (g_str_equal(page, "monitoring")) read_desktop_preference(app);
     if (app->auth_required && administrator_ready(app)) {
         if (g_str_equal(page, "office")) ensure_private_refresh(app, 3U);
         else if (g_str_equal(page, "privacy")) ensure_private_refresh(app, 2U);
         else if (changed && g_str_equal(page, "usb")) request_usb_saved(app);
+        else if (changed && g_str_equal(page, "recovery")) {
+            app->private_refresh |= ACTIVITY_INSPECTION;
+            update_actions(app);
+        }
     }
 }
 
@@ -5707,6 +5994,7 @@ static void activate(GApplication *application, gpointer data)
     build_office(app);
     build_privacy(app);
     build_diagnostics(app);
+    build_updates(app);
     build_monitoring(app);
     build_recovery(app);
     adw_overlay_split_view_set_sidebar(app->split, build_sidebar(app));
@@ -5765,15 +6053,55 @@ static void activate(GApplication *application, gpointer data)
         g_timeout_add(700, smoke_finished, app);
 }
 
+static const char *notification_topic(int argc, char **argv)
+{
+    static const char *const topics[] = {"firewall","usb","network","services","monitor","updates","apparmor","containers"};
+    if ((argc != 3 && argc != 4) || !g_str_equal(argv[1], "--review")) return NULL;
+    if (argc == 4 && ((!g_str_equal(argv[2], "firewall") && !g_str_equal(argv[2], "containers")) ||
+                      strlen(argv[3]) != 64 || strspn(argv[3], "0123456789abcdef") != 64)) return NULL;
+    for (guint i = 0; i < G_N_ELEMENTS(topics); i++)
+        if (g_str_equal(argv[2], topics[i])) return topics[i];
+    return NULL;
+}
+
+/* Alerts can request only an existing read-only review after normal unlock. */
+static void review_notification(App *app)
+{
+    const char *topic = app->alert_topic;
+    if (!topic || !administrator_ready(app) || app->shutting_down || app->operation || app->preview || app->usb_prompt) return;
+    app->alert_topic = NULL;
+    if (g_str_equal(topic, "containers")) {
+        inspect_diagnostics(app, topic, 0, *app->alert_token ? app->alert_token : NULL);
+        *app->alert_token = 0;
+        return;
+    }
+    for (guint i = 0; i < app->status_rows->len; i++) {
+        StatusRow *row = g_ptr_array_index(app->status_rows, i);
+        if (!g_str_equal(row->section, "controls") || !g_str_equal(row->key, topic)) continue;
+        if (row->review) review_status_clicked(row->review, app);
+        else {
+            select_page(app, "protections");
+            if (!gtk_widget_is_ancestor(GTK_WIDGET(row->row), gtk_stack_get_visible_child(app->pages))) continue;
+            gtk_widget_grab_focus(GTK_WIDGET(row->row));
+        }
+        return;
+    }
+}
+
 static int application_command_line(GApplication *application, GApplicationCommandLine *command, gpointer data)
 {
     App *app = data;
     int argc = 0;
     g_auto(GStrv) argv = g_application_command_line_get_arguments(command, &argc);
-    if (argc > 2 || (argc == 2 && !g_str_equal(argv[1], "--usb-review"))) return 2;
+    const char *topic = notification_topic(argc, argv);
+    if (!topic && argc != 1 && !(argc == 2 && g_str_equal(argv[1], "--usb-review"))) return 2;
     if (app->window == NULL) app->usb_review_launch = argc == 2;
     g_application_activate(application);
-    if (argc == 2 && !app->shutting_down && app->usb_automatic) {
+    if (topic && !app->shutting_down) {
+        app->alert_topic = topic;
+        g_strlcpy(app->alert_token, argc == 4 ? argv[3] : "", sizeof app->alert_token);
+        review_notification(app);
+    } else if (argc == 2 && !app->shutting_down && app->usb_automatic) {
         g_autofree gchar *path = g_build_filename(g_get_user_runtime_dir(), "octoshield", "usb-prompts", "pending.json", NULL);
         usb_requested_keys(app, path);
         maybe_prompt_usb(app);
@@ -5789,13 +6117,13 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc == 2 && g_str_equal(argv[1], "--help")) {
-        g_print("Usage: octoshield-gtk [--version | --usb-review | --smoke-test]\n\nOpen OctoShield in your normal GNOME user session.\n--smoke-test opens a read-only window briefly for display tests.\n");
+        g_print("Usage: octoshield-gtk [--version | --usb-review | --review TOPIC [TOKEN] | --smoke-test]\n\nOpen OctoShield in your normal GNOME user session.\n--smoke-test opens a read-only window briefly for display tests.\n");
         return 0;
     }
     if (argc == 2 && g_str_equal(argv[1], "--smoke-test")) {
         smoke_test = TRUE;
         argc = 1;
-    } else if (argc != 1 && !(argc == 2 && g_str_equal(argv[1], "--usb-review"))) {
+    } else if (argc != 1 && !(argc == 2 && g_str_equal(argv[1], "--usb-review")) && !notification_topic(argc, argv)) {
         g_printerr("Unknown argument. Run octoshield-gtk --help.\n");
         return 2;
     }
