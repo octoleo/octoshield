@@ -61,6 +61,8 @@ usb::_identity() {
     local text=$1 token key value quoted='^"(([^"\\]|\\.)*)"([[:space:]]|$)' bare='^([^[:space:]"{}]+)' space='^[[:space:]]+'
     local -a tokens=()
     [[ $text =~ ^[1-9][0-9]*:\ (.*)$ ]] && text=${BASH_REMATCH[1]}
+    # Keep the original descriptor bytes for attachment checks, excluding the target.
+    USB_DEVICE_DESCRIPTOR=${text#* }
     while [[ -n $text ]]; do
         if [[ $text =~ $space ]]; then
             text=${text:${#BASH_REMATCH[0]}}
@@ -128,12 +130,13 @@ usb::_identity() {
         esac
         ((i += 1))
     done
-    [[ -n $USB_DEVICE_VID && -n $USB_DEVICE_HASH && -n $USB_DEVICE_PORT ]]
+    [[ -n $USB_DEVICE_VID && -n $USB_DEVICE_HASH && -n $USB_DEVICE_PORT ]] || return 1
+    printf -v USB_DEVICE_RULE 'allow id %s hash "%s" via-port "%s"' "$USB_DEVICE_VID" "$USB_DEVICE_HASH" "$USB_DEVICE_PORT"
 }
 
 usb::_canonical() {
     usb::_identity "$1" || return
-    printf 'allow id %s hash "%s" via-port "%s"\n' "$USB_DEVICE_VID" "$USB_DEVICE_HASH" "$USB_DEVICE_PORT"
+    printf '%s\n' "$USB_DEVICE_RULE"
 }
 
 usb::_policy_valid() {
@@ -221,9 +224,8 @@ usb::_device_deviations() {
         [[ -n $line ]] || continue
         usb::_identity "$line" || return
         [[ $USB_DEVICE_PORT != usb* ]] || continue
-        canonical=$(usb::_canonical "$line") || return
         matches=no
-        grep -Fxq -- "$canonical" <<<"$allowed_rules" && matches=yes
+        grep -Fxq -- "$USB_DEVICE_RULE" <<<"$allowed_rules" && matches=yes
         if [[ ($USB_DEVICE_TARGET == allow && $matches == no) ||
             ($USB_DEVICE_TARGET != allow && $matches == yes) ]]; then
             ((count += 1))
@@ -280,7 +282,7 @@ usb::_safe_to_block() {
 }
 
 usb::_affected() {
-    local devices=$1 policy=$2 line canonical port
+    local devices=$1 policy=$2 line
     while IFS= read -r line; do
         [[ -n $line ]] || continue
         usb::_identity "$line" || {
@@ -288,14 +290,12 @@ usb::_affected() {
             return 1
         }
         [[ $USB_DEVICE_TARGET == allow && $USB_DEVICE_PORT != usb* ]] || continue
-        canonical=$(usb::_canonical "$line") || return
         # Modern profile rules have exactly these three identity attributes.
         # Legacy rules may be more restrictive: treat them conservatively.
-        if ! grep -Fxq -- "$canonical" <<<"$policy"; then
-            port=$USB_DEVICE_PORT
+        if ! grep -Fxq -- "$USB_DEVICE_RULE" <<<"$policy"; then
             core::log 'This currently allowed device may be disconnected by the profile (input, hubs, networking and storage can be affected):'
             printf '%s\n' "$line" | LC_ALL=C sed -n l
-            usb::_safe_to_block "$port" || return
+            usb::_safe_to_block "$USB_DEVICE_PORT" || return
         fi
     done <<<"$devices"
 }
@@ -303,15 +303,14 @@ usb::_affected() {
 # A negative answer skips just this device. An interrupted channel aborts
 # the review. Nothing is written until the complete resulting set is accepted.
 usb::_select_devices() {
-    local name=$1 devices=$2 previous=$3 line rule selected=''
+    local name=$1 devices=$2 previous=$3 line selected=''
     while IFS= read -r line; do
         [[ -n $line ]] || continue
         usb::_identity "$line" || return 1
         [[ $USB_DEVICE_PORT != usb* && $USB_DEVICE_TARGET == allow ]] || continue
-        rule=$(usb::_canonical "$line") || return
         printf '%s\n' "$line" | LC_ALL=C sed -n l || return
         if CORE_PROMPT=usb_include core::confirm "Include this device in USB profile $name? Choose only devices you physically recognize. Skip leaves it out."; then
-            selected+="$rule"$'\n'
+            selected+="$USB_DEVICE_RULE"$'\n'
         elif [[ ${CORE_DECLINED:-false} == true ]]; then
             CORE_DECLINED=false
         else return 3; fi
@@ -549,16 +548,17 @@ usb::_attachment_context() {
     printf '%s:%s\n' "$boot" "$invocation"
 }
 
-usb::_attachment_token() {
-    local id=$1 device=$2 context=${3-} identity digest
-    usb::_validate_id "$id" && [[ $device == "$id: "* ]] || return 1
-    [[ -n $context ]] || context=$(usb::_attachment_context) || return 1
-    usb::_identity "$device" || return 1
-    identity=${device#"$id: "}
-    identity=${identity#* }
-    # Include every validated descriptor, excluding only the allow/block state.
-    digest=$(printf '%s\n%s\n%s\n' "$context" "$id" "$identity" | sha256sum) || return 1
+usb::_token() {
+    local digest
+    digest=$(printf '%s\n' "$@" | sha256sum) || return 1
     printf '%s\n' "${digest%% *}"
+}
+
+usb::_attachment_token() {
+    local id=$1 device=$2 context
+    usb::_validate_id "$id" && [[ $device == "$id: "* ]] || return 1
+    context=$(usb::_attachment_context) && usb::_identity "$device" || return 1
+    usb::_token "$context" "$id" "$USB_DEVICE_DESCRIPTOR"
 }
 
 usb::_approval_matches() {
@@ -624,10 +624,9 @@ usb::devices_json() {
             *' 02:'* | *' 0a:'* | *' e0:'*) category=network ;;
             *' 09:'*) category=hub ;;
         esac
-        canonical=$(usb::_canonical "$line") || return
-        token=$(usb::_attachment_token "$id" "$line" "$context") || return
+        token=$(usb::_token "$context" "$id" "$USB_DEVICE_DESCRIPTOR") || return
         remembered=false
-        grep -Fxq -- "$canonical" <<<"$remembered_rules" && remembered=true
+        grep -Fxq -- "$USB_DEVICE_RULE" <<<"$remembered_rules" && remembered=true
         rows+=$(jq -cn --argjson id "$id" --arg token "$token" --arg state "$state" --arg category "$category" --arg functions "$(usb::_functions)" \
             --arg name "$USB_DEVICE_NAME" --arg vendor_product "$USB_DEVICE_VID" \
             --arg port "$USB_DEVICE_PORT" --arg profile "$profile" --argjson remembered "$remembered" \
@@ -990,12 +989,6 @@ usb::_change() {
 
 # The saved list stays on the private helper channel. Its selection token
 # identifies one profile's saved rule, never a reusable device number.
-usb::_saved_token() {
-    local digest
-    digest=$(printf '%s\n%s\n' "$1" "$2" | sha256sum) || return
-    printf '%s\n' "${digest%% *}"
-}
-
 usb::saved() {
     local profile policy devices line identity token connected rows='' count=0
     local -A attached=()
@@ -1009,7 +1002,7 @@ usb::saved() {
     while IFS= read -r line; do
         [[ -n $line && $line != '#'* ]] || continue
         ((++count <= 256)) && [[ $line == 'allow '* ]] && identity=$(usb::_canonical "$line") || return 1
-        token=$(usb::_saved_token "$profile" "$identity") || return
+        token=$(usb::_token "$profile" "$identity") || return
         connected=false
         [[ -z ${attached[$identity]-} ]] || connected=true
         usb::_identity "${attached[$identity]:-$line}" || return
@@ -1036,7 +1029,7 @@ usb::_forget() {
     while IFS= read -r line; do
         [[ -n $line && $line != '#'* ]] || continue
         [[ $line == 'allow '* ]] && identity=$(usb::_canonical "$line") || return 1
-        if [[ -z $id && $(usb::_saved_token "$profile" "$identity") == "$token" ]]; then canonical=$identity; fi
+        if [[ -z $id && $(usb::_token "$profile" "$identity") == "$token" ]]; then canonical=$identity; fi
         if [[ $identity == "$canonical" ]]; then
             found=true
         else retained+="$line"$'\n'; fi
