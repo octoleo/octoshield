@@ -49,7 +49,15 @@ profiles::validate() {
         list) [[ $# -eq 1 ]] ;;
         show) [[ $# -eq 2 ]] && profiles::valid_name "$2" ;;
         delete) [[ $# -eq 2 ]] && profiles::custom_name "$2" ;;
-        create) [[ $# -eq 3 ]] && profiles::custom_name "$2" && profiles::valid_name "$3" && [[ $3 != legacy ]] ;;
+        create)
+            [[ $# -eq 3 || ($# -eq 4 && $4 == preferences) ]] &&
+                profiles::custom_name "$2" && profiles::valid_name "$3" && [[ $3 != legacy ]]
+            ;;
+        save)
+            [[ $# -eq 4 && $3 != "$4" ]] && profiles::valid_name "$2" &&
+                [[ $3 =~ ^((true|false),){2}((enabled|disabled|baseline),){6}(true|false)$ &&
+                    $4 =~ ^((true|false),){2}((enabled|disabled|baseline),){6}(true|false)$ ]]
+            ;;
         apply) [[ $# -eq 2 || $# -eq 3 ]] && profiles::valid_name "$2" && { [[ $# -eq 2 ]] || profiles::valid_control "$3"; } ;;
         restore) [[ $# -eq 1 || $# -eq 2 ]] && { [[ $# -eq 1 ]] || profiles::valid_control "$2"; } ;;
         set)
@@ -168,10 +176,30 @@ profiles::active() {
     document=$(profiles::_read) || return 1
     jq -r --arg control "$1" '.active[$control]' <<<"$document"
 }
+# The private editor may see original unit states and the number of approvals.
+# No paths, device identifiers or native data are added to the public catalog.
+profiles::_show() {
+    local document=$1 profile=$2 units='[]' policy count=null
+    if declare -F profile_controls::_read >/dev/null; then
+        units=$(profile_controls::_read services | jq -ce '.before.units') || units='[]'
+    fi
+    if declare -F usb::_profile_policy >/dev/null && policy=$(usb::_profile_policy "$profile" 2>/dev/null); then
+        count=$(awk '/^allow / {n++} END {print n+0}' <<<"$policy") || return 1
+    fi
+    jq -ce --arg p "$profile" --argjson units "$units" --argjson usb "$count" '
+        .active as $a | .profiles[$p] // error("Unknown profile") |
+        . + {id:$p,assigned:[$a|to_entries[]|select(.value==$p)|.key],usb_count:$usb,
+             original:{services:([ $units[] |
+               ({ "cups.service":"printing", "bluetooth.service":"bluetooth", "ssh.service":"ssh",
+                  "avahi-daemon.service":"discovery", "smbd.service":"samba", "gnome-remote-desktop.service":"remote_desktop" }[.unit]) as $key
+               | select($key!=null) | {key:$key,value:(.enabled+", "+.active)} ] | from_entries)}}' <<<"$document"
+}
 profiles::public_status() {
     local document
     document=$(profiles::_read) || return 1
-    jq -c '{schema,global,active,switch,results:(.results|map_values({status,message})),catalog:(.profiles|to_entries|map({id:.key,name:.value.name})),
+    jq -c '{schema,global,active,switch,results:(.results|map_values({status,message})),catalog:(.profiles|to_entries|map({
+          id:.key,name:.value.name,autoconnect:.value.network.autoconnect,monitor:.value.monitor.enabled,
+          disabled:(.value.services|map(select(.=="disabled"))|length)})),
         overrides:(. as $root|.active|with_entries(select(.value!=$root.global and $root.switch[.key]==null)))}' <<<"$document"
 }
 # For a new global switch the first applying record also saves the requested
@@ -200,7 +228,7 @@ profiles::_hook() {
         }
         "usb::profile_$action" "$profile"
     else
-        "profile_controls::$action" "$control" "$profile"
+        "profile_controls::$action" "$control" "$profile" "${@:4}"
     fi
 }
 # A retry must not replay a verified step (especially USB or the firewall).
@@ -227,15 +255,48 @@ profiles::_unchanged() {
     current=$(profile_controls::snapshot "$item") || return 1
     [[ $current == "$4" ]]
 }
+# Compare only the fields the user changed. Never turn a stale copy of an
+# unrelated field, a permission or a connection exception into a new edit.
+profiles::_edited() {
+    jq -ce --arg p "$2" --arg before "$3" --arg after "$4" '
+      def fields: split(",")|map(if .=="true" then true elif .=="false" then false else . end);
+      ["network.autoconnect","network.discovery","services.printing","services.bluetooth","services.ssh",
+       "services.discovery","services.samba","services.remote_desktop","monitor.enabled"] as $keys |
+      ($before|fields) as $old | ($after|fields) as $new |
+      reduce range(0;$keys|length) as $i (.;
+        ($keys[$i]|split(".")) as $path |
+        if $old[$i]==$new[$i] then .
+        elif (.profiles[$p]|getpath($path))!=$old[$i] then error("Saved preferences changed. Reopen this profile before editing again.")
+        else .profiles[$p] |= setpath($path;$new[$i]) |
+          if .active[$path[0]]==$p then
+            .results[$path[0]]={status:"pending",message:"Saved preferences are waiting for application."}
+          else . end
+        end)' <<<"$1"
+}
+profiles::_review_rules() {
+    jq -r '.rules[] | "  Allow \(.protocol)/\(.port) from \(.source) on \(.interface), " +
+        (if .expires_at==0 then "permanent." else
+          "expires " + (.expires_at | try todateiso8601 catch "at the original deadline") + " or earlier on reload." end)' <<<"$1" >&2
+}
 profiles::apply() {
-    local profile=$1 control=${2-} item reviewed target step outcome code summary start=''
+    local profile=$1 control=${2-} item reviewed target step outcome code summary start='' candidate config verb=Apply
     local -a controls=() recheck=()
     local -A snapshots=()
     CORE_PARTIAL=false
     controls::local_console || return 1
     reviewed=$(profiles::_read) || return 1
     target=$(jq -ce --arg p "$profile" '.profiles[$p]' <<<"$reviewed") || return 1
-    if [[ -n $control ]]; then
+    if [[ $control == save ]]; then
+        verb='Save preferences and apply'
+        candidate=$(profiles::_edited "$reviewed" "$profile" "$3" "$4") || return 1
+        for item in network services monitor; do
+            if jq -e --arg p "$profile" --arg c "$item" --argjson old "$target" '
+                .active[$c]==$p and .profiles[$p][$c]!=$old[$c]' <<<"$candidate" >/dev/null; then
+                controls+=("$item")
+            fi
+        done
+        target=$(jq -ce --arg p "$profile" '.profiles[$p]' <<<"$candidate") || return 1
+    elif [[ -n $control ]]; then
         controls=("$control")
     elif jq -e --arg p "$profile" '.global==$p and .switch!=null' <<<"$reviewed" >/dev/null; then
         for item in firewall usb network services monitor; do
@@ -257,15 +318,44 @@ profiles::apply() {
             return 1
         }
     done
-    core::log "Apply $profile to: ${controls[*]}. Existing permissions are replaced only for the selected controls. Other changes are preserved."
     for item in "${controls[@]}"; do
-        profiles::_hook preflight "$item" "$profile" || return
+        config=$(jq -ce --arg c "$item" '.[$c]' <<<"$target") || return 1
+        profiles::_hook preflight "$item" "$profile" "$config" || return
         if [[ $item != usb ]]; then snapshots[$item]=$(profile_controls::snapshot "$item") || return 1; fi
     done
-    core::confirm "Apply the reviewed $profile profile settings to ${controls[*]}? Changes stop at the first failure." || return 3
+    # A prerequisite may have had its own prompt. Show the complete scope
+    # again in the final decision, after setup and before any profile write.
+    if ((${#controls[@]})); then
+        if [[ -n $start ]]; then
+            jq -r '.global as $g | .active|to_entries[] |
+               select(.value!=$g) |
+               "Replace \(.key) override from \(.value)."' <<<"$reviewed" >&2 || return 1
+        fi
+        for item in "${controls[@]}"; do
+            case "$item" in
+                firewall)
+                    core::log 'Replace incoming rules. Previous temporary firewall permissions end on reload.'
+                    profiles::_review_rules "$(jq -c .firewall <<<"$target")" || return 1
+                    ;;
+                network)
+                    jq -r --argjson settings "$(jq -c .network <<<"$target")" '
+                        .connections[]? | "  \(.type) \(.uuid) " +
+                        (($settings.connections[.uuid]//{})|to_entries|map(.key+"="+(.value|tostring))|join(", "))' <<<"${snapshots[$item]}" >&2 || return 1
+                    ;;
+            esac
+        done
+        core::confirm "$verb the reviewed $profile settings to ${controls[*]}? Changes stop at the first failure." || return 3
+    fi
     if [[ $(profiles::_read) != "$reviewed" ]]; then
         core::die 'The saved profile changed during review. No profile was applied; inspect and review again.'
         return 1
+    fi
+    if [[ $control == save ]]; then
+        if [[ -n ${CORE_TRANSACTION:-} ]]; then core::backup "$CORE_STATE/profiles/state.json" || return 1; fi
+        profiles::_save "$candidate" || return 1
+        CORE_PARTIAL=true
+        [[ $(profiles::_read) == "$candidate" ]] || return 5
+        core::log "Saved profile $profile."
     fi
     # The operation lock cannot prevent native changes during confirmation.
     for item in "${recheck[@]}"; do
@@ -278,7 +368,7 @@ profiles::apply() {
         code=1
         if ! profiles::_unchanged "$profile" "$target" "$item" "${snapshots[$item]-}"; then
             core::die "The $item settings changed during review. Inspect them before retrying." || :
-            [[ $item != "${controls[0]}" ]] || return 1
+            [[ $control == save || $item != "${controls[0]}" ]] || return 1
         else
             step=''
             [[ -n $control ]] || step=applying
@@ -286,7 +376,10 @@ profiles::apply() {
             start=''
             CORE_PARTIAL=true
             if profiles::_hook apply "$item" "$profile"; then
-                profiles::_result "$item" applied 'Native policy verified. Current runtime observations are shown separately.' "$profile" verified || return 1
+                # Saving existing preferences is not a new assignment. Keep
+                # any outstanding global switch steps available for retry.
+                [[ $control == save ]] || step=verified
+                profiles::_result "$item" applied 'Native policy verified. Current runtime observations are shown separately.' "$profile" "$step" || return 1
                 core::record "PROFILE $item $profile" || return 1
                 continue
             else code=$?; fi
@@ -296,7 +389,9 @@ profiles::apply() {
         step=''
         [[ -n $control ]] || step=$outcome
         profiles::_result "$item" failed "Application $outcome. Inspect the actual policy before retrying or restoring." '' "$step" || return 1
-        if [[ -z $control ]]; then
+        if [[ $control == save ]]; then
+            core::die "Saved profile $profile, but could not apply $item. Inspect the saved preferences and retry the affected assignment." || :
+        elif [[ -z $control ]]; then
             summary=$(profiles::_read | jq -r '.switch|to_entries|map(.key+" "+.value)|join(", ")') || return 1
             core::log "Switch incomplete for $profile. $summary. Apply $profile again to review remaining work."
             core::record "Switch incomplete for $profile. $summary" || return 1
@@ -371,7 +466,7 @@ profiles::verify() { profile_controls::verify "$@"; }
 # The caller holds the mutation lock. Review both stores together, then
 # publish the profile only after its USB change can be undone on failure.
 profiles::_edit_catalog() {
-    local document=$1 command=$2 profile=$3 base=${4:-$3} candidate prompt rules connections policy='' devices=0 current
+    local document=$1 command=$2 profile=$3 base=${4:-$3} scope=${5-} candidate prompt rules connections policy='' devices=0 current
     if [[ $command == create ]]; then
         candidate=$(jq -ce --arg p "$profile" --arg b "$base" '
             select(.profiles[$p]==null and .profiles[$b]!=null and (.profiles|length)<64)
@@ -379,7 +474,12 @@ profiles::_edit_catalog() {
             core::die 'Profile already exists, base is missing, or profile limit reached.'
             return 1
         }
-        prompt="Create $profile from $base? This also copies"
+        if [[ $scope == preferences ]]; then
+            candidate=$(jq -c --arg p "$profile" '.profiles[$p].firewall.rules=[]|del(.profiles[$p].network.connections)' <<<"$candidate") || return 1
+            # Check only the new name for an orphaned or pending USB policy.
+            base=$profile
+        fi
+        prompt="Create $profile from $base? Keep original deadlines and copy"
     else
         candidate=$(jq -ce --arg p "$profile" '
             select(.profiles[$p]!=null and (.profiles|length)>1 and .global!=$p and all(.active[];. != $p))
@@ -393,9 +493,17 @@ profiles::_edit_catalog() {
     connections=$(jq -r --arg p "$base" '.profiles[$p].network.connections | length' <<<"$document") || return 1
     if declare -F usb::profile_edit_policy >/dev/null; then
         policy=$(usb::profile_edit_policy "$profile" "$base") || return 1
+        if [[ $scope == preferences && -n $policy ]]; then
+            core::die 'USB rules already exist for this profile name.'
+            return 1
+        fi
         devices=$(awk '/^allow / {n++} END {print n+0}' <<<"$policy") || return 1
     fi
     if [[ $command == delete ]] || ((rules + devices + connections > 0)); then
+        profiles::_review_rules "$(jq -c --arg p "$base" '.profiles[$p].firewall' <<<"$document")" || return 1
+        jq -r --arg p "$base" '.profiles[$p].network.connections // {} | to_entries[] |
+            "  Connection \(.key) " + (.value|to_entries|map(.key+"="+(.value|tostring))|join(", "))' <<<"$document" >&2 || return 1
+        if ((devices)); then awk '/^allow / {print "  USB " $3 " on port " $7}' <<<"$policy" >&2 || return 1; fi
         core::confirm "$prompt $rules firewall rules, $devices USB approvals and $connections connection exceptions. Other profiles stay unchanged." || return 3
     fi
     current=$(profiles::_read) || return 1
@@ -410,6 +518,8 @@ profiles::_edit_catalog() {
             core::die 'USB approvals changed during review. Review this profile again.'
             return 1
         }
+    fi
+    if [[ $scope != preferences ]] && declare -F usb::profile_edit_commit >/dev/null; then
         usb::profile_edit_commit "$profile" "$base" "$candidate" "$policy" || return
     else
         profiles::_save "$candidate" || return 1
@@ -430,7 +540,8 @@ profiles::dispatch() {
     shift
     case "$command" in
         list) jq -c '.profiles|to_entries|map(.value+{id:.key})' <<<"$document" ;;
-        show) jq -ce --arg p "$1" '.profiles[$p] // error("Unknown profile")|.+{id:$p}' <<<"$document" ;;
+        show) profiles::_show "$document" "$1" ;;
+        save) profiles::apply "$1" save "$2" "$3" ;;
         create | delete) profiles::_edit_catalog "$document" "$command" "$@" ;;
         set)
             profile=$1

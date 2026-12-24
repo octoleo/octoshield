@@ -856,3 +856,16 @@ RULES
     profile_controls::restore services
     [ ! -e "$(profile_controls::_directory)/services.json" ]
 }
+
+@test 'editor shows the captured Ubuntu state and applies the reviewed service change only' {
+    controls::local_console() { :; }
+    printf '{"cups.service":{"enabled":"enabled","active":"active"}}' >"$UNITS"
+    profile_controls::apply services office
+    profiles::_result services applied verified office
+    profiles::dispatch show office | jq -e '.original.services.printing=="enabled, active" and .assigned==["services"]'
+    run profiles::dispatch save office true,false,baseline,baseline,disabled,disabled,disabled,disabled,true true,false,disabled,baseline,disabled,disabled,disabled,disabled,true
+    [ "$status" -eq 0 ]
+    [[ $output == *'Printing disabled'* ]]
+    jq -e '."cups.service".enabled=="masked" and ."cups.service".active=="inactive"' "$UNITS"
+    profiles::dispatch show office | jq -e '.original.services.printing=="enabled, active" and .services.printing=="disabled"'
+}

@@ -277,3 +277,83 @@ setup() {
     [ "$(profiles::get conference firewall.rules | jq '.[0].port')" -eq 88 ]
     grep -qx 'expire conference' "$CALLS"
 }
+
+# The editor transmits its inspected and edited values in the same fixed order.
+office_editor() {
+    BEFORE='true,false,baseline,baseline,disabled,disabled,disabled,disabled,true'
+    AFTER='true,false,disabled,baseline,disabled,disabled,disabled,disabled,false'
+}
+
+@test 'preference-only copy does not carry incoming rules, connection exceptions or USB trust' {
+    profiles::dispatch rule-add office 443 tcp 192.0.2.0/24 eth0 30 >/dev/null
+    profiles::_save "$(profiles::state | jq -c '.profiles.office.network.connections={"11111111-2222-3333-4444-555555555555":{autoconnect:true}}')"
+    usb::profile_edit_policy() {
+        [[ $1 == travel ]] || return 1
+        if [[ $2 == office ]]; then printf 'present\nallow id 1234:5678 hash "fixture" via-port "1-2"\n'; fi
+    }
+    usb::profile_edit_commit() { return 1; }
+    profiles::dispatch create travel office preferences
+    profiles::dispatch show travel | jq -e '.network=={autoconnect:true,discovery:false} and .services.printing=="baseline" and .firewall.rules==[] and .assigned==[]'
+    [ ! -s "$CALLS" ]
+    run profiles::validate create travel office unexpected
+    [ "$status" -ne 0 ]
+}
+
+@test 'batch save edits two inactive preferences in one document, preserving independent changes' {
+    office_editor
+    profiles::dispatch create travel office preferences
+    profiles::dispatch set travel network.discovery true
+    profiles::dispatch save travel "$BEFORE" "$AFTER"
+    profiles::dispatch show travel | jq -e '.network.discovery and .services.printing=="disabled" and .monitor.enabled==false'
+    profiles::dispatch show office | jq -e '.services.printing=="baseline" and .monitor.enabled'
+    [ ! -s "$CALLS" ]
+    before=$(profiles::state)
+    run profiles::dispatch save travel "$BEFORE" "$AFTER"
+    [ "$status" -ne 0 ]
+    [ "$(profiles::state)" == "$before" ]
+    for invalid in "${AFTER}," "${AFTER/true/1}" "${AFTER/disabled/true}" "${AFTER/true/disabled}" "${AFTER},false" "${AFTER}"$'\n'; do
+        run profiles::validate save travel "$BEFORE" "$invalid"
+        [ "$status" -ne 0 ]
+    done
+}
+
+@test 'one batch review applies changed assignments only and never replaces an override' {
+    office_editor
+    profiles::dispatch apply office
+    profiles::dispatch apply home services
+    : >"$CALLS"
+    CONFIRM=no
+    before=$(profiles::state)
+    run profiles::dispatch save office "$BEFORE" "$AFTER"
+    [ "$status" -eq 3 ]
+    [ "$(profiles::state)" = "$before" ]
+    : >"$CALLS"
+    CONFIRM=yes
+    profiles::dispatch save office "$BEFORE" "$AFTER"
+    [ "$(cat "$CALLS")" = $'preflight monitor\nconfirm\napply monitor' ]
+    profiles::dispatch show office | jq -e '.services.printing=="disabled" and .monitor.enabled==false and (.assigned|index("services")==null)'
+    profiles::public_status | jq -e '.global=="office" and .overrides=={services:"home"}'
+}
+
+@test 'stale batch review cannot overwrite a change made before confirmation' {
+    office_editor
+    profiles::dispatch apply office monitor
+    core::confirm() { profiles::dispatch set office network.discovery true; }
+    : >"$CALLS"
+    run profiles::dispatch save office "$BEFORE" "$AFTER"
+    [ "$status" -ne 0 ]
+    profiles::dispatch show office | jq -e '.monitor.enabled and .network.discovery'
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
+}
+
+@test 'editing the old active assignment does not turn a skipped switch step into an override' {
+    office_editor
+    profiles::dispatch apply office
+    FAIL='apply network'
+    run profiles::dispatch apply conference
+    [ "$status" -ne 0 ]
+    FAIL=
+    profiles::dispatch save office "$BEFORE" "$AFTER"
+    profiles::public_status | jq -e '.switch.services=="skipped" and .switch.monitor=="skipped" and .overrides=={}'
+}

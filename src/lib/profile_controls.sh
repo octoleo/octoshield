@@ -269,14 +269,15 @@ profile_controls::_record_actual() {
     profile_controls::_write "$control" "$saved"
 }
 profile_controls::preflight() {
-    local control=$1 profile=$2 config command value
-    config=$(profiles::get "$profile" "$control") || return 1
+    local control=$1 profile=$2 config=${3-} command value
+    [[ -n $config ]] || config=$(profiles::get "$profile" "$control") || return 1
     case "$control" in
         firewall)
             if ! command -v ufw >/dev/null 2>&1 || ! command -v iptables-save >/dev/null 2>&1 || ! command -v ip6tables-save >/dev/null 2>&1; then
                 core::confirm "Prepare firewall profiles by installing the missing UFW package? Policy changes require the next separate confirmation." || return 3
                 CORE_PARTIAL=true
                 core::install_packages ufw || return 1
+                core::log 'UFW was installed. Cancelling the profile switch leaves UFW installed.'
             fi
             for command in ufw iptables ip6tables iptables-save ip6tables-save; do command -v "$command" >/dev/null 2>&1 || return 1; done
             [[ -f $PROFILE_ETC/default/ufw && -d $PROFILE_ETC/ufw ]] || return 1
@@ -284,20 +285,26 @@ profile_controls::preflight() {
             profile_controls::_expiry_ready "$config" || return 1
             core::log 'Multicast discovery (mDNS/SSDP) requires explicit firewall exceptions in every profile; essential DHCP, ICMP and established connections remain available.'
             core::log 'Firewall: replace UFW exceptions with this profile, deny unsolicited incoming/forwarded traffic and allow outgoing IPv4/IPv6. The pre-profile UFW policy is saved for explicit restoration. Existing established connections are not terminated.'
-            jq -r '.rules[]|"  Permit \(.protocol)/\(.port) from \(.source) on \(.interface), expiry epoch \(.expires_at) (0 means permanent)."' <<<"$config" >&2
+            [[ -n ${3-} ]] || profiles::_review_rules "$config" || return 1
             ;;
         network)
             command -v nmcli >/dev/null 2>&1 || {
                 core::die 'NetworkManager is required for network profiles.'
                 return 1
             }
-            core::log 'Network: apply to saved Wi-Fi/Ethernet profiles. Discovery and MAC settings take effect after reconnecting; OctoShield does not reconnect or trust a network automatically.'
+            core::log 'Apply saved Wi-Fi and Ethernet settings. Discovery and MAC changes take effect after a manual reconnect.'
+            jq -r '"  Automatic Wi-Fi connections " + (if .autoconnect then "follow the recorded Ubuntu settings" else "off" end) +
+                ". Discovery " + (if .discovery then "on" else "off" end) + ". Wi-Fi MAC addresses stay stable by default."' <<<"$config" >&2 || return 1
             ;;
         services)
-            core::log 'Services: disabled policies stop/mask sharing, printing or Bluetooth units. A Bluetooth keyboard may disconnect; use a built-in or trusted wired keyboard. Baseline restores original states; enabled explicitly starts the selected service.'
+            core::log 'Disabled services stop and are masked. SSH or remote desktop sessions may disconnect. Keep a wired or built-in keyboard available before disabling Bluetooth.'
+            jq -r 'to_entries[] | "  " + ({"ssh":"SSH","remote_desktop":"System remote desktop","samba":"File sharing",
+                "discovery":"Local discovery","printing":"Printing","bluetooth":"Bluetooth"}[.key]) + " " +
+                (if .value=="baseline" then "restore original Ubuntu state" else .value end)' <<<"$config" >&2 || return 1
             profile_controls::_required_services "$config" "$(profile_controls::_services_snapshot services)" || return 1
             ;;
         monitor)
+            if jq -e .enabled <<<"$config" >/dev/null; then core::log 'Enable system monitoring.'; else core::log 'Disable system monitoring.'; fi
             value=$(systemctl show --property=LoadState --value octoshield-monitor.service) || return 1
             [[ $value != not-found ]] || {
                 core::die 'Install OctoShield system integration before enabling monitor profiles.'
