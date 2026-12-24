@@ -964,8 +964,9 @@ static void remember_result(Operation *op, gboolean success, int outcome)
         const char *next = op->firewall_change || op->inspection == ACCESS_INSPECTION ? "Refresh Firewall and review the live rules." :
             op->connection_change || op->inspection == CONNECTIONS_INSPECTION ? "Refresh Connections and check the saved and active settings." :
             op->profile_target != NULL ? "Choose the profile again and inspect its saved settings." :
-            op->changes ? "Check the last change in Activity before retrying." :
-            "Refresh this view and retry the inspection.";
+            !op->changes ? "Refresh this view and retry the inspection." :
+            untouched ? "Check the details here before retrying." :
+            "Check the last change in Activity before retrying.";
         const char *warning = op->access_withdrawal && !op->failure_reason ? "Closure unconfirmed. " : "";
         app->result_summary = g_strdup_printf("%s%s\n\n%s %s", warning, reason, effect, next);
     }
@@ -3266,8 +3267,9 @@ static void render_status(App *app, JsonObject *root)
         const char *assignment = string_member(assignments, key, "unknown");
         g_autofree gchar *effect = g_strdup_printf("Assigned to %s. %s", assignment, main_checks[i].effect);
         adw_action_row_set_subtitle(app->restore_rows[i], effect);
-        const char *reason = string_member(object_member(results, key), "message", "");
-        g_autofree gchar *detail = g_strdup_printf("%s · %s. %s", assignment, outcome ? outcome : result, reason);
+        const char *reason = string_member(object_member(object_member(root, "controls"), key), "summary",
+            outcome ? outcome : result);
+        g_autofree gchar *detail = g_strdup_printf("%s · %s", assignment, reason);
         g_autofree gchar *safe = octoshield_text_sanitize(detail, -1);
         adw_action_row_set_subtitle(app->unfinished_rows[i], safe);
         if (outcome != NULL) g_string_append_printf(summary, "%s %s. ", name, outcome);

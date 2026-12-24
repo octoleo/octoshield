@@ -620,14 +620,18 @@ static void test_recovery_activity(void)
     g_assert_false(show_activity(&test_app, root));
     g_assert_null(gtk_list_box_get_row_at_index(test_app.history, 0));
     const char *partial = "{\"checked_at\":1,\"profiles\":{\"active\":\"office\",\"assignments\":{\"network\":\"office\"},"
-        "\"results\":{\"network\":{\"status\":\"failed\",\"message\":\"Review the retained baseline.\"}}}}";
+        "\"results\":{\"network\":{\"status\":\"pending\"}}},"
+        "\"controls\":{\"network\":{\"summary\":\"Saved settings differ from the profile.\"}}}";
     g_assert_true(json_parser_load_from_data(parser, partial, -1, NULL));
     render_status(&test_app, json_node_get_object(json_parser_get_root(parser)));
     g_assert_true(gtk_widget_get_visible(test_app.unfinished));
     for (guint i = 0; i < G_N_ELEMENTS(main_checks); i++) {
         gboolean network = g_str_equal(main_checks[i].key, "network");
         g_assert_cmpint(gtk_widget_get_visible(GTK_WIDGET(test_app.unfinished_rows[i])), ==, network);
-        if (network) g_assert_nonnull(strstr(adw_action_row_get_subtitle(test_app.restore_rows[i]), "office"));
+        if (network) {
+            g_assert_nonnull(strstr(adw_action_row_get_subtitle(test_app.restore_rows[i]), "office"));
+            g_assert_nonnull(strstr(adw_action_row_get_subtitle(test_app.unfinished_rows[i]), "Saved settings differ"));
+        }
     }
     render_status(&test_app, NULL);
     g_assert_false(gtk_widget_get_visible(test_app.unfinished));
@@ -1083,10 +1087,12 @@ static void test_failure_change_state(void)
     for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
         g_test_message("Failure feedback for %s", cases[i].fixture);
         launch_fixture(cases[i].fixture);
+        test_app.operation->changes = TRUE;
         drain_operation(FALSE);
         g_autofree gchar *text = log_text();
         g_assert_null(strstr(text, "Operation completed successfully."));
         if (cases[i].unchanged) {
+            g_assert_null(strstr(test_app.result_summary, "Recovery"));
             g_assert_nonnull(strstr(text, "No protection changes were started."));
             g_assert_null(strstr(text, "Earlier confirmed changes may still be in effect"));
             g_assert_cmpstr(test_app.result_heading, ==,

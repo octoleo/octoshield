@@ -271,16 +271,25 @@ profile_controls::_network_changes() {
 profile_controls::conflict() {
     local control=$1 saved current expected file snapshot
     file="$(profile_controls::_directory)/$control.json"
-    [[ -e $file || -L $file ]] || return 0
+    [[ -e $file || -L $file || -n ${2-} ]] || return 0
     saved=$(profile_controls::_read "$control") || return 1
-    expected=$(jq -r .expected <<<"$saved") || return 1
     snapshot=$(profile_controls::snapshot "$control") || return 1
+    if [[ $control == monitor && -n ${2-} ]]; then
+        [[ "$saved $snapshot" == "$2" ]] && return 0
+        core::die 'Monitoring or its recovery record changed during review. Inspect Monitoring and try again.'
+        return 1
+    fi
+    expected=$(jq -r .expected <<<"$saved") || return 1
     current=$(profile_controls::_hash <<<"$snapshot") || return 1
     [[ $current == "$expected" ]] || {
         if [[ $control == firewall ]] && profile_controls::_runtime_narrowed "$saved"; then return 0; fi
         if [[ $control == network ]]; then
             profile_controls::_network_changes "$(jq -c '.observed//.before' <<<"$saved")" "$snapshot" || return 1
             core::die 'Saved network settings differ from the recorded state. Use Connection privacy > Review external changes, or octoshield connections reconcile. No native settings were overwritten.'
+            return 1
+        fi
+        if [[ $control == monitor ]]; then
+            core::die 'The collector changed outside OctoShield. Review the service in Monitoring before applying the profile.'
             return 1
         fi
         core::die "$control changed outside OctoShield, or a previous operation was interrupted. Review the current policy and saved baseline before continuing; no external changes were overwritten."
@@ -399,15 +408,15 @@ profile_controls::preflight() {
         monitor)
             if jq -e .enabled <<<"$config" >/dev/null; then core::log 'Enable system monitoring.'; else core::log 'Disable system monitoring.'; fi
             value=$(systemctl show --property=LoadState --value octoshield-monitor.service) || return 1
-            [[ $value != not-found ]] || {
-                core::die 'Install OctoShield system integration before enabling monitor profiles.'
+            [[ $value == loaded ]] || {
+                core::die 'The monitor service is missing or masked. Inspect the service in Monitoring before retrying.'
                 return 1
             }
             ;;
         *) return 1 ;;
     esac
-    profile_controls::snapshot "$control" >/dev/null || return 1
-    profile_controls::conflict "$control"
+    [[ -n ${4-} ]] || profile_controls::snapshot "$control" >/dev/null || return 1
+    profile_controls::conflict "$control" "${4-}"
 }
 profile_controls::_permanent_rules() {
     local profile=$1 config=$2 identifier port protocol source interface expiry
@@ -569,7 +578,7 @@ profile_controls::_services_apply() {
 }
 profile_controls::apply() {
     local control=$1 profile=$2 success=0 value current
-    profile_controls::conflict "$control" || return 1
+    profile_controls::conflict "$control" "${3-}" || return 1
     [[ $control != firewall ]] || profile_controls::_firewall_replacement || return 1
     profile_controls::_capture "$control" || return 1
     case "$control" in
@@ -862,6 +871,8 @@ profile_controls::verify() {
             state=partial
             if [[ $control == firewall ]] && profile_controls::_runtime_narrowed "$saved"; then
                 summary='Temporary permissions ended after a firewall reload or reboot. Permanent protection remains; Apply to reactivate unexpired exceptions.'
+            elif [[ $control == monitor ]]; then
+                summary='The collector changed outside OctoShield. Use Enable or Disable in Monitoring to review the service.'
             else summary='Native policy differs from the last applied profile; review external changes.'; fi
         elif [[ $(jq -r .desired <<<"$saved") != "$desired" ]]; then
             state=partial

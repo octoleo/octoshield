@@ -302,6 +302,7 @@ profiles::_review_rules() {
 }
 profiles::apply() {
     local profile=$1 control=${2-} item reviewed target step outcome code summary start='' candidate config verb=Apply
+    local monitor_review='' saved live
     local -a controls=() recheck=()
     local -A snapshots=()
     CORE_PARTIAL=false
@@ -324,9 +325,17 @@ profiles::apply() {
         candidate=$(jq -ce --arg p "$profile" --argjson value "$3" '
           select(.active.monitor==$p) | .profiles[$p].monitor.enabled=$value' <<<"$reviewed") || return 1
         target=$(jq -ce --arg p "$profile" '.profiles[$p]' <<<"$candidate") || return 1
+        # Only a direct collector decision may replace a changed service state.
+        # Bind it to both the live unit and the original recovery record.
+        saved=$(profile_controls::_read monitor) || {
+            core::die 'Cannot read the saved monitoring baseline. Inspect Monitoring before retrying.'
+            return 1
+        }
+        snapshots[monitor]=$(profile_controls::snapshot monitor) || return 1
+        monitor_review="$saved ${snapshots[monitor]}"
         controls=(monitor)
         control=save
-        verb='Save preferences and apply'
+        if [[ $3 == true ]]; then verb=Enable; else verb=Disable; fi
     elif [[ -n $control ]]; then
         controls=("$control")
     elif jq -e --arg p "$profile" '.global==$p and .switch!=null' <<<"$reviewed" >/dev/null; then
@@ -351,8 +360,8 @@ profiles::apply() {
     done
     for item in "${controls[@]}"; do
         config=$(jq -ce --arg c "$item" '.[$c]' <<<"$target") || return 1
-        profiles::_hook preflight "$item" "$profile" "$config" || return
-        if [[ $item != usb ]]; then snapshots[$item]=$(profile_controls::snapshot "$item") || return 1; fi
+        profiles::_hook preflight "$item" "$profile" "$config" "$monitor_review" || return
+        if [[ $item != usb && -z $monitor_review ]]; then snapshots[$item]=$(profile_controls::snapshot "$item") || return 1; fi
     done
     # A prerequisite may have had its own prompt. Show the complete scope
     # again in the final decision, after setup and before any profile write.
@@ -375,7 +384,13 @@ profiles::apply() {
                     ;;
             esac
         done
-        core::confirm "$verb the reviewed $profile settings to ${controls[*]}? Changes stop at the first failure." || return 3
+        if [[ -n $monitor_review ]]; then
+            live=$(jq -er '.units[0] | select(.) | "\(.enabled), \(.active)"' <<<"${snapshots[monitor]}") || return 1
+            core::confirm "$verb monitoring for $profile? This replaces the current service settings ($live), including external changes. The original recovery state is kept." || return 3
+            profile_controls::conflict monitor "$monitor_review" || return 1
+        else
+            core::confirm "$verb the reviewed $profile settings to ${controls[*]}? Changes stop at the first failure." || return 3
+        fi
     fi
     if [[ $(profiles::_read) != "$reviewed" ]]; then
         core::die 'The saved profile changed during review. No profile was applied; inspect and review again.'
@@ -406,7 +421,7 @@ profiles::apply() {
             profiles::_result "$item" applying 'Applying and verifying native policy.' '' "$step" "$start" || return 1
             start=''
             CORE_PARTIAL=true
-            if profiles::_hook apply "$item" "$profile"; then
+            if profiles::_hook apply "$item" "$profile" "$monitor_review"; then
                 # Saving existing preferences is not a new assignment. Keep
                 # any outstanding global switch steps available for retry.
                 [[ $control == save ]] || step=verified

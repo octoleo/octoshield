@@ -298,6 +298,62 @@ setup() {
     [ "$status" -ne 0 ]
     [ "$(jq -r .desired "$CORE_STATE/profiles/controls/services.json")" = '' ]
 }
+drift_monitor() {
+    source "$BATS_TEST_DIRNAME/../src/lib/monitor.sh"
+    controls::local_console() { :; }
+    printf '{"octoshield-monitor.service":{"enabled":"disabled","active":"inactive"}}' >"$UNITS"
+    profiles::apply office monitor
+    record="$CORE_STATE/profiles/controls/monitor.json"
+    printf '{"octoshield-monitor.service":{"enabled":"enabled","active":"failed"}}' >"$UNITS"
+    : >"$CALLS"
+}
+@test 'only a confirmed collector decision replaces drift and preserves the original recovery state' {
+    drift_monitor
+    local original before
+    original=$(jq -c .before "$record")
+    before=$(profiles::state)
+    run profiles::apply office monitor
+    [ "$status" -eq 1 ]
+    [[ $output == *Monitoring* ]]
+    core::confirm() {
+        echo "$*"
+        return 1
+    }
+    run monitor::apply
+    [ "$status" -eq 3 ]
+    [[ $output == *'Enable monitoring for office?'*'enabled, failed'* ]]
+    [ "$(profiles::state)" = "$before" ]
+    run grep -Eq '^systemctl (enable|disable)' "$CALLS"
+    [ "$status" -eq 1 ]
+
+    core::confirm() { :; }
+    monitor::apply
+    profile_controls::verify monitor | jq -e '.state=="active"'
+    printf '{"octoshield-monitor.service":{"enabled":"disabled","active":"active"}}' >"$UNITS"
+    monitor::disable
+    profile_controls::verify monitor | jq -e '.state=="inactive" and .disabled_by_profile'
+    [ "$(jq -c .before "$record")" = "$original" ]
+}
+@test 'collector review stops before saving on a changed unit or recovery record' {
+    drift_monitor
+    local before
+    before=$(profiles::state)
+    core::confirm() { printf '{"octoshield-monitor.service":{"enabled":"enabled","active":"active"}}' >"$UNITS"; }
+    run monitor::disable
+    [ "$status" -eq 1 ]
+    [[ $output == *'changed during review'* ]]
+    core::confirm() { sed -i 's/"disabled"/"enabled"/' "$record"; }
+    run monitor::disable
+    [ "$status" -eq 1 ]
+    [[ $output == *'changed during review'* ]]
+    printf '{"octoshield-monitor.service":{"enabled":"masked","active":"inactive"}}' >"$UNITS"
+    run monitor::disable
+    [ "$status" -eq 1 ]
+    [[ $output == *masked* ]]
+    [ "$(profiles::state)" = "$before" ]
+    run grep -Eq '^systemctl (enable|disable|unmask)' "$CALLS"
+    [ "$status" -eq 1 ]
+}
 @test 'monitor command success does not disguise inactive or failed daemon' {
     printf '{"octoshield-monitor.service":{"enabled":"disabled","active":"failed"}}' >"$UNITS"
     FAIL=false-success
