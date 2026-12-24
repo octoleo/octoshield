@@ -4,6 +4,8 @@
 # ShellCheck cannot follow functions installed as mocks by Bats setup.
 # shellcheck disable=SC2317,SC2329
 
+load 'fixtures.sh'
+
 setup() {
     bats_require_minimum_version 1.5.0
     # shellcheck source=src/lib/usb.sh
@@ -45,19 +47,7 @@ setup() {
         [[ ${TEST_APT_FAIL:-no} != yes ]]
     }
     usb::_unmanaged() { [[ ${TEST_UNMANAGED:-no} == yes ]]; }
-    install() {
-        local -a args=()
-        while (($#)); do
-            case "$1" in
-                -o | -g) shift 2 ;;
-                *)
-                    args+=("$1")
-                    shift
-                    ;;
-            esac
-        done
-        command install "${args[@]}"
-    }
+    fixture::unprivileged_install
     systemctl() {
         printf 'systemctl %s\n' "$*" >>"$TEST_CALLS"
         case "$1" in

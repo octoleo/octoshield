@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # SPDX-License-Identifier: Apache-2.0
 
+load 'fixtures.sh'
+
 setup() {
     bats_require_minimum_version 1.5.0
     export FIXTURE="$BATS_TEST_TMPDIR/project" PACKAGES="$BATS_TEST_TMPDIR/packages" ASSETS="$BATS_TEST_TMPDIR/assets"
@@ -18,23 +20,14 @@ case "$*" in
 esac
 VERSION
     printf '<component><id>io.vdm.OctoShield</id></component>\n' >"$FIXTURE/data/io.vdm.OctoShield.metainfo.xml"
-    local ubuntu file page theme
+    local ubuntu file
     for file in README.md LICENSE docs/features.md docs/distribution.md data/io.vdm.OctoShield.desktop; do
         printf 'Fixture %s\n' "$file" >"$FIXTURE/$file"
     done
     for ubuntu in 24.04 26.04; do
         make_package "$ubuntu" 1.0.0 amd64
     done
-    printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jh4kAAAAASUVORK5CYII=' |
-        base64 --decode >"$BATS_TEST_TMPDIR/pixel.png"
-    for page in overview protections usb office privacy diagnostics monitoring recovery; do
-        for theme in light dark; do
-            cp "$BATS_TEST_TMPDIR/pixel.png" "$FIXTURE/build/screenshots/OctoShield-$page-$theme.png"
-        done
-    done
-    for theme in light dark; do
-        cp "$BATS_TEST_TMPDIR/pixel.png" "$FIXTURE/data/branding/OctoShield-$theme.png"
-    done
+    fixture::release_media
     git -C "$FIXTURE" -c init.defaultBranch=main init -q
     git -C "$FIXTURE" add .
     git -C "$FIXTURE" -c user.name='Fixture Author' -c user.email='fixture@example.invalid' commit -qm fixture

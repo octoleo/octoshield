@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # shellcheck disable=SC1091,SC2317,SC2329
 
+load 'fixtures.sh'
+
 setup() {
     source "$BATS_TEST_DIRNAME/../src/lib/core.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profiles.sh"
@@ -14,25 +16,9 @@ setup() {
     # Only native command observations and ownership are represented here.
     # Tracking, baseline capture, permissions, hashes and assessment use the
     # production implementation and real isolated files, not readiness stubs.
-    stat() {
-        local value
-        value=$(command stat "$@") || return 1
-        case "${2-}" in
-            '%u:%a' | '%u:%a:%h:%s') value="0:${value#*:}" ;;
-            '%u:%g:%a:%F') value="0:0:${value#*:*:}" ;;
-        esac
-        printf '%s\n' "$value"
-    }
+    fixture::root_metadata
     chown() { :; }
-    install() {
-        local -a args=()
-        while (($#)); do case "$1" in -o | -g) shift 2 ;; *)
-            args+=("$1")
-            shift
-            ;;
-        esac done
-        command install "${args[@]}"
-    }
+    fixture::unprivileged_install
     core::die() {
         printf '%s\n' "$*" >&2
         return 1
