@@ -739,3 +739,160 @@ mock_lan() {
     run grep -q '^apply ' "$CALLS"
     [ "$status" -eq 1 ]
 }
+
+# Model the NetworkManager process and each distinct activation separately.
+mock_activation() {
+    source "$BATS_TEST_DIRNAME/../src/lib/connections.sh"
+    mock_lan
+    mock_generation=11111111111111111111111111111111
+    activation_id=7
+    link_state=activated
+    connections::_run() {
+        case "$1" in
+            systemctl) printf '%s\n' "$mock_generation" ;;
+            nmcli)
+                [[ $link_state != unreadable ]] || return 1
+                printf '%s:wlan0:%s:/org/freedesktop/NetworkManager/ActiveConnection/%s\n' "$selected" "$link_state" "$activation_id"
+                printf '%s:eth0:activated:/org/freedesktop/NetworkManager/ActiveConnection/3\n' "$other"
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    core::try_begin() { printf 'lock\n' >>"$CALLS"; }
+}
+
+@test 'disconnect cleanup requires a guided LAN and a positive bounded lifetime' {
+    mock_activation
+    for duration in 0+disconnect keep+disconnect 010+disconnect 10081+disconnect 30+disconnect+disconnect; do
+        run access::validate allow home 80 tcp 192.168.1.0/24 "wlan0@$selected" "$duration"
+        [ "$status" -ne 0 ]
+    done
+    run access::validate allow home 80 tcp 192.168.1.0/24 wlan0 30+disconnect
+    [ "$status" -ne 0 ]
+    link_state=unreadable
+    run access::dispatch allow home 80 tcp 192.168.1.0/24 "wlan0@$selected" 60+disconnect
+    [ "$status" -ne 0 ]
+    jq -e '.rules==[]' "$LIVE"
+}
+
+@test 'a reconnect during review with the same UUID cannot substitute a new activation' {
+    mock_activation
+    core::confirm() { activation_id=8; }
+    run access::dispatch allow home 80 tcp 192.168.1.0/24 "wlan0@$selected" 60+disconnect
+    [ "$status" -ne 0 ]
+    [[ $output == *'unverifiable connection'* ]]
+    jq -e '.rules==[]' "$LIVE"
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
+}
+
+@test 'disconnect removes only the ended group and preserves timed grants, permanent grants and drafts' {
+    mock_activation
+    access::dispatch allow home 22 tcp any any 0
+    access::dispatch allow home 8080 tcp 192.168.1.0/24 "wlan0@$selected" 60
+    access::dispatch allow home 80,443 tcp 192.168.1.0/24 "wlan0@$selected" 60+disconnect
+    access::list home | jq -e 'any(.rules[]; .ports=="80,443" and .stop_on_disconnect and .expires_at==5600)'
+    profiles::dispatch rule-add home 9000 tcp any any 0
+    profiles::_result firewall pending 'Retain this draft'
+    : >"$CALLS"
+    access::cleanup_disconnected
+    [ ! -s "$CALLS" ]
+    activation_id=8
+    run access::check_activations "$(cat "$LIVE")"
+    [ "$status" -ne 0 ]
+    access::cleanup_disconnected
+    jq -e '[.rules[].port]==[22,8080] and .rules[1].expires_at==5600' "$LIVE"
+    profiles::state | jq -e '[.profiles.home.firewall.rules[].port]==[22,8080,9000] and .results.firewall.status=="pending"'
+    access::cleanup_disconnected
+    [ "$(grep -c '^lock' "$CALLS")" -eq 1 ]
+    run grep -Eq '^apply |^confirm' "$CALLS"
+    [ "$status" -eq 1 ]
+}
+
+@test 'guarded edit keeps the original expiry and activation and cannot silently retarget' {
+    mock_activation
+    access::dispatch allow home 80 tcp 192.168.1.0/24 "wlan0@$selected" 30+disconnect
+    identifier=$(jq -r '.rules[0].group' "$LIVE")
+    run access::dispatch update home "$identifier" 443 tcp 192.168.2.0/24 wlan0 keep
+    [ "$status" -ne 0 ]
+    access::dispatch update home "$identifier" 443 tcp 192.168.1.0/24 wlan0 keep
+    jq -e '.rules[0] | .port==443 and .expires_at==3800 and (.activation|length)==64' "$LIVE"
+    mock_generation=22222222222222222222222222222222
+    access::cleanup_disconnected
+    jq -e '.rules==[]' "$LIVE"
+}
+
+@test 'an unreadable activation closes opted-in access after a busy lock clears' {
+    mock_activation
+    access::dispatch allow home 443 tcp 192.168.1.0/24 "wlan0@$selected" 30+disconnect
+    link_state=unreadable
+    core::try_begin() { return 75; }
+    run access::cleanup_disconnected
+    [ "$status" -eq 75 ]
+    jq -e '.rules|length==1' "$LIVE"
+    core::try_begin() { :; }
+    access::cleanup_disconnected
+    jq -e '.rules==[]' "$LIVE"
+    profiles::get home firewall | jq -e '.rules==[]'
+}
+
+@test 'a stale event cannot undo a fresh grant or overwrite external firewall changes' {
+    mock_activation
+    access::dispatch allow home 443 tcp 192.168.1.0/24 "wlan0@$selected" 30+disconnect
+    link_state=deactivating
+    printf '{"external":true}\n' >"$LIVE"
+    run access::cleanup_disconnected
+    [ "$status" -ne 0 ]
+    profiles::state | jq -e '.results.firewall.status=="failed" and (.results.firewall.message|contains("Closure unconfirmed"))'
+    jq -e '.external' "$LIVE"
+}
+
+@test 'reload cleanup reconciles an already closed group once and leaves unrelated timed drafts for explicit Apply' {
+    mock_activation
+    access::dispatch allow home 8080 tcp any any 60
+    access::dispatch allow home 80,443 tcp 192.168.1.0/24 "wlan0@$selected" 60+disconnect
+    profile_controls::_runtime_narrowed() { [[ $2 == '{"rules":[]}' ]]; }
+    printf '{"rules":[]}\n' >"$LIVE"
+    : >"$CALLS"
+    activation_id=9
+    access::cleanup_disconnected
+    access::cleanup_disconnected
+    [ "$(grep -c '^lock' "$CALLS")" -eq 1 ]
+    jq -e '.policy.rules==[]' "$SAVED"
+    profiles::get home firewall | jq -e '[.rules[].port]==[8080]'
+    jq -e '.rules==[]' "$LIVE"
+}
+
+@test 'partial removal reports unconfirmed closure without replaying a draft or repeating failed transactions' {
+    mock_activation
+    access::dispatch allow home 80,443 tcp 192.168.1.0/24 "wlan0@$selected" 60+disconnect
+    access::dispatch allow home 8080 tcp any any 60
+    profile_firewall::temporary_apply() {
+        jq -c '.rules|=map(select(.port!=80))' "$LIVE" >"$LIVE.next"
+        mv "$LIVE.next" "$LIVE"
+        return 1
+    }
+    : >"$CALLS"
+    link_state=deactivating
+    run access::cleanup_disconnected
+    [ "$status" -ne 0 ]
+    run access::cleanup_disconnected
+    [ "$status" -ne 0 ]
+    [ "$(grep -c '^lock' "$CALLS")" -eq 1 ]
+    profiles::state | jq -e '.results.firewall.status=="failed" and (.results.firewall.message|contains("Closure unconfirmed"))'
+    jq -e '[.rules[].port]==[443,8080] and all(.rules[];.expires_at==5600)' "$LIVE"
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
+}
+
+@test 'profile copies exclude activation-bound permissions and malformed groups are rejected' {
+    mock_activation
+    access::dispatch allow home 80,443 tcp 192.168.1.0/24 "wlan0@$selected" 60+disconnect
+    doc=$(profiles::state)
+    run profiles::_validate_document <<<"$(jq 'del(.profiles.home.firewall.rules[0].activation)' <<<"$doc")"
+    [ "$status" -ne 0 ]
+    run profiles::_validate_document <<<"$(jq '.profiles.home.firewall.rules[].expires_at=0' <<<"$doc")"
+    [ "$status" -ne 0 ]
+    profiles::dispatch create travel home
+    profiles::get travel firewall | jq -e '.rules==[]'
+}

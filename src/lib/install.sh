@@ -5,6 +5,7 @@ INSTALL_LIBRARY=/usr/local/lib
 INSTALL_EXECUTABLES=/usr/local/bin
 INSTALL_SYSTEM_UNITS=/etc/systemd/system
 INSTALL_USER_UNITS=/etc/systemd/user
+INSTALL_NETWORK_MANAGER=/etc/NetworkManager
 
 install::files() {
     printf '%s\n' \
@@ -13,7 +14,7 @@ install::files() {
         src/lib/office.sh src/lib/api.sh src/lib/user_api.sh src/lib/repair.sh \
         src/lib/profiles.sh src/lib/profile_controls.sh src/lib/profile_cli.sh src/lib/status.sh src/lib/updates.sh \
         src/lib/profile_firewall_verify.sh src/lib/access.sh src/lib/connections.sh src/lib/diagnostics.sh src/lib/containers.sh \
-        src/status-daemon systemd/octoshield-status.service \
+        src/status-daemon src/nm-dispatcher.sh systemd/octoshield-status.service \
         src/monitor.c src/notify.sh systemd/octoshield-monitor.service \
         systemd/octoshield-notify.service README.md LICENSE docs/recovery.md
 }
@@ -69,7 +70,7 @@ install::stage() {
         -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie \
         -Wl,-z,relro,-z,now \
         "$stage/src/monitor.c" -o "$stage/bin/octoshield-monitor" || return 1
-    chmod 0755 "$stage" "$stage/src/octoshield" "$stage/src/notify.sh" "$stage/src/status-daemon" "$stage/bin/octoshield-monitor" || return 1
+    chmod 0755 "$stage" "$stage/src/octoshield" "$stage/src/notify.sh" "$stage/src/status-daemon" "$stage/src/nm-dispatcher.sh" "$stage/bin/octoshield-monitor" || return 1
 }
 
 install::safe_file() {
@@ -88,18 +89,36 @@ install::unit_target() {
     esac
 }
 
+# Links follow the atomically promoted program tree on upgrades. Preserve any
+# administrator override, including a deliberate link to /dev/null.
+install::dispatcher() {
+    local hook="$INSTALL_LIBRARY/octoshield/src/nm-dispatcher.sh" target
+    for target in "$INSTALL_NETWORK_MANAGER/dispatcher.d/"{,pre-down.d/,pre-up.d/}90-octoshield; do
+        if [[ -e $target || -L $target ]]; then
+            [[ -L $target && $(readlink -- "$target") == "$hook" ]] || {
+                core::die "Existing NetworkManager hook preserved. Review $target before installing."
+                return 1
+            }
+        elif [[ $1 == install ]]; then
+            ln -sT -- "$hook" "$target" || return 1
+        fi
+    done
+}
+
 # Compare every target before changing any program file or unit. Existing units
 # can match either the new distribution or the previous installed distribution;
 # an upgrade must not mistake an unchanged older vendor unit for an admin edit.
 install::preflight_units() {
     local source_root=$1 previous_root=${2-} unit target source_file previous_file directory
-    for directory in "$INSTALL_SYSTEM_UNITS" "$INSTALL_USER_UNITS"; do
+    for directory in "$INSTALL_SYSTEM_UNITS" "$INSTALL_USER_UNITS" "$INSTALL_NETWORK_MANAGER" \
+        "$INSTALL_NETWORK_MANAGER/dispatcher.d" "$INSTALL_NETWORK_MANAGER/dispatcher.d"/pre-{down,up}.d; do
         if [[ -e $directory || -L $directory ]]; then
             install::safe_directory "$directory" || return 1
         else
             install -d -o root -g root -m 0755 "$directory" || return 1
         fi
     done
+    install::dispatcher check || return 1
     for unit in octoshield-status.service octoshield-monitor.service octoshield-notify.service; do
         source_file="$source_root/systemd/$unit"
         target=$(install::unit_target "$unit") || return 1
@@ -132,6 +151,7 @@ install::services() {
         cmp -s -- "$source_root/systemd/$unit" "$target" && continue
         core::write_file "$target" 0644 <"$source_root/systemd/$unit" || return 1
     done
+    install::dispatcher install || return 1
     systemctl daemon-reload || return 1
     if ((new)); then
         systemctl enable --now octoshield-status.service || return 1

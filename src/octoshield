@@ -37,7 +37,7 @@ bootstrap::run() (
         src/lib/office.sh src/lib/api.sh src/lib/user_api.sh src/lib/repair.sh
         src/lib/profiles.sh src/lib/profile_controls.sh src/lib/profile_cli.sh src/lib/status.sh src/lib/updates.sh
         src/lib/profile_firewall_verify.sh src/lib/access.sh src/lib/connections.sh src/lib/diagnostics.sh src/lib/containers.sh
-        src/status-daemon systemd/octoshield-status.service
+        src/status-daemon src/nm-dispatcher.sh systemd/octoshield-status.service
         src/monitor.c src/notify.sh systemd/octoshield-monitor.service
         systemd/octoshield-notify.service README.md LICENSE docs/recovery.md
     )

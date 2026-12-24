@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # The privileged collector observes system policy and publishes a bounded,
 # sanitized cache. The kernel enforces timed firewall deadlines independently;
-# this collector only reconciles their private metadata through the same
-# operation lock as interactive use. It never reapplies native firewall policy.
+# reconcile expiry and withdraw opted-in LAN grants through the same operation
+# lock as interactive use. Never apply a profile from a background event.
 set -Eeuo pipefail
 umask 077
 IFS=$' \t\n'
@@ -56,6 +56,15 @@ status_daemon::once() (
     else
         core::package_available >/dev/null 2>&1 || return 0
     fi
+    if [[ $mode == full || $mode == network ]]; then
+        access::cleanup_disconnected || result=$?
+        if ((result != 0 && result != 75)); then
+            printf 'OctoShield: disconnect cleanup unconfirmed. Check temporary permissions. Kernel deadlines remain in effect.\n' >&2
+            [[ $mode != network ]] || return "$result"
+        fi
+        [[ $mode != network ]] || return 0
+        result=0
+    fi
     if [[ $mode == full ]] && declare -F profiles::expiry_due >/dev/null && profiles::expiry_due; then
         (
             core::try_begin 'Reconcile expired firewall exception metadata' || exit "$?"
@@ -92,6 +101,10 @@ case "${1:-}" in
         trap 'status_daemon::interrupted' TERM
         core::read_begin || exit "$?"
         "${1}::dispatch" "${@:2}"
+        ;;
+    --network-change)
+        [[ $# -eq 1 ]] || exit 2
+        status_daemon::once network
         ;;
     --usb-once)
         [[ $# -eq 1 ]] || exit 2
@@ -137,7 +150,7 @@ case "${1:-}" in
         done
         ;;
     *)
-        printf 'Usage: status-daemon [--once|--usb-once|--inspect|--after-change full|usb]\n' >&2
+        printf 'Usage: status-daemon [--once|--usb-once|--network-change|--inspect|--after-change full|usb]\n' >&2
         exit 2
         ;;
 esac

@@ -19,7 +19,16 @@ access::_valid_permission() {
     if [[ $4 == *@* ]]; then
         [[ ${4%%@*} != any && $3 != any ]] && office::valid_uuid "${4#*@}" || return 1
     fi
-    if [[ $5 == keep ]]; then [[ $6 == update ]]; else [[ $5 =~ ^(0|[1-9][0-9]{0,4})$ ]] && ((10#$5 <= 10080)); fi
+    if [[ $5 == keep ]]; then
+        [[ $6 == update ]] || return 1
+        return 0
+    fi
+    if [[ $5 == *+disconnect ]]; then
+        [[ $4 == *@* && $5 =~ ^[1-9][0-9]{0,4}\+disconnect$ ]] || return 1
+    else
+        [[ $5 =~ ^(0|[1-9][0-9]{0,4})$ ]] || return 1
+    fi
+    ((10#${5%+disconnect} <= 10080))
 }
 access::validate() {
     case "${1-}" in
@@ -50,10 +59,33 @@ access::_selected_network() {
     return 1
 }
 
+# Only a reviewed, finite LAN grant can have an activation. Compare against
+# current NetworkManager evidence, never a possibly stale dispatcher event.
+# When the manager is unavailable, narrow only these opted-in grants.
+access::_ended() {
+    local links
+    links=$(connections::activations) || links=''
+    jq -cs --arg links "$links" '
+        ($links | split("\n") | map(split(" ")[2])) as $active |
+        [.[] | (.rules[]?, .policy.rules[]?, .profiles[]?.firewall.rules[]?)
+            | .activation // empty] | unique - $active'
+}
+
+access::check_activations() {
+    local ended
+    [[ $1 == *'"activation"'* ]] || return 0
+    if ! ended=$(access::_ended <<<"$1") || [[ $ended != '[]' ]]; then
+        core::die 'A temporary share belongs to an ended or unverifiable connection. Refresh permissions before applying.'
+        return 1
+    fi
+}
+
 access::default_profile() {
-    profiles::state | jq -er 'if .active.firewall!="unmanaged" then .active.firewall
+    local document=${1-}
+    [[ -n $document ]] || document=$(profiles::state) || return 1
+    jq -er 'if .active.firewall!="unmanaged" then .active.firewall
       elif .global!="unmanaged" then .global elif .profiles.home!=null then "home"
-      else (.profiles|keys|first) end'
+      else (.profiles|keys|first) end' <<<"$document"
 }
 
 # Read-only assessment shared by the form and its mutation guard. A historical
@@ -156,9 +188,7 @@ access::list() {
     local profile=${1-} document active assessment now saved current live='{"rules":[]}'
     document=$(profiles::state) || return 1
     active=$(jq -r .active.firewall <<<"$document") || return 1
-    [[ -n $profile ]] || profile=$(jq -r 'if .active.firewall!="unmanaged" then .active.firewall
-      elif .global!="unmanaged" then .global elif .profiles.home!=null then "home"
-      else (.profiles|keys|first) end' <<<"$document") || return 1
+    [[ -n $profile ]] || profile=$(access::default_profile "$document") || return 1
     profiles::valid_name "$profile" || return 1
     jq -e --arg p "$profile" '.profiles[$p]!=null' <<<"$document" >/dev/null || {
         core::die 'The selected firewall profile no longer exists. Refresh permissions.'
@@ -177,7 +207,7 @@ access::list() {
            {id:($first.group//$first.id),label:(if $ports=="80,443" and $first.protocol=="tcp" then "Web server (HTTP + HTTPS)"
               elif $ports=="22" and $first.protocol=="tcp" then "Incoming SSH" else (($first.protocol|ascii_upcase)+" "+$ports) end),
             ports:$ports,protocol:$first.protocol,source:$first.source,interface:$first.interface,expires_at:$first.expires_at,
-            state:(if $first.expires_at>0 and $first.expires_at<=$now then "expired" else $state end)});
+            state:(if $first.expires_at>0 and $first.expires_at<=$now then "expired" else $state end)} + (if $first.activation then {stop_on_disconnect:true} else {} end));
       (if $assessment.recovery.reason=="ready" then "active" elif $assessment.recovery.reason=="incomplete" then "failed"
        elif $assessment.recovery.reason|IN("pending","unmanaged","different-profile") then "pending" else "unknown" end) as $state |
       ($live.rules | permissions("active")) as $verified |
@@ -199,14 +229,10 @@ access::_ready() {
 }
 
 access::_candidate() {
-    local document=$1 profile=$2 identifier=$3 ports=$4 protocol=$5 source=$6 interface=$7 expires=$8 now=$9 remove_id=${10:-$3} port id
+    local document=$1 profile=$2 identifier=$3 ports=$4 protocol=$5 source=$6 interface=$7 expires=$8 now=$9 remove_id=${10:-$3} activation=${11-} port id
     local -a values=()
     # Removing the selected group first makes an edit one saved transaction.
     document=$(jq -c --arg p "$profile" --arg id "$remove_id" '.profiles[$p].firewall.rules |= map(select((.group//.id)!=$id))' <<<"$document") || return 1
-    [[ -n $ports ]] || {
-        printf '%s\n' "$document"
-        return
-    }
     IFS=, read -r -a values <<<"$ports"
     for port in "${values[@]}"; do
         if jq -e --arg p "$profile" --argjson port "$port" --arg protocol "$protocol" --arg source "$source" --arg interface "$interface" --argjson now "$now" '
@@ -218,8 +244,9 @@ access::_candidate() {
             id="r$now-$$-$RANDOM"
             jq -e --arg p "$profile" --arg id "$id" 'all(.profiles[$p].firewall.rules[];.id!=$id)' <<<"$document" >/dev/null && break
         done
-        document=$(jq -c --arg p "$profile" --arg id "$id" --arg group "$identifier" --argjson port "$port" --arg protocol "$protocol" --arg source "$source" --arg interface "$interface" --argjson expires "$expires" '
+        document=$(jq -c --arg p "$profile" --arg id "$id" --arg group "$identifier" --argjson port "$port" --arg protocol "$protocol" --arg source "$source" --arg interface "$interface" --argjson expires "$expires" --arg activation "$activation" '
           .profiles[$p].firewall.rules += [{id:$id,port:$port,protocol:$protocol,source:$source,interface:$interface,expires_at:$expires}
+            + (if $activation!="" then {activation:$activation} else {} end)
             + (if ($group|startswith("g")) then {group:$group} else {} end)]' <<<"$document") || return 1
     done
     profiles::_validate_document <<<"$document" || {
@@ -284,6 +311,56 @@ access::_withdraw() {
     profile_controls::_write firewall "$updated"
 }
 
+# Withdraw ended LAN grants together. Preserve pending edits and earlier
+# failure records. Never apply a profile from a network notification.
+access::_disconnect() {
+    local before=$1 saved=$2 ended=$3 profile selected current policy draft
+    profile=$(jq -er .active.firewall <<<"$before") || return 1
+    draft=$(jq -c --argjson ended "$ended" '
+        .profiles[].firewall.rules |= map(select(.activation as $a | $ended|index($a)==null))' <<<"$before") || return 1
+    if jq -e --argjson ended "$ended" 'any(.policy.rules[]?; .activation as $a | $ended|index($a)!=null)' <<<"$saved" >/dev/null; then
+        current=$(profile_controls::snapshot firewall) || return 1
+        policy=$(access::_live_policy "$profile" "$before" "$saved" "$current") || return 1
+        selected=$(jq -c --argjson ended "$ended" '
+            .rules |= map(select(.activation as $a | $ended|index($a)!=null))' <<<"$policy") || return 1
+        # A reload may have already removed every timed grant. Even with
+        # an empty selection, commit that verified narrowing to the live record.
+        access::_withdraw "$profile" "$selected" "$policy" "$saved" || return 1
+    fi
+    profiles::_save "$draft" || return 1
+    core::record 'ACCESS automatic disconnect cleanup verified'
+}
+
+access::cleanup_disconnected() (
+    local before saved ended result
+    # Avoid empty transactions on every dispatcher event and collector tick.
+    [[ -f $CORE_STATE/profiles/state.json ]] || return 0
+    before=$(profiles::state) || return 1
+    saved=$(profile_controls::_read firewall 2>/dev/null) || saved='{}'
+    [[ $before == *'"activation"'* || $saved == *'"activation"'* ]] || return 0
+    ended=$(access::_ended <<<"$before $saved") || return 1
+    [[ $ended != '[]' ]] || return 0
+    if [[ $saved == '{}' && $(jq -r .active.firewall <<<"$before") != unmanaged ]]; then return 1; fi
+    # A failed withdrawal may have left only a subset of a group. Avoid
+    # generating endless transactions while ownership remains unconfirmed.
+    if jq -e '.results.firewall.status=="failed"' <<<"$before" >/dev/null && [[ $saved == *'"activation"'* ]]; then
+        local current
+        current=$(profile_controls::snapshot firewall) || return 1
+        access::_live_policy "$(jq -r .active.firewall <<<"$before")" "$before" "$saved" "$current" >/dev/null || return 1
+    fi
+    core::try_begin 'Stop sharing on disconnected networks' || return "$?"
+    # A concurrent writer may already have resolved this. Retry on the next tick.
+    [[ $(profiles::state) == "$before" && $(profile_controls::_read firewall 2>/dev/null || printf '{}') == "$saved" ]] || return 75
+    if access::_disconnect "$before" "$saved" "$ended"; then
+        core::record COMPLETE
+    else
+        result=$?
+        profiles::_result firewall failed 'Closure unconfirmed. Check temporary permissions and retry Stop sharing.' || :
+        core::record 'UNVERIFIED disconnect cleanup' || :
+        return "$result"
+    fi
+)
+
 access::revoke() {
     CORE_PARTIAL=false
     local profile=$1 identifier=$2 before saved current policy selected draft directory now result previous
@@ -329,6 +406,7 @@ access::revoke() {
 access::change() {
     CORE_PARTIAL=false
     local operation=$1 profile=$2 identifier='' ports='' protocol='' source='' interface='' minutes=0
+    local activation='' previous='' links firewall
     local before active candidate snapshot current now expiry=0 observation uuid='' remove_id=''
     shift 2
     case "$operation" in
@@ -342,21 +420,39 @@ access::change() {
         interface=${interface%%@*}
         access::_selected_network "$uuid" "$interface" "$source" || return 1
     fi
+    if [[ $minutes == *+disconnect ]]; then
+        minutes=${minutes%+disconnect}
+        if ! links=$(connections::activations) ||
+            ! activation=$(awk -v u="$uuid" -v d="$interface" '$1==u && $2==d {print $3}' <<<"$links") ||
+            [[ ! $activation =~ ^[a-f0-9]{64}$ ]]; then
+            core::die 'Cannot verify this network activation. Refresh connections before sharing.'
+            return 1
+        fi
+    fi
     before=$(profiles::state) || return 1
     active=$(jq -r .active.firewall <<<"$before") || return 1
     access::_ready "$profile" "$active" "$before" || return 1
     if [[ $operation == update ]]; then
-        jq -e --arg p "$profile" --arg id "$identifier" 'any(.profiles[$p].firewall.rules[];(.group//.id)==$id)' <<<"$before" >/dev/null || {
+        previous=$(jq -ce --arg p "$profile" --arg id "$identifier" '
+          .profiles[$p].firewall | .rules|=map(select((.group//.id)==$id)) | select(.rules|length>0)' <<<"$before") || {
             core::die 'That permission changed or was removed. Refresh permissions and review it again.'
             return 1
         }
         remove_id=$identifier
         core::log "Replace this permission in the $profile firewall profile:"
-        profiles::_review_rules "$(jq -c --arg p "$profile" --arg id "$remove_id" '.profiles[$p].firewall|.rules|=map(select((.group//.id)==$id))' <<<"$before")" || return 1
+        profiles::_review_rules "$previous" || return 1
         # Old standalone rules gain a group when edited to several ports.
         [[ $identifier != r* ]] || identifier=''
         if [[ $minutes == keep ]]; then
-            expiry=$(jq -er --arg p "$profile" --arg id "$remove_id" 'first(.profiles[$p].firewall.rules[]|select((.group//.id)==$id)|.expires_at)' <<<"$before") || return 1
+            expiry=$(jq -er '.rules[0].expires_at' <<<"$previous") || return 1
+            activation=$(jq -r '.rules[0].activation//""' <<<"$previous") || return 1
+            if [[ -n $activation ]] && ! jq -e --arg i "$interface" --arg s "$source" '
+                .rules[0] | .interface==$i and .source==$s' <<<"$previous" >/dev/null; then
+                core::die 'The original disconnect setting belongs to another scope. Select the network and a new duration.'
+                return 1
+            fi
+        elif [[ -z $activation ]] && jq -e '.rules[0].activation' <<<"$previous" >/dev/null; then
+            core::log 'This edit removes automatic cleanup on disconnect.'
         fi
     fi
     now=$(date +%s) || return 1
@@ -367,7 +463,7 @@ access::change() {
         done
     fi
     if [[ $minutes != keep ]] && ((minutes > 0)); then expiry=$((now + minutes * 60)); fi
-    candidate=$(access::_candidate "$before" "$profile" "$identifier" "$ports" "$protocol" "$source" "$interface" "$expiry" "$now" "${remove_id:-$identifier}") || return 1
+    candidate=$(access::_candidate "$before" "$profile" "$identifier" "$ports" "$protocol" "$source" "$interface" "$expiry" "$now" "${remove_id:-$identifier}" "$activation") || return 1
     profile_controls::_expiry_ready "$(jq -c --arg p "$profile" '.profiles[$p].firewall' <<<"$candidate")" || return 1
     snapshot=$(profile_controls::snapshot firewall) || return 1
     core::log "Review $operation in firewall profile $profile. The following complete permission set will be applied; unrelated profile settings are unchanged."
@@ -384,7 +480,11 @@ access::change() {
         core::log 'Keep this permission in the profile until removed.'
     fi
     core::log "Selected permission: $protocol ports $ports from $source on $interface. This scopes host UFW input. Docker published ports need their own review."
-    [[ -z $uuid ]] || core::log "Selected connection $uuid will be checked again. Disconnecting does not end this permission."
+    if [[ -n $activation ]]; then
+        core::log 'Stop sharing when this network disconnects or its activation cannot be verified. Unexpected disconnects can delay cleanup. The time limit still applies.'
+    elif [[ -n $uuid ]]; then
+        core::log 'The selected network will be checked again. Disconnecting does not end this permission.'
+    fi
     [[ $source != any ]] || core::log 'Any source allows incoming connections from every network that can reach this host.'
     core::log 'A subnet and interface do not authenticate a network. Another network can reuse the same subnet. Revoke the permission before changing networks.'
     core::confirm "Apply this reviewed firewall permission change now? Existing connections are not forcibly disconnected. On failure OctoShield will attempt to restore the previous policy." || return 1
@@ -403,8 +503,13 @@ access::change() {
             core::die 'The permission expired during review. Choose a new duration to reactivate it.'
             return 1
         }
-    elif ((minutes > 0)); then expiry=$((now + minutes * 60)); fi
-    candidate=$(access::_candidate "$before" "$profile" "$identifier" "$ports" "$protocol" "$source" "$interface" "$expiry" "$now" "${remove_id:-$identifier}") || return 1
+    elif ((minutes > 0)); then
+        # Keep the reviewed rules and IDs. Only the new timer starts at approval.
+        candidate=$(jq -c --arg p "$profile" --arg id "$identifier" --argjson expiry "$((now + minutes * 60))" '
+            (.profiles[$p].firewall.rules[] | select(.group==$id) | .expires_at) = $expiry' <<<"$candidate") || return 1
+    fi
+    firewall=$(jq -ce --arg p "$profile" '.profiles[$p].firewall' <<<"$candidate") || return 1
+    access::check_activations "$firewall" || return 1
     profiles::_save "$candidate" || return 1
     # Read by core::finish_change in the shared transaction handler.
     # shellcheck disable=SC2034
@@ -415,7 +520,8 @@ access::change() {
     fi
     if profile_controls::apply firewall "$profile" && profiles::_result firewall applied 'Reviewed firewall permissions applied.' "$profile"; then
         observation=$(profile_controls::verify firewall) || observation='{}'
-        if jq -e '.state=="active"' <<<"$observation" >/dev/null && access::_selected_network "$uuid" "$interface" "$source"; then
+        if jq -e '.state=="active"' <<<"$observation" >/dev/null && access::_selected_network "$uuid" "$interface" "$source" &&
+            access::check_activations "$firewall"; then
             core::record "ACCESS $operation $profile $identifier" || return 1
             access::list "$profile"
             return

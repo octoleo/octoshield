@@ -33,7 +33,9 @@ The packaged prompt agent can offer a review while the window is closed. Turning
 
 Verified permissions appear first, with their service, addresses, interface, profile and expiry. **Allow service** groups HTTP and HTTPS, or accepts SSH or custom ports. Choose who can connect and for how long. **Edit** keeps the existing deadline unless you replace it. **Stop sharing** withdraws just that permission, even with unrelated drafts, when ownership and removal can be verified. **Closure unconfirmed** requires further inspection.
 
-**This connection only** is unavailable. OctoShield refuses that request without changing access. For a subnet rule, OctoShield rechecks the selected LAN during review and application. UFW matches the subnet and interface. Another network can reuse both. **Stop sharing before switching networks.** Disconnecting alone does not revoke the rule. **Enable and start a service** unmasks, enables and starts that service independently of opening the firewall.
+**Stop sharing when this network disconnects** is selected by default for new timed permissions on a detected LAN. The app can be closed. The existing status service checks again if a network event is missed. A reconnect or NetworkManager restart requires fresh approval. For timer-only access, clear the option. Permanent permissions are unchanged.
+
+**Stop sharing before switching networks.** UFW matches the subnet and interface, which another network can reuse before cleanup completes. The timer remains in force. **Enable and start a service** unmasks, enables and starts that service independently of opening the firewall.
 
 A guided timed grant starts on approval and requires a running, enabled observer. The kernel enforces the UTC deadline independently. UFW reload or reboot may end access early. Only explicit application can restore an unexpired grant at its original deadline. Permanent rules persist in UFW. Check runtime permissions in OctoShield because `ufw status` omits them. Withdrawal and expiry affect new connections. Established sessions may continue.
 

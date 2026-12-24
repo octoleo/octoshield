@@ -13,9 +13,11 @@ setup() {
     INSTALL_EXECUTABLES="$BATS_TEST_TMPDIR/bin"
     INSTALL_SYSTEM_UNITS="$BATS_TEST_TMPDIR/system-units"
     INSTALL_USER_UNITS="$BATS_TEST_TMPDIR/user-units"
+    INSTALL_NETWORK_MANAGER="$BATS_TEST_TMPDIR/NetworkManager"
     export CORE_TRANSACTION=test
     export FAIL=
     mkdir -p "$OCTOSHIELD_ROOT" "$INSTALL_LIBRARY" "$INSTALL_EXECUTABLES" "$INSTALL_SYSTEM_UNITS" "$INSTALL_USER_UNITS"
+    mkdir -p "$INSTALL_NETWORK_MANAGER/dispatcher.d"/pre-{up,down}.d
     local file
     while IFS= read -r file; do
         mkdir -p "$(dirname "$OCTOSHIELD_ROOT/$file")"
@@ -48,7 +50,8 @@ mock_install_environment() {
         printf 'stage\n' >>"$CALLS"
         [[ $FAIL != stage ]] || return 1
         printf 'new program\n' >"$2/new-program"
-        mkdir "$2/systemd"
+        mkdir "$2/systemd" "$2/src"
+        cp "$OCTOSHIELD_ROOT/src/nm-dispatcher.sh" "$2/src/"
         cp "$OCTOSHIELD_ROOT"/systemd/*.service "$2/systemd/"
     }
     chown() { :; }
@@ -128,11 +131,13 @@ mock_bootstrap_download() {
     INSTALL_EXECUTABLES=/unsafe
     INSTALL_SYSTEM_UNITS=/unsafe
     INSTALL_USER_UNITS=/unsafe
+    INSTALL_NETWORK_MANAGER=/unsafe
     source "$BATS_TEST_DIRNAME/../src/lib/install.sh"
     [ "$INSTALL_LIBRARY" = /usr/local/lib ]
     [ "$INSTALL_EXECUTABLES" = /usr/local/bin ]
     [ "$INSTALL_SYSTEM_UNITS" = /etc/systemd/system ]
     [ "$INSTALL_USER_UNITS" = /etc/systemd/user ]
+    [ "$INSTALL_NETWORK_MANAGER" = /etc/NetworkManager ]
     [ ! -s "$CALLS" ]
 }
 
@@ -300,6 +305,10 @@ mock_bootstrap_download() {
     [ -f "$INSTALL_LIBRARY/octoshield/new-program" ]
     [ ! -e "$INSTALL_LIBRARY/octoshield/old-program" ]
     [ -x "$INSTALL_EXECUTABLES/octoshield" ]
+    local hook
+    for hook in "$INSTALL_NETWORK_MANAGER/dispatcher.d/"{,pre-down.d/,pre-up.d/}90-octoshield; do
+        [ "$(readlink "$hook")" = "$INSTALL_LIBRARY/octoshield/src/nm-dispatcher.sh" ]
+    done
     # shellcheck disable=SC2016 # This is the launcher's literal argv forwarding.
     grep -Fx 'exec /usr/bin/bash /usr/local/lib/octoshield/src/octoshield "$@"' "$INSTALL_EXECUTABLES/octoshield"
     [ "$(find "$INSTALL_LIBRARY" "$INSTALL_EXECUTABLES" -name '.octoshield*' | wc -l)" -eq 0 ]
@@ -350,6 +359,7 @@ mock_bootstrap_download() {
     grep -F -- '-i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now' "$CALLS"
     [ -x "$stage/src/octoshield" ]
     [ -x "$stage/src/notify.sh" ]
+    [ -x "$stage/src/nm-dispatcher.sh" ]
     [ -x "$stage/bin/octoshield-monitor" ]
     [ -r "$stage/src/lib/usb.sh" ]
 }
@@ -473,4 +483,37 @@ mock_bootstrap_download() {
     stat() { printf '0:644:1\n'; }
     run install::safe_file "$OCTOSHIELD_ROOT/systemd/octoshield-status.service"
     [ "$status" -eq 0 ]
+}
+
+@test 'a local dispatcher override prevents standalone deployment before any hook is installed' {
+    mock_install_environment
+    local dispatcher="$INSTALL_NETWORK_MANAGER/dispatcher.d"
+    ln -s /dev/null "$dispatcher/pre-up.d/90-octoshield"
+    run install::run
+    [ "$status" -ne 0 ]
+    [ "$(readlink "$dispatcher/pre-up.d/90-octoshield")" = /dev/null ]
+    [ ! -L "$dispatcher/90-octoshield" ]
+    [ ! -e "$INSTALL_LIBRARY/octoshield" ]
+}
+
+@test 'NetworkManager events can only signal a live recheck with a clean environment' {
+    local hook="$BATS_TEST_TMPDIR/hook" action
+    sed "s@/usr/local/lib/octoshield/src/status-daemon@$BATS_TEST_TMPDIR/probe@" "$BATS_TEST_DIRNAME/../src/nm-dispatcher.sh" >"$hook"
+    cat >"$BATS_TEST_TMPDIR/probe" <<'PROBE'
+#!/bin/bash -p
+[[ $# == 1 && $1 == --network-change && ! -v CONNECTION_UUID ]] || exit 1
+echo checked
+PROBE
+    chmod 0755 "$hook" "$BATS_TEST_TMPDIR/probe"
+    for action in pre-up up pre-down down; do
+        run env CONNECTION_UUID=untrusted "$hook" 'untrusted interface' "$action"
+        [ "$status" -eq 0 ]
+        [ "$output" = checked ]
+    done
+    run "$hook" device dns-change
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    run "$hook" device up extra
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
 }

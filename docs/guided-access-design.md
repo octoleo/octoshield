@@ -20,7 +20,9 @@ Docker `containers plan/localize` runs through the normal-user adapter. A suppor
 
 ## Reviewing the selected network
 
-A guided LAN choice carries the NetworkManager UUID alongside the interface during review and application. A changed connection or subnet invalidates that selection. **This connection only** is refused before a grant can be made. The available UFW rules match the selected source and interface and cannot enforce the end of one activation. A different connection can reuse both, so use **Stop sharing** before switching networks. **Enable and start** changes a service independently of its firewall permission.
+A detected LAN selection includes the NetworkManager UUID, interface and subnet. OctoShield checks the selection again before applying it. Timed LAN grants offer **Stop sharing when this network disconnects**. The terminal uses the same option. The backend accepts `N+disconnect` for 1–10080 minutes with a detected `interface@UUID`. A plain duration keeps the existing behaviour. Editing with `keep` preserves the original deadline and activation on the same subnet and interface.
+
+UFW checks the selected subnet and interface. Automatic withdrawal may take time after a sudden disconnect. Use **Stop sharing** before switching networks. **Enable and start** changes a service independently of its firewall permission.
 
 Connection privacy compares the recorded and expected preferences with NetworkManager, including offline entries. A reviewed save binds the profile and observed target to the selected UUID and submits only changed fields. Reconciliation updates the comparison record. **Restore** writes the effective value back to Ubuntu while retaining the original inheritance or override. **Keep** records the reviewed external value as an override after verification. Neither reconnects the link. Discovery verification on an active link is independent of drift in another saved connection.
 

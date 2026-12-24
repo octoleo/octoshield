@@ -302,6 +302,8 @@ grep -Fq '<action id="io.vdm.OctoShield.session">' /usr/share/polkit-1/actions/i
 grep -Fq '<annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/octoshield-session</annotate>' /usr/share/polkit-1/actions/io.vdm.OctoShield.policy || fail 'session broker PolicyKit path mismatch'
 if grep -Fq auth_admin_keep /usr/share/polkit-1/actions/io.vdm.OctoShield.policy; then fail 'session authorization must not use a shared keep-cache'; fi
 [[ -f /etc/xdg/autostart/io.vdm.OctoShield.UsbAgent.desktop && -f /usr/lib/systemd/user/octoshield-usb-agent.service ]] || fail 'USB prompt desktop integration is missing'
+dispatcher=/usr/lib/NetworkManager/dispatcher.d
+[[ $(stat -c '%u:%g:%a' "$dispatcher/90-octoshield") == 0:0:755 ]] || fail 'unsafe NetworkManager dispatcher ownership or permissions'
 linked_libraries=$(ldd /usr/libexec/octoshield-session) || fail 'session broker is not a dynamically linked native executable'
 if grep -Fq 'not found' <<<"$linked_libraries"; then fail 'session broker shared-library dependency is missing'; fi
 check_preserved_state
@@ -319,6 +321,9 @@ apt-get remove --yes octoshield
 check_preserved_state
 [[ ! -e /usr/bin/octoshield && ! -e /usr/bin/octoshield-gtk && ! -e /usr/libexec/octoshield-helper && ! -e /usr/libexec/octoshield-session ]] || fail 'package removal left executable entry points installed'
 [[ ! -e /usr/lib/systemd/user/octoshield-usb-agent.service ]] || fail 'package removal left the USB prompt service installed'
+for hook in "$dispatcher/"{,pre-up.d/,pre-down.d/}90-octoshield; do
+    [[ ! -e $hook && ! -L $hook ]] || fail 'package removal left a NetworkManager hook installed'
+done
 apt-get purge --yes octoshield
 [[ ! -e /etc/xdg/autostart/io.vdm.OctoShield.UsbAgent.desktop ]] || fail 'package purge left its USB autostart entry installed'
 check_preserved_state

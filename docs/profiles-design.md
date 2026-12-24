@@ -75,7 +75,17 @@ Inert kernel rules remain until the next Apply or reload; expiry does not
 rebuild permanent firewall policy. Reload
 or reboot withdraws grants sooner, and expired access cannot reopen from disk.
 Reactivating a still-unexpired grant requires explicit Apply. Native `ufw status`
-omits runtime permissions; OctoShield verifies kernel rules and their deadlines.
+omits runtime permissions. OctoShield verifies kernel rules and their deadlines.
+
+A timed LAN group with disconnect cleanup stores one activation fingerprint
+across its rules. This combines the NetworkManager service invocation, active
+connection path, saved UUID and interface. Reusing the same subnet or reconnecting
+to the same saved network cannot renew the permission. A profile copy omits it.
+NetworkManager events and the existing observer check current activations. Under
+the operation lock, OctoShield withdraws only ended or unverifiable grants using
+the same verification as **Stop sharing**. It never applies pending profile edits
+from a network event. This is early cleanup, subject to delays. The kernel timer
+remains the independent deadline.
 
 USB approvals belong to the effective USB profile. Temporary approvals expire
 on disconnect, daemon restart, or profile switch. Already connected devices

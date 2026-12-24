@@ -342,7 +342,7 @@ while IFS= read -r path; do
 done < <(find "$fixture/root/etc" -mindepth 0 -print)
 [[ -z $(find "$fixture/root" -type f -perm /6000 -print) ]] || fail 'setuid/setgid files are forbidden'
 
-for executable in usr/bin/octoshield usr/bin/octoshield-gtk usr/libexec/octoshield-helper usr/libexec/octoshield-session usr/lib/octoshield/bin/octoshield-monitor usr/lib/octoshield/src/status-daemon usr/lib/octoshield/src/usb-prompt.sh; do
+for executable in usr/lib/NetworkManager/dispatcher.d/90-octoshield usr/bin/octoshield usr/bin/octoshield-gtk usr/libexec/octoshield-helper usr/libexec/octoshield-session usr/lib/octoshield/bin/octoshield-monitor usr/lib/octoshield/src/status-daemon usr/lib/octoshield/src/usb-prompt.sh; do
     [[ -f $fixture/root/$executable && -x $fixture/root/$executable && ! -L $fixture/root/$executable ]] || fail "missing regular executable $executable"
 done
 for path in \
@@ -377,7 +377,13 @@ done
 [[ -z $(find "$fixture/root/usr/share" -name 'org.octoleo*' -print) ]] || fail 'obsolete application namespace remains in the package'
 [[ -z $(find "$fixture/root/usr/lib/octoshield" -type d ! -perm -0005 -print) ]] || fail 'library directories must be readable/searchable by desktop users'
 [[ -z $(find "$fixture/root/usr/lib/octoshield" -type f ! -perm -0004 -print) ]] || fail 'runtime library must be readable by desktop users'
-[[ -z $(find "$fixture/root/usr" -perm /0022 -print) ]] || fail 'package paths must not be writable by non-root users'
+dispatcher="$fixture/root/usr/lib/NetworkManager/dispatcher.d"
+cmp <(sed 's@/usr/local/@/usr/@g' "$repo/src/nm-dispatcher.sh") "$dispatcher/90-octoshield" || fail 'dispatcher must call the packaged observer'
+for hook in "$dispatcher"/pre-{up,down}.d/90-octoshield; do
+    [[ $(readlink "$hook") == ../90-octoshield ]] || fail 'invalid dispatcher link'
+done
+# Only these two verified symlinks have nominal mode 0777.
+[[ -z $(find "$fixture/root/usr" -perm /0022 ! -path "$dispatcher/pre-up.d/90-octoshield" ! -path "$dispatcher/pre-down.d/90-octoshield" -print) ]] || fail 'package paths must not be writable by non-root users'
 [[ -z $(find "$fixture/root/etc" -perm /0022 -print) ]] || fail 'autostart paths must not be writable by non-root users'
 cmp "$repo/data/io.vdm.OctoShield.UsbAgent.desktop" "$fixture/root/etc/xdg/autostart/io.vdm.OctoShield.UsbAgent.desktop" || fail 'packaged autostart differs from reviewed source'
 for path in "$fixture/root/usr/lib/systemd/system/octoshield-monitor.service" "$fixture/root/usr/lib/systemd/system/octoshield-status.service" "$fixture/root/usr/lib/systemd/user/octoshield-notify.service" "$fixture/root/usr/lib/systemd/user/octoshield-usb-agent.service"; do

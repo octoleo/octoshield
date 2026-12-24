@@ -47,6 +47,26 @@ connections::_physical() {
 connections::_active() {
     connections::_run nmcli --terse --escape no --fields UUID,DEVICE connection show --active
 }
+# A saved UUID can be reused on reconnect. The active path identifies this
+# activation, and the service invocation changes on restart (including boot).
+# Return only fully active links. A transition during inspection is ambiguous.
+connections::_nm_instance() {
+    connections::_run systemctl show --property=InvocationID --value NetworkManager.service
+}
+connections::activations() {
+    local generation rows uuid device state path token
+    generation=$(connections::_nm_instance) && [[ $generation =~ ^[0-9a-f]{32}$ && $generation != 00000000000000000000000000000000 ]] || return 1
+    rows=$(connections::_run nmcli --terse --escape no --fields UUID,DEVICE,STATE,ACTIVE-PATH connection show --active) || return 1
+    [[ $(connections::_nm_instance) == "$generation" ]] || return 1
+    while IFS=: read -r uuid device state path; do
+        [[ $state == activated && $path =~ ^/org/freedesktop/NetworkManager/ActiveConnection/[0-9]+$ ]] || continue
+        office::valid_uuid "$uuid" || continue
+        profiles::valid_interface "$device" || continue
+        token=$(printf '%s\n' "$generation" "$uuid" "$device" "$path" | sha256sum) || return 1
+        printf '%s %s %s\n' "$uuid" "$device" "${token%% *}"
+    done <<<"$rows"
+}
+
 connections::_source_files() {
     local uuid=$1 file directory result='[]' examined=0 matches=0
     for directory in "$PROFILE_ETC/NetworkManager/system-connections" "$PROFILE_RUN/NetworkManager/system-connections" "$CONNECTIONS_LIB/NetworkManager/system-connections"; do

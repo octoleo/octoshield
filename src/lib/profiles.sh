@@ -101,7 +101,9 @@ profiles::_validate_document() {
         and (.autoconnect|type=="boolean") and (.discovery|type=="boolean")
         and (if has("connections") then (.connections|type=="object" and length<=128 and all(to_entries[];
           (.key|test("^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$")) and (.value|connection_override))) else true end);
-      def rule: type=="object" and ((keys-["group"])|sort)==(["id","port","protocol","source","interface","expires_at"]|sort)
+      def rule: type=="object" and ((keys-["group","activation"])|sort)==(["id","port","protocol","source","interface","expires_at"]|sort)
+        and ((has("activation")|not) or (.activation|type=="string" and test("^[0-9a-f]{64}$")) and
+          .expires_at>0 and .interface!="any" and .source!="any" and has("group"))
         and ((has("group")|not) or (.group|type=="string" and test("^g[0-9]{1,16}-[0-9]{1,10}-[0-9]{1,5}$")))
         and (.id|type=="string" and test("^r[0-9]{1,16}-[0-9]{1,10}-[0-9]{1,5}$"))
         and (.port|type=="number" and floor==. and .>=1 and .<=65535)
@@ -118,7 +120,7 @@ profiles::_validate_document() {
         type=="object" and (keys|sort)==(["name","firewall","usb","network","services","monitor"]|sort)
         and (.name|type=="string" and length>=1 and length<=64 and (test("[\u0000-\u001f\u007f]")|not))
         and (.firewall|type=="object" and keys==["rules"] and (.rules|type=="array" and length<=256 and all(.[];rule) and (map(.id)|unique|length)==length
-          and (group_by(.group//.id)|all(.[];length<=32 and (map([.protocol,.source,.interface,.expires_at])|unique|length)==1 and (map(.port)|unique|length)==length))))
+          and (group_by(.group//.id)|all(.[];length<=32 and (map([.protocol,.source,.interface,.expires_at,.activation])|unique|length)==1 and (map(.port)|unique|length)==length))))
         and (.usb|type=="object" and length==0) and (.network|network)
         and (.services|type=="object" and (keys|sort)==(["printing","bluetooth","ssh","discovery","samba","remote_desktop"]|sort) and all(.[];IN("enabled","disabled","baseline"))) and (.monitor|booleans(["enabled"]))))
       and (. as $root | all(.active[]; .=="unmanaged" or $root.profiles[.]!=null))
@@ -295,7 +297,8 @@ profiles::_edited() {
 profiles::_review_rules() {
     jq -r '.rules[] | "  Allow \(.protocol)/\(.port) from \(.source) on \(.interface), " +
         (if .expires_at==0 then "permanent." else
-          "expires " + (.expires_at | try todateiso8601 catch "at the original deadline") + " or earlier on reload." end)' <<<"$1" >&2
+          "expires " + (.expires_at | try todateiso8601 catch "at the original deadline") + " or earlier on reload." end) +
+          (if .activation then " Stop sharing on disconnect (cleanup can be delayed)." else "" end)' <<<"$1" >&2
 }
 profiles::apply() {
     local profile=$1 control=${2-} item reviewed target step outcome code summary start='' candidate config verb=Apply
@@ -503,11 +506,12 @@ profiles::verify() { profile_controls::verify "$@"; }
 # The caller holds the mutation lock. Review both stores together, then
 # publish the profile only after its USB change can be undone on failure.
 profiles::_edit_catalog() {
-    local document=$1 command=$2 profile=$3 base=${4:-$3} scope=${5-} candidate prompt rules connections policy='' devices=0 current
+    local document=$1 command=$2 profile=$3 base=${4:-$3} scope=${5-} candidate prompt rules connections policy='' devices=0 current review
     if [[ $command == create ]]; then
         candidate=$(jq -ce --arg p "$profile" --arg b "$base" '
             select(.profiles[$p]==null and .profiles[$b]!=null and (.profiles|length)<64)
-            | .profiles[$p]=.profiles[$b] | .profiles[$p].name=$p' <<<"$document") || {
+            | .profiles[$p]=.profiles[$b] | .profiles[$p].name=$p
+            | .profiles[$p].firewall.rules |= map(select(.activation==null))' <<<"$document") || {
             core::die 'Profile already exists, base is missing, or profile limit reached.'
             return 1
         }
@@ -526,8 +530,10 @@ profiles::_edit_catalog() {
         }
         prompt="Delete $profile? This removes its settings and"
     fi
-    rules=$(jq -r --arg p "$base" '.profiles[$p].firewall.rules | length' <<<"$document") || return 1
-    connections=$(jq -r --arg p "$base" '.profiles[$p].network.connections | length' <<<"$document") || return 1
+    # Preview exactly what is copied or removed, excluding non-transferable grants.
+    if [[ $command == create ]]; then review=$candidate; else review=$document; fi
+    rules=$(jq -r --arg p "$profile" '.profiles[$p].firewall.rules | length' <<<"$review") || return 1
+    connections=$(jq -r --arg p "$profile" '.profiles[$p].network.connections | length' <<<"$review") || return 1
     if declare -F usb::profile_edit_policy >/dev/null; then
         policy=$(usb::profile_edit_policy "$profile" "$base") || return 1
         if [[ $scope == preferences && -n $policy ]]; then
@@ -537,9 +543,9 @@ profiles::_edit_catalog() {
         devices=$(awk '/^allow / {n++} END {print n+0}' <<<"$policy") || return 1
     fi
     if [[ $command == delete ]] || ((rules + devices + connections > 0)); then
-        profiles::_review_rules "$(jq -c --arg p "$base" '.profiles[$p].firewall' <<<"$document")" || return 1
-        jq -r --arg p "$base" '.profiles[$p].network.connections // {} | to_entries[] |
-            "  Connection \(.key) " + (.value|to_entries|map(.key+"="+(.value|tostring))|join(", "))' <<<"$document" >&2 || return 1
+        profiles::_review_rules "$(jq -c --arg p "$profile" '.profiles[$p].firewall' <<<"$review")" || return 1
+        jq -r --arg p "$profile" '.profiles[$p].network.connections // {} | to_entries[] |
+            "  Connection \(.key) " + (.value|to_entries|map(.key+"="+(.value|tostring))|join(", "))' <<<"$review" >&2 || return 1
         if ((devices)); then profiles::_device_labels <<<"$policy" >&2 || return 1; fi
         core::confirm "$prompt $rules firewall rules, $devices USB approvals and $connections connection exceptions. Other profiles stay unchanged." || return 3
     fi
