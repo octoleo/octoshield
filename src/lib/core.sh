@@ -66,27 +66,37 @@ core::package_available() {
     }
 }
 
+# Root-owned system paths may be readable, but never writable, by others.
+# Private state also excludes group and other access.
+core::safe_directory() {
+    local metadata mask=${2:-022}
+    [[ -d $1 && ! -L $1 ]] || return 1
+    metadata=$(stat -c '%u:%a' -- "$1") || return 1
+    [[ $metadata =~ ^0:([0-7]{3,4})$ ]] || return 1
+    (((8#${BASH_REMATCH[1]} & mask) == 0))
+}
+
+# Require a single link. Callers that read file contents can cap their size.
+core::safe_file() {
+    local metadata limit=${2-} mask=${3:-022}
+    [[ -f $1 && ! -L $1 ]] || return 1
+    metadata=$(stat -c '%u:%a:%h:%s' -- "$1") || return 1
+    [[ $metadata =~ ^0:([0-7]{3,4}):1:([0-9]+)$ ]] || return 1
+    (((8#${BASH_REMATCH[1]} & mask) == 0)) || return 1
+    [[ -z $limit ]] || ((BASH_REMATCH[2] <= limit))
+}
+
 core::private_directory() {
-    local directory=$1 metadata
+    local directory=$1
     if [[ -e $directory || -L $directory ]]; then
-        [[ -d $directory && ! -L $directory ]] || return 1
-        metadata=$(stat -c '%u:%a' -- "$directory") || return 1
-        [[ $metadata =~ ^0:([0-7]{3,4})$ ]] || return 1
-        (((8#${BASH_REMATCH[1]} & 077) == 0)) || return 1
+        core::safe_directory "$directory" 077 || return 1
     else
         install -d -m 0700 -o root -g root -- "$directory" || return 1
     fi
 }
 
 core::safe_lock() {
-    local file=$1 metadata
-    [[ ! -L $file ]] || return 1
-    if [[ -e $file ]]; then
-        [[ -f $file ]] || return 1
-        metadata=$(stat -c '%u:%a:%h' -- "$file") || return 1
-        [[ $metadata =~ ^0:([0-7]{3,4}):1$ ]] || return 1
-        (((8#${BASH_REMATCH[1]} & 077) == 0)) || return 1
-    fi
+    [[ ! -e $1 && ! -L $1 ]] || core::safe_file "$1" '' 077
 }
 
 # Readers hold the admission lock only while acquiring their shared operation

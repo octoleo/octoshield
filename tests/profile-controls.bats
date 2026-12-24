@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # shellcheck disable=SC1091,SC2317,SC2329
 setup() {
+    source "$BATS_TEST_DIRNAME/../src/lib/core.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profiles.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profile_firewall_verify.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profile_controls.sh"
@@ -43,7 +44,7 @@ setup() {
         local value
         value=$(command stat "$@") || return 1
         case "${2-}" in
-            '%u:%a:%h:%s') value="0:${value#*:}" ;;
+            '%u:%a' | '%u:%a:%h:%s') value="0:${value#*:}" ;;
             '%u:%g:%a:%F') value="0:0:${value#*:*:}" ;;
         esac
         printf '%s\n' "$value"

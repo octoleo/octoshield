@@ -3,6 +3,7 @@
 # shellcheck disable=SC1091,SC2317,SC2329
 
 setup() {
+    source "$BATS_TEST_DIRNAME/../src/lib/core.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profiles.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/access.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/office.sh"

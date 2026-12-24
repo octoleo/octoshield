@@ -64,20 +64,10 @@ profile_controls::_firewall_snapshot() {
     jq -cn --arg config "$config" --arg status "$status" --arg ipv4 "$ipv4" --arg ipv6 "$ipv6" '{config:$config,status:$status,ipv4:$ipv4,ipv6:$ipv6}'
 }
 
-profile_controls::_firewall_trusted_path() {
-    local path=$1 kind=${2:-file} owner mode links size
-    [[ ! -L $path ]] || return 1
-    if [[ $kind == directory ]]; then [[ -d $path ]] || return 1; else [[ -f $path ]] || return 1; fi
-    IFS=: read -r owner mode links size < <(stat -c '%u:%a:%h:%s' -- "$path")
-    [[ $owner == 0 && $mode =~ ^[0-7]{3,4}$ && $links =~ ^[0-9]+$ && $size =~ ^[0-9]+$ ]] || return 1
-    (((8#$mode & 0022) == 0)) || return 1
-    [[ $kind == directory ]] || ((links == 1 && size <= 1048576))
-}
-
 profile_controls::_firewall_trusted_tree() (
     set -o pipefail
     local directory=$1 path count=0
-    profile_controls::_firewall_trusted_path "$directory" directory || return 1
+    core::safe_directory "$directory" || return 1
     find "$directory" -print0 | while IFS= read -r -d '' path; do
         # Retained tree names are data, but must be representable by the legacy
         # path-based fingerprint without newline or checksum escaping ambiguity.
@@ -85,8 +75,8 @@ profile_controls::_firewall_trusted_tree() (
         count=$((count + 1))
         ((count <= 4096)) || return 1
         if [[ -d $path ]]; then
-            profile_controls::_firewall_trusted_path "$path" directory || return 1
-        else profile_controls::_firewall_trusted_path "$path" || return 1; fi
+            core::safe_directory "$path" || return 1
+        else core::safe_file "$path" 1048576 || return 1; fi
     done
 )
 
@@ -99,7 +89,7 @@ profile_controls::firewall_baseline_available() {
     baseline="$directory/firewall-baseline"
     profiles::_secure_file "$CORE_STATE" directory && profiles::_secure_file "$CORE_STATE/profiles" directory &&
         profiles::_secure_file "$directory" directory && profiles::_secure_file "$baseline" directory || return 1
-    profile_controls::_firewall_trusted_path "$directory/firewall.json" || return 1
+    core::safe_file "$directory/firewall.json" 1048576 || return 1
     saved=$(profile_controls::_read firewall) || return 1
     jq -se 'length==1 and (.[0] | .schema==1 and
       (.expected|type=="string" and test("^[a-f0-9]{64}$")) and
@@ -107,17 +97,19 @@ profile_controls::firewall_baseline_available() {
       (.before|type=="object" and (.config|type=="string" and test("^[a-f0-9]{64}$")) and
         (.status|type=="string" and length<=262144 and (test("^Status: active(\\n|$)") or .=="Status: inactive")) and
         (.ipv4|type=="string" and length<=4194304) and (.ipv6|type=="string" and length<=4194304)))' <<<"$saved" >/dev/null || return 1
-    profile_controls::_firewall_trusted_tree "$baseline/ufw" && profile_controls::_firewall_trusted_path "$baseline/default-ufw" || return 1
+    profile_controls::_firewall_trusted_tree "$baseline/ufw" && core::safe_file "$baseline/default-ufw" 1048576 || return 1
     fingerprint=$(profile_controls::_tree_hash "$baseline/ufw" "$baseline/default-ufw") || return 1
     [[ $fingerprint == "$(jq -r .before.config <<<"$saved")" ]]
 }
 
+profile_controls::_firewall_paths_safe() {
+    core::safe_directory "$PROFILE_ETC" && core::safe_directory "$PROFILE_ETC/default" &&
+        core::safe_file "$PROFILE_ETC/default/ufw" 1048576 && profile_controls::_firewall_trusted_tree "$PROFILE_ETC/ufw"
+}
+
 profile_controls::firewall_reconcile_safe() {
     local observed ipv4 ipv6
-    if ! profile_controls::_firewall_trusted_path "$PROFILE_ETC" directory ||
-        ! profile_controls::_firewall_trusted_path "$PROFILE_ETC/default" directory ||
-        ! profile_controls::_firewall_trusted_path "$PROFILE_ETC/default/ufw" ||
-        ! profile_controls::_firewall_trusted_tree "$PROFILE_ETC/ufw"; then
+    if ! profile_controls::_firewall_paths_safe; then
         core::die 'UFW configuration paths, ownership or permissions are unsafe. Reconciliation was refused.'
         return 1
     fi
@@ -318,10 +310,10 @@ profile_controls::_record_actual() {
 profile_controls::_firewall_replacement() {
     local defaults="$PROFILE_ETC/default/ufw" file snapshot rules blocked preview
     local -a files=()
-    profile_controls::_firewall_trusted_path "$defaults" && profile_firewall::defaults "$defaults" review || return 1
+    core::safe_file "$defaults" 1048576 && profile_firewall::defaults "$defaults" review || return 1
     for file in "$PROFILE_ETC/ufw/user.rules" "$PROFILE_ETC/ufw/user6.rules"; do
         [[ -e $file || -L $file ]] || continue
-        profile_controls::_firewall_trusted_path "$file" || return 1
+        core::safe_file "$file" 1048576 || return 1
         files+=("$file")
     done
     snapshot=$(profile_controls::_firewall_snapshot) || return 1
@@ -636,10 +628,7 @@ profile_controls::_restore_native() {
                 core::die 'The original firewall baseline is missing, unsafe or differs from its saved fingerprint. Recovery evidence was retained.'
                 return 1
             }
-            if ! profile_controls::_firewall_trusted_path "$PROFILE_ETC" directory ||
-                ! profile_controls::_firewall_trusted_path "$PROFILE_ETC/default" directory ||
-                ! profile_controls::_firewall_trusted_path "$PROFILE_ETC/default/ufw" ||
-                ! profile_controls::_firewall_trusted_tree "$PROFILE_ETC/ufw"; then
+            if ! profile_controls::_firewall_paths_safe; then
                 core::die 'Current firewall paths are unsafe; the original baseline was not installed.'
                 return 1
             fi
@@ -773,7 +762,7 @@ profile_controls::_firewall_restore_preview() {
             printf '\nRetained %s: absent\n' "$label"
             continue
         fi
-        profile_controls::_firewall_trusted_path "$file" || return 1
+        core::safe_file "$file" 1048576 || return 1
         bytes=$(stat -c %s -- "$file") || return 1
         total=$((total + bytes + 256))
         ((total <= 65536)) || return 1
@@ -985,13 +974,13 @@ profile_controls::_verified_ufw_hooks() {
             core::die "UFW $name is missing; restore the installed package rules before continuing."
             return 1
         fi
-        profile_controls::_firewall_trusted_path "$path" || {
+        core::safe_file "$path" 1048576 || {
             core::die "UFW $name has unsafe ownership, permissions or file type."
             return 1
         }
         case "$name" in *.rules) relative="iptables/$name" ;; *) relative=$name ;; esac
         vendor="$PROFILE_SHARE/$relative"
-        profile_controls::_firewall_trusted_path "$vendor" || {
+        core::safe_file "$vendor" 1048576 || {
             core::die "The UFW vendor template for $name is missing or unsafe; reinstall ufw before profile adoption."
             return 1
         }

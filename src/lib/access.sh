@@ -579,11 +579,8 @@ access::restore() {
 }
 
 access::_review_file() {
-    local file=$1 metadata
-    [[ -f $file && ! -L $file ]] || return 1
-    metadata=$(stat -c '%u:%a:%h:%s' -- "$file") || return 1
-    [[ $metadata =~ ^0:([0-7]{3,4}):1:([0-9]+)$ ]] || return 1
-    (((8#${BASH_REMATCH[1]} & 022) == 0 && BASH_REMATCH[2] <= 32768)) || return 1
+    local file=$1
+    core::safe_file "$file" 32768 || return 1
     if [[ -s $file ]]; then LC_ALL=C grep -Iq . "$file" || return 1; fi
     printf '\nCurrent configuration file: %s\n' "$file"
     cat -- "$file" || return 1

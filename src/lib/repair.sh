@@ -6,36 +6,20 @@ REPAIR_ETC=/etc
 
 repair::ids() { printf '%s\n' legacy-sudo-timeout-v1; }
 
-repair::safe_directory() {
-    local metadata
-    [[ -d $1 && ! -L $1 ]] || return 1
-    metadata=$(stat -c '%u:%a' -- "$1") || return 1
-    [[ $metadata =~ ^0:([0-7]{3,4})$ ]] || return 1
-    (((8#${BASH_REMATCH[1]} & 022) == 0))
-}
-
-repair::safe_file() {
-    local metadata
-    [[ -f $1 && ! -L $1 ]] || return 1
-    metadata=$(stat -c '%u:%a:%h:%s' -- "$1") || return 1
-    [[ $metadata =~ ^0:([0-7]{3,4}):1:([0-9]+)$ ]] || return 1
-    (((8#${BASH_REMATCH[1]} & 022) == 0 && BASH_REMATCH[2] <= ${2:-1048576}))
-}
-
 # Verify every ancestor inside a trusted root before reading private snapshots.
 repair::safe_relative_file() {
     local parent=$1 relative=$2 component
-    repair::safe_directory "$parent" || return 1
+    core::safe_directory "$parent" || return 1
     [[ $relative != /* && $relative != *'/../'* && $relative != ../* ]] || return 1
     while [[ $relative == */* ]]; do
         component=${relative%%/*}
         relative=${relative#*/}
         [[ -n $component && $component != . && $component != .. ]] || return 1
         parent+=/$component
-        repair::safe_directory "$parent" || return 1
+        core::safe_directory "$parent" || return 1
     done
     [[ -n $relative && $relative != . && $relative != .. ]] || return 1
-    repair::safe_file "$parent/$relative" "${3:-1048576}"
+    core::safe_file "$parent/$relative" "${3:-1048576}"
 }
 
 repair::sudo_generated() {
@@ -70,15 +54,15 @@ repair::sudo_state() {
     local file="$REPAIR_ETC/sudoers.d/99-octoshield"
     REPAIR_SUDO_STATE=conflict
     REPAIR_SUDO_MESSAGE='The retired sudo policy path is unsafe or unreadable. Review it with an administrator.'
-    repair::safe_directory "$REPAIR_ETC" || return 0
+    core::safe_directory "$REPAIR_ETC" || return 0
     if [[ ! -e $REPAIR_ETC/sudoers.d && ! -L $REPAIR_ETC/sudoers.d ]]; then
         REPAIR_SUDO_STATE=current
         return 0
     fi
-    repair::safe_directory "$REPAIR_ETC/sudoers.d" || return 0
+    core::safe_directory "$REPAIR_ETC/sudoers.d" || return 0
     if [[ ! -e $file && ! -L $file ]]; then
         REPAIR_SUDO_STATE=current
-    elif repair::safe_file "$file"; then
+    elif core::safe_file "$file" 1048576; then
         if repair::sudo_generated "$file"; then
             REPAIR_SUDO_STATE=pending
         elif repair::sudo_receipt_matches "$file"; then
@@ -109,7 +93,7 @@ repair::sudo_plan() {
     REPAIR_PLAN_BASELINE=
     REPAIR_PLAN_SOURCE_HASH=
     REPAIR_PLAN_CURRENT_HASH=$(repair::digest "$file") || return 1
-    repair::safe_directory "$CORE_STATE/backups" || {
+    core::safe_directory "$CORE_STATE/backups" || {
         core::die 'The private recovery directory is unsafe; no sudo policy was changed.'
         return 1
     }
@@ -179,7 +163,7 @@ repair::sudo_plan() {
 
 repair::restore_file() {
     local source=$1 destination=$2 mode
-    repair::safe_file "$source" || return 1
+    core::safe_file "$source" 1048576 || return 1
     mode=$(stat -c '%a' -- "$source") || return 1
     core::write_file "$destination" "$mode" <"$source" || return 1
     chown --reference="$source" -- "$destination" || return 1
@@ -193,9 +177,9 @@ repair::sudo_rollback() {
         core::die 'The saved pre-repair sudo policy changed or is unsafe. It was not restored.'
         return 1
     fi
-    repair::safe_directory "$REPAIR_ETC" && repair::safe_directory "$REPAIR_ETC/sudoers.d" || return 1
+    core::safe_directory "$REPAIR_ETC" && core::safe_directory "$REPAIR_ETC/sudoers.d" || return 1
     if [[ -e $file || -L $file ]]; then
-        repair::safe_file "$file" || return 1
+        core::safe_file "$file" 1048576 || return 1
         actual=$(repair::digest "$file") || return 1
         if ! repair::sudo_generated "$file" && [[ -z $expected || $actual != "$expected" ]]; then
             core::die 'The sudo policy changed outside this repair. It was preserved; use the saved transaction for administrator recovery.'
@@ -234,7 +218,7 @@ repair::sudo_timeout() {
     # remain administrator-owned files and may change while repair is open.
     if [[ $action == restore ]]; then
         candidate=$(mktemp "$CORE_STATE/backups/$CORE_TRANSACTION/.repair-sudo.XXXXXXXX") || return 1
-        if ! cp -p -- "$source" "$candidate" || ! repair::safe_file "$candidate" ||
+        if ! cp -p -- "$source" "$candidate" || ! core::safe_file "$candidate" 1048576 ||
             [[ $(repair::digest "$candidate") != "$source_hash" ]]; then
             core::die 'The original sudo policy changed while preparing recovery. No sudo policy was changed.'
             return 1
@@ -279,7 +263,7 @@ repair::sudo_timeout() {
     }
     receipt="$CORE_STATE/repairs/legacy-sudo-timeout-v1.json"
     if [[ -e $receipt || -L $receipt ]]; then
-        repair::safe_file "$receipt" 4096 || {
+        core::safe_file "$receipt" 4096 || {
             core::die 'The existing repair record is unsafe; no sudo policy was changed.'
             return 1
         }
@@ -305,7 +289,7 @@ repair::sudo_timeout() {
     if ((result == 0)); then visudo --check || result=1; fi
     if ((result == 0)); then
         if [[ $action == restore ]]; then
-            repair::safe_file "$file" && [[ $(repair::digest "$file") == "$source_hash" ]] || result=1
+            core::safe_file "$file" 1048576 && [[ $(repair::digest "$file") == "$source_hash" ]] || result=1
         elif [[ -e $file || -L $file ]]; then result=1; fi
     fi
     if ((result == 0)); then
