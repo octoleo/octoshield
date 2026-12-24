@@ -19,22 +19,11 @@ Existing 1.0 policies remain in place until an administrator chooses a change.
 
 ### Editing and copying
 
-Both editors use the named settings in `PROFILE_SETTINGS` from `src/lib/profiles.sh`.
-This list also defines the order of the existing terminal save arguments.
-An authenticated inspection returns the edited profile’s saved device and
-connection choices. Expanding either list leaves live assignments untouched.
+**Settings → Profiles → Edit** and the terminal editor share `PROFILE_SETTINGS` in `src/lib/profiles.sh`. This list defines the terminal save argument order. **Review devices** and **Review connections** show saved choices without switching assignments. **Bluetooth service** controls the system daemon. Pairing remains in Ubuntu’s Bluetooth settings.
 
-Both editors bind changes to the selected profile. One reviewed save stores
-the preferences and applies only changed controls already using that profile.
-A failed application can leave saved preferences awaiting a retry. The explicit
-`profile set` and `profile rule-add` commands still save without applying.
-Review the effective assignment before applying those edits.
+**Save profile** stores inactive preferences. **Save and apply** reviews changed controls already assigned to that profile. Failed application can leave preferences pending. The explicit `profile set` and `profile rule-add` commands save without applying.
 
-Guided creation defaults to preferences only. A permission transfer includes
-the source profile’s firewall rules with their original deadlines, connection
-overrides and remembered USB approvals. For compatibility, the explicit
-`profile create NAME SOURCE` command requests this transfer. Append
-`preferences` to exclude permissions.
+Guided creation copies preferences by default. **Also copy permissions** includes eligible firewall rules with original deadlines, connection overrides and remembered USB approvals. For compatibility, `profile create NAME SOURCE` requests this transfer. Append `preferences` to exclude permissions.
 
 ### Interrupted switches
 
@@ -44,7 +33,7 @@ global switch an optional `switch` map in the existing schema 1 document
 records each step as skipped, applying, verified, failed or unverified. A
 skipped step retains its earlier operation result and recovery history.
 The backend derives a single switch state from the request, assignments,
-results and outstanding steps. Overview, profile cards, the editor and
+results and outstanding steps. Dashboard, profile cards, the editor and
 `octoshield status` show the incomplete switch separately from explicit overrides. A refresh alone cannot dismiss it.
 
 Applying the same destination again rechecks completed steps, then reviews
@@ -93,6 +82,8 @@ are reevaluated when switching. Unknown devices remain blocked while approval
 is pending. Enrollment and changes affecting input, storage, or docks require
 explicit review and safe recovery handling.
 
+When the managed collector changes externally, use **Monitoring → Enable** or **Disable**. Confirmation reviews the current unit state. OctoShield checks the unit and recovery record again before changing the assigned profile’s collector setting. This leaves the original baseline intact. Applying an entire profile cannot authorize that replacement.
+
 ## Status and interfaces
 
 A root-owned background observer publishes a bounded, sanitized status
@@ -101,12 +92,7 @@ administrator authentication. The GUI and CLI distinguish active, inactive,
 partial, unknown, and unsupported states and identify stale observations.
 Actual OS state determines status, rather than successful command exit alone.
 
-Additional inspection covers Thunderbolt/USB4 memory-access protection,
-container and forwarding exposure, Secure Boot, and storage encryption.
-Detection must explain limitations rather than imply those facilities have
-been reconfigured. Notifications report blocked USB and network changes while
-the application window is closed. Both interfaces expose the same profile
-operations and approval semantics.
+**Settings → System checks** opens contextual **Inspection** for hardware, storage and network exposure. **Dashboard → Listening services → Inspect** uses the same view for service units.
 
 The broker passes validated prompt and result identifiers alongside display
 text. Device labels and translated messages cannot select an approval action

@@ -1,16 +1,10 @@
 # Guided access and actionable diagnostics
 
-OctoShield should explain an observed condition, identify its scope and configuration source, and offer a reviewed action that preserves unrelated protections. The native GTK application and terminal commands use the same Bash controls and fixed helper API.
+The native app and terminal use the same controls. **Firewall** manages incoming permissions. **Connections** edits one saved network at a time. **Inspection** opens from **Settings → System checks** or **Dashboard → Listening services → Inspect**.
 
 ## Implementation scope
 
-- Provide a service-oriented firewall workflow with HTTP/HTTPS presets, detected physical networks, grouped permissions, immediate verified application and revocation, and the effective firewall profile selected by default.
-- Keep saved policy, live policy, temporary deadlines, cancellation, failure and recovery distinct. Route legacy office firewall changes through the profile engine.
-- Present named network connections with narrow privacy overrides, explicit reconnect actions, and separate saved and active verification.
-- Report confirmed root-storage encryption positively without claiming every volume is encrypted. Keep incomplete inspection separate from a detected problem.
-- Inspect Docker bindings, forwarding paths and configuration sources through authenticated details. Preserve container forwarding and outbound networking. Do not describe uninspected virtual machines as verified.
-- Offer bounded local-only Docker configuration guidance and reviewed repairs for supported configurations; never execute arbitrary Compose configuration with administrator privileges.
-- Keep device paths, connection names, container identity and configuration locations out of the public status cache.
+Keep saved policy, observed state and pending edits separate. Configuration sources, device paths, network names and container identities stay out of public status. Reports describe uncertainty and scope, including separate encryption coverage for root, home and swap. A published binding or enabled forwarding alone cannot establish external reachability.
 
 ## Shared command surface
 
@@ -22,33 +16,17 @@ Docker `containers plan/localize` runs through the normal-user adapter. A suppor
 
 A detected LAN selection includes the NetworkManager UUID, interface and subnet. OctoShield checks the selection again before applying it. Timed LAN grants offer **Stop sharing when this network disconnects**. The terminal uses the same option. The backend accepts `N+disconnect` for 1–10080 minutes with a detected `interface@UUID`. A plain duration keeps the existing behaviour. Editing with `keep` preserves the original deadline and activation on the same subnet and interface.
 
-UFW checks the selected subnet and interface. Automatic withdrawal may take time after a sudden disconnect. Use **Stop sharing** before switching networks. **Enable and start** changes a service independently of its firewall permission.
+UFW checks the selected subnet and interface. Automatic withdrawal may take time after a sudden disconnect. Use **Stop sharing** before switching networks. Firewall permissions never start a service. The terminal’s `octoshield office` menu offers separate startup for supported units.
 
-Connection privacy compares the recorded and expected preferences with NetworkManager, including offline entries. A reviewed save binds the profile and observed target to the selected UUID and submits only changed fields. Reconciliation updates the comparison record. **Restore** writes the effective value back to Ubuntu while retaining the original inheritance or override. **Keep** records the reviewed external value as an override after verification. Neither reconnects the link. Discovery verification on an active link is independent of drift in another saved connection.
+**Connections** lists connected entries first within each page. **Edit** binds the draft to the UUID, effective profile and observed settings. **Save changes** confirms the changed fields and verifies the saved values. **Cancel** releases the selection. A stale or missing target cannot redirect a save.
+
+Selected differences offer **Restore** to reapply the effective value or **Keep** to save the reviewed value as a profile exception. Neither reconnects the link. An unavailable resolver check leaves DNS discovery unverified. Inventory changes require separate review to update the comparison record.
 
 ## Firewall failure and recovery
 
-A failed profile result is a persistent operation outcome, not evidence that a
-process still holds the change lock. Access inspection must show that history
-alongside a fresh native observation. UFW reports `disabled (routed)` when IP
-forwarding is disabled; that valid display must not be mistaken for a failed
-deny-forwarding configuration. Verification checks the configured defaults and
-the actual IPv4 and IPv6 input paths and permissions.
+**Firewall → Allow service** opens the form above active permissions. Adding or editing requires a ready profile. Editing keeps the deadline by default. The CLI accepts `keep` for `access update`. **Stop sharing** independently checks the assigned profile, last applied policy and both native rule families. It withdraws only the selected group and verifies the remaining permissions, including when drafts are pending or the observer is stopped.
 
-Access & exceptions lists verified permissions first. It separates pending
-edits from the review form and shows recovery when relevant. It identifies the selected saved profile, the recorded
-assignment, the previous result and a concrete recovery action. Allow and update
-require the selected profile to be ready. Pending edits and a stopped status
-observer do not hide verified live permissions. **Stop sharing** uses a separate check
-of the assigned profile, its last applied policy and both native rule families.
-It removes only the selected group, preserves unrelated drafts and deadlines,
-and verifies remaining rules. A failed check leaves closure unconfirmed.
-If first adoption fails, OctoShield attempts to withdraw the verified new
-grant before requesting separate consent to restore the original firewall.
-Editing a temporary grant keeps its original deadline by default. The CLI
-accepts `keep` in place of minutes for `access update` only. A failed
-dashboard indicator links directly to this recovery section. Inspection and
-recovery preserve the pending permission for a separate review afterward.
+**Firewall recovery** offers actions supported by current evidence. It keeps failed results separate from current observations and preserves the pending form. If first adoption fails, OctoShield attempts to withdraw the verified grant before asking to restore the original firewall. Failed verification leaves closure unconfirmed. When forwarding is off, UFW can report `disabled (routed)`. Verification checks configured defaults and both IPv4 and IPv6 input paths.
 
 `access recover PROFILE` reviews and reapplies only the explicitly selected
 firewall profile. `access restore` reviews restoration of the retained original
@@ -90,12 +68,4 @@ opens a port.
 
 ## Validation
 
-Backend tests mock native changes and cover grouped access, cancellation, partial failures, expiry, revocation, profile consistency, network discovery, privacy overrides, encryption topology and Docker binding classification. Native tests cover effective profile selection, friendly inventories, direct finding actions and meaningful status labels. Run lint, backend tests, native builds/tests, display smoke tests and sanitizers.
-
-Live hardware acceptance must additionally verify LAN-only HTTP/HTTPS from another device, blocked unintended ingress, immediate revocation, reconnect behavior, and continued local and outbound container access. Automated fixtures alone do not establish host protection.
-
-Required native firewall integration uses real UFW, IPv4/IPv6 rules and TCP
-connections inside disposable network and mount namespaces on both supported
-Ubuntu releases. It covers forwarding-disabled hosts, scoped grouped web
-permissions, reload and revocation, failed application, reviewed recovery,
-external drift, and restoration of active and inactive original baselines.
+See [testing](testing.md) for mocked controls, native display checks and disposable UFW integration on both supported Ubuntu releases. Live checks must additionally verify LAN-only HTTP/HTTPS from another device, blocked unintended ingress, revocation, reconnect behavior and continued local and outbound container access.

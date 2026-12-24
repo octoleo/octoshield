@@ -1,70 +1,63 @@
 # OctoShield features
 
-OctoShield manages Ubuntu laptop protection through a native GNOME app and a standalone terminal interface. Both use the same Bash controls. The terminal installation needs no GTK libraries. See the [installation guide](../README.md#choose-your-installation) for Ubuntu 24.04 and 26.04 with systemd.
+The GNOME application and [standalone CLI](../README.md#choose-your-installation) use the same protection controls. **Unlock OctoShield** opens Ubuntu’s PolicyKit dialog. Locking the app or desktop, suspending, ending the session or closing the window ends administrator access and clears private views. Approved work may finish. Existing protections stay in place.
 
-## Start with Overview
+## Dashboard
 
-Check the effective profile and the last observation. A saved preference can differ from the settings Ubuntu is enforcing. OctoShield shows pending edits, stale or unavailable evidence and failed operations separately. Open a finding to review the affected area. Run `octoshield status` for a terminal summary.
+Check the last observation, effective profile and individual overrides. **Choose profile** or **Switch profile** reviews firewall, USB, network privacy, services and monitoring together. If a switch stops, address the reported problem and apply the same destination again. OctoShield rechecks completed steps before retrying unfinished ones. Run `octoshield status` for a terminal summary.
 
-**Unlock** uses Ubuntu’s PolicyKit dialog. One administrator session can handle several reviewed changes. OctoShield never asks for the password itself. Locking the app or desktop, suspending, ending the login session or closing the app ends access and clears private views. A previously approved change may finish. Active protections remain in place. Terminal commands retain their own authentication.
+**Edit profile** opens the current preferences. **Listening services → Inspect** shows each unit’s expected and observed state. After resolving a difference, choose **Recheck this service**. A changed or missing target requires a fresh review.
 
-## Profiles & protection
+## Firewall
 
-Conference, Public, Office and Home are editable. Conference and Public start with more services disabled. Office and Home retain incoming-deny firewall protection and disabled discovery while returning printing, Bluetooth and saved Wi-Fi autoconnect to their original settings.
+**Allow service** offers HTTP and HTTPS as one permission, SSH or custom ports. Select a network or custom scope and a duration, then choose **Allow access**. Starting the service is a separate decision. The equivalent terminal menu is `octoshield access`.
 
-- **Edit** opens the chosen profile. **Review devices** and **Review connections** show the saved choices for that profile without switching. Review changed settings together. Saving an inactive profile stores its preferences. For a profile in use, only changed protections assigned to it are applied.
-- **Create profile** copies preferences by default. **Also transfer permissions** includes reviewed incoming rules, connection overrides and USB approvals. Timed access keeps its deadline.
-- A global switch covers the firewall, USB, network privacy, services and monitoring. Use **Advanced options** to assign an individual protection to another profile. OctoShield never switches profiles based on a network name.
-- **Switch incomplete** shows what succeeded and what still needs attention. Resolve the cause and select the same destination to recheck completed steps and retry unfinished ones.
+Under **Active permissions**, **Edit** preserves the deadline unless you replace it. **Stop sharing** withdraws just the verified permission. If closure is unconfirmed, inspect the rules and test a fresh connection. Existing sessions may continue. See [firewall recovery](recovery.md#recover-a-failed-firewall-change) for failed changes.
 
-Ubuntu security updates, AppArmor and GNOME settings are independent of profile switches. Review five-minute idle locking, immediate locking on screen blanking, media automount and autorun, and available desktop sharing controls under **Your GNOME session**. Restore those settings together from the user’s private baseline. **Open Accounts** uses GNOME’s own password controls.
+New timed LAN permissions default to **Stop sharing when this network disconnects**. A reconnect or NetworkManager restart requires fresh approval. **Stop sharing before switching networks.** Another network can reuse the subnet and interface before cleanup completes.
 
-## USB devices
+Timed grants require a running, enabled observer. The kernel enforces the UTC deadline independently. Reloading UFW or rebooting may end access early. Only explicit application can restore an unexpired grant at its original deadline. Check runtime permissions in OctoShield because `ufw status` omits them.
 
-On first setup, review the physical devices and approve membership once per device for the named profile. Identifying a device alone grants no access. Keep trusted input devices and essential hubs available, remove unfamiliar devices and have a recovery route. USBGuard keeps unknown attachments blocked pending review.
+## Devices
 
-**Allow once** ends on disconnect, USBGuard restart or a USB profile switch. **Remember** authorizes a reviewed device and port for the effective USB profile. **Keep blocked** is the default. A changed device or profile invalidates the review. A network change alone never transfers an approval.
+Before **Set up**, remove unfamiliar USB hardware, retain trusted input devices and hubs, and arrange a recovery route. Review the physical devices for the named profile. Unknown attachments remain blocked pending approval.
 
-**Block** stops current access. **Forget** removes the saved approval, even when the device is unplugged. Other profiles retain their choices. Switching reevaluates attached devices. Safely unmount affected storage first. USB identities can be imitated, so check the physical device.
+- **Allow** opens a decision for a blocked device. **Allow once** expires on disconnect, USBGuard restart or a USB profile switch. **Keep blocked** grants nothing.
+- **Remember** saves the device and port for the effective USB profile. A changed attachment or profile requires another review. Check the hardware because descriptors can be imitated.
+- **Block now** stops current access. **Forget** removes the approval in this profile, including for an unplugged device. Safely unmount storage first.
 
-The packaged prompt agent can offer a review while the window is closed. Turning off automatic prompts leaves enforcement in place. Open **USB devices** to review dismissed attachments later.
+The packaged prompt agent can ask while the window is closed. Disabling **Ask when a new device is connected** leaves enforcement in place. Review dismissed devices here or with `octoshield usb`.
 
-## Access & exceptions
+## Connections
 
-Verified permissions appear first, with their service, addresses, interface, profile and expiry. **Allow service** groups HTTP and HTTPS, or accepts SSH or custom ports. Choose who can connect and for how long. **Edit** keeps the existing deadline unless you replace it. **Stop sharing** withdraws just that permission, even with unrelated drafts, when ownership and removal can be verified. **Closure unconfirmed** requires further inspection.
+Select a saved network, then **Edit**. Set automatic connection, local discovery or the Wi-Fi MAC address. Choose **Save changes** to review the selected edits or **Cancel** to discard them. Unedited mixed settings stay intact. The terminal menu is `octoshield connections`.
 
-**Stop sharing when this network disconnects** is selected by default for new timed permissions on a detected LAN. The app can be closed. The existing status service checks again if a network event is missed. A reconnect or NetworkManager restart requires fresh approval. For timer-only access, clear the option. Permanent permissions are unchanged.
+For a difference on that network, **Restore** reapplies the effective preference and preserves inheritance. **Keep** saves the current value as an exception for this profile. [Review all saved networks](recovery.md#network-profiles) separately to update the comparison record.
 
-**Stop sharing before switching networks.** UFW matches the subnet and interface, which another network can reuse before cleanup completes. The timer remains in force. **Enable and start a service** unmasks, enables and starts that service independently of opening the firewall.
-
-A guided timed grant starts on approval and requires a running, enabled observer. The kernel enforces the UTC deadline independently. UFW reload or reboot may end access early. Only explicit application can restore an unexpired grant at its original deadline. Permanent rules persist in UFW. Check runtime permissions in OctoShield because `ufw status` omits them. Withdrawal and expiry affect new connections. Established sessions may continue.
-
-## Connection privacy
-
-Start with changed settings, including those on offline networks. Compare the profile preference, Ubuntu’s saved value and available active evidence. Use **Next connections** to inspect later entries. **Restore** reapplies the expected value and preserves inheritance or a deliberate override. **Keep** saves the current setting as an override for that connection in the effective profile. Reviewing external changes separately updates only the comparison record.
-
-Review edits to automatic connection, local discovery and Wi-Fi MAC behavior together. Unedited mixed or unknown values stay unchanged. Automatic connection needs no reconnect. Choose **Connect** or **Reconnect** explicitly for activation. Unavailable DNS evidence leaves verification unresolved. The terminal workflows are `octoshield access` and `octoshield connections`.
-
-## Details & fixes
-
-**View services** shows the affected unit, expected setting and current state. After resolving the difference, use **Recheck this service**. If the target changed or disappeared, review the list again.
-
-Inspect Secure Boot, Thunderbolt and USB4, encryption, forwarding and published container ports. Expand configuration sources and move through pages of findings. Root storage, home and swap can have different encryption coverage. Firmware and storage inspection makes no changes.
-
-Docker forwarding can bypass host input rules. A published binding alone cannot prove external reachability. Supported Compose projects offer a localhost-only plan with current and proposed bindings. Review which clients will lose access and back up unmounted changes before recreating the service. Mounted volumes remain. OctoShield uses your existing Docker permissions, rechecks the plan and verifies the resulting bindings.
-
-Include the generated override in future deployments. **Applied configuration** is a private, resolved model that can contain secrets. Keep it out of reports and back up the original project separately. Unsupported launchers, host networking and uncertain sources require manual review. Use `octoshield diagnostics` to inspect and `octoshield containers` to review eligible services.
+Automatic connection needs no reconnect. Use **Connect** for an offline network or **Reconnect** to activate a pending change. DNS discovery may remain unverified even when NetworkManager has applied the settings.
 
 ## Monitoring
 
-The collector reports firewall, authentication and USB alert counts with their observation time. **Service log** opens the journal. Enable desktop notifications separately for your user. Counts alone cannot establish a compromise.
+Check collector health, alert counts and **Service log**. If the collector changed externally, inspect its current state and confirm **Enable** or **Disable**. For managed monitoring, this updates only the assigned profile’s collector setting and retains the recovery baseline. Desktop notifications are a separate user preference.
 
-Uplink monitoring compares physical connections, relevant VPNs and default routes independently of Docker bridge churn. After a read outage, each check resumes from its own last verified observation. One network alert opens all affected permissions for review. Broader published bindings lead to the affected service. Alerts leave profiles, Traefik and firewall rules untouched.
+Network alerts open affected permissions. A broadened Docker binding opens that service for review. Alerts leave routing, profiles and firewall rules untouched. Counts alone cannot establish a compromise.
 
-## Recovery and application updates
+## Activity
 
-**Recovery** shows incomplete operations and offers scoped restoration from original settings. **Activity** lists private action records. A record can explain a failure even when no safe baseline exists. Review **Restore all** separately. **Repair system** appears for applicable retired settings, including the former sudo timeout. Review the [recovery guide](recovery.md) before making changes that could affect access.
+Inspect incomplete operations and private records. A record alone cannot restore settings. Review **Restore original settings** for one control or **Restore all** for managed protections. **Retired settings** appears when an earlier policy needs attention. Read the [recovery guide](recovery.md) before changes that could affect access.
 
-Use **About OctoShield → Application updates** for a manual check. Only an exact matching newer official package gets a download link. Ubuntu’s installer handles authentication and replacement. Installation and upgrade retain saved choices and do not enroll devices or select a new profile. An optional [signed APT repository](distribution.md#updates-through-a-signed-apt-repository) is also available.
+## Settings
 
-Protection depends on the actual laptop, connected devices and network paths. Use the [hardware acceptance checklist](testing.md#hardware-acceptance-checklist) on a recoverable system before relying on the results.
+Edit Conference, Public, Office, Home or a custom profile. **Save profile** stores inactive preferences. **Save and apply** reviews only changed controls using that profile. **Services → Bluetooth service** controls the system service. Use Ubuntu’s Bluetooth settings to pair devices.
+
+**Create profile** copies preferences by default. **Also copy permissions** includes eligible firewall rules, connection exceptions and USB approvals. Timed rules retain their deadlines. Permissions tied to the current network activation stay with the original profile. **Advanced options** assigns individual controls.
+
+Ubuntu updates, AppArmor and **GNOME session** settings apply independently of profile switches. Review idle locking, media handling and desktop sharing here. Restore GNOME preferences from the user’s private baseline. **Open Accounts** opens Ubuntu’s password controls.
+
+### System checks
+
+Choose **Review** beside a check to open **Inspection**. Review Secure Boot, Thunderbolt and USB4, storage encryption, forwarding and Docker ports. Root, home and swap can have different coverage. Firmware and storage inspection makes no changes.
+
+Docker forwarding can bypass host input rules. For supported Compose services, review a localhost-only plan using your existing Docker permissions. Back up unmounted changes before recreation. Include the generated override in future deployments and keep **Applied configuration** private because it can contain secrets. Use `octoshield diagnostics` or `octoshield containers` in a terminal.
+
+Use **About OctoShield → Application updates** for a manual release check. Ubuntu’s package manager installs matching updates. See the [hardware acceptance checklist](testing.md#hardware-acceptance-checklist) before relying on protection.
