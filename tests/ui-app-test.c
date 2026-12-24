@@ -1994,7 +1994,7 @@ static void test_access_withdrawal_unconfirmed(void)
     /* Interrupted before the helper could return its own closure result. */
     remember_result(&op, FALSE, 0);
     g_assert_true(g_str_has_prefix(test_app.result_summary, "Closure unconfirmed."));
-    g_assert_nonnull(strstr(test_app.result_summary, "Refresh Access & exceptions"));
+    g_assert_nonnull(strstr(test_app.result_summary, "Refresh Firewall"));
     clear_activity(&test_app);
 }
 
@@ -2544,19 +2544,21 @@ static void test_adaptive_window(void)
     g_assert_true(window_key(NULL, GDK_KEY_F9, 0, 0, &test_app));
     settle_window();
     g_assert_true(adw_overlay_split_view_get_show_sidebar(test_app.split));
-    for (int i = 0; i < 8; i++) {
+    g_assert_null(gtk_list_box_get_row_at_index(test_app.navigation, 7));
+    for (int i = 0; i < 7; i++) {
         GtkListBoxRow *row = gtk_list_box_get_row_at_index(test_app.navigation, i);
+        g_assert_nonnull(row);
         gtk_list_box_select_row(test_app.navigation, row);
         GtkStackPage *page = gtk_stack_get_page(test_app.pages, gtk_stack_get_visible_child(test_app.pages));
         g_assert_true(widget_has_label_text(GTK_WIDGET(row), gtk_stack_page_get_title(page)));
-        g_assert_cmpstr(adw_window_title_get_title(test_app.page_title), ==, gtk_stack_page_get_title(page));
+        g_assert_cmpstr(gtk_stack_page_get_name(page), !=, "diagnostics");
     }
     g_assert_false(adw_overlay_split_view_get_show_sidebar(test_app.split));
     settle_window();
     g_assert_true(window_key(NULL, GDK_KEY_F9, 0, 0, &test_app));
     settle_window();
     g_assert_true(adw_overlay_split_view_get_show_sidebar(test_app.split));
-    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "recovery");
+    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "protections");
     g_signal_emit_by_name(test_app.navigation, "row-activated", gtk_list_box_get_selected_row(test_app.navigation));
     g_assert_false(adw_overlay_split_view_get_show_sidebar(test_app.split));
     select_page(&test_app, "overview");
