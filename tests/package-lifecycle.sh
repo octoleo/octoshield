@@ -9,7 +9,7 @@ fail() {
     printf 'Package lifecycle test: %s\n' "$*" >&2
     exit 1
 }
-[[ ($# -eq 2 || $# -eq 3) && $1 == --disposable-system ]] || fail 'refusing host changes; usage: tests/package-lifecycle.sh --disposable-system PACKAGE.deb [OLDER-PACKAGE.deb] inside disposable CI only'
+[[ ($# -eq 2 || $# -eq 3) && $1 == --disposable-system ]] || fail 'refusing host changes; usage: tests/package-lifecycle.sh --disposable-system PACKAGE.deb [BASELINE.deb] inside disposable CI only'
 [[ ${CI:-} == true || ${GITHUB_ACTIONS:-} == true ]] || fail 'this destructive test requires CI=true or GITHUB_ACTIONS=true and an explicitly disposable system'
 ((EUID == 0)) || fail 'this disposable-system test requires root'
 archive=$(realpath -- "$2")
@@ -22,7 +22,10 @@ if [[ $# -eq 3 ]]; then
     [[ -f $baseline && $(dpkg-deb --field "$baseline" Package) == octoshield ]] || fail 'upgrade baseline must be an actual OctoShield package'
     baseline_version=$(dpkg-deb --field "$baseline" Version)
     [[ $baseline_version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail 'upgrade baseline is not a stable version'
-    dpkg --compare-versions "$destination_version" gt "$baseline_version" || fail 'upgrade destination is not newer than the supplied baseline'
+    # Development builds retain the current release number until publication.
+    if [[ $baseline_version != 1.3.5 || $destination_version != 1.3.5 ]]; then
+        dpkg --compare-versions "$destination_version" gt "$baseline_version" || fail 'upgrade destination is not newer than the supplied baseline'
+    fi
 fi
 if [[ $(dpkg-query -W -f='${Status}' octoshield 2>/dev/null || :) == 'install ok installed' ]]; then
     fail 'OctoShield is already installed; this does not appear to be a fresh disposable test system'
@@ -46,8 +49,7 @@ install -d -m 0700 "${preferences%/*}"
 printf 'User choices must survive a package upgrade.\n' >"$preferences"
 chmod 0600 "$preferences"
 preferences_checksum=$(sha256sum "$preferences")
-profile_checksum=''
-usb_policy_checksum=''
+choices_manifest=''
 monitor_enabled=false
 policy_snapshot=$(mktemp)
 observer_fixture=$(mktemp -d)
@@ -67,15 +69,25 @@ for directory in /etc/ufw /etc/usbguard /etc/NetworkManager /etc/sudoers.d /etc/
     fi
 done
 
+# Compare the complete set, including permissions. An unchanged saved rule
+# alone would miss a new active-profile marker or a newly enrolled device.
+saved_choices() {
+    find /var/lib/octoshield \( -path '*/profiles/*' -o -path '*/usb/*' \) ! -type d \
+        -printf '%P %U:%G:%m %l\n' -type f -exec sha256sum {} + | LC_ALL=C sort
+}
+
 check_preserved_state() {
     local package current
     [[ -f $marker && $(sha256sum "$marker") == "$marker_checksum" ]] || fail 'private recovery snapshot was removed or changed'
     [[ -f $preferences && $(sha256sum "$preferences") == "$preferences_checksum" ]] || fail 'user preference was removed or changed'
-    if [[ -n $profile_checksum ]]; then
-        [[ $(sha256sum /var/lib/octoshield/profiles/state.json) == "$profile_checksum" ]] || fail 'profile settings were reset or changed'
-    fi
-    if [[ -n $usb_policy_checksum ]]; then
-        [[ $(sha256sum /var/lib/octoshield/usb/profiles/lifecycle.rules) == "$usb_policy_checksum" ]] || fail 'remembered profile USB approval was removed or changed'
+    [[ $(saved_choices) == "$choices_manifest" ]] || fail 'package changed profile assignments, recovery settings or USB enrollment'
+    if [[ -n $choices_manifest && -f /usr/lib/octoshield/src/lib/profiles.sh ]]; then
+        # Read through the newly installed version, even when the file bytes match.
+        (
+            # shellcheck disable=SC1091
+            source /usr/lib/octoshield/src/lib/profiles.sh
+            CORE_STATE=/var/lib/octoshield profiles::_read >/dev/null
+        ) || fail 'installed version cannot read the saved profile choices'
     fi
     if [[ -s $policy_snapshot ]]; then
         sha256sum --check --quiet "$policy_snapshot" || fail 'native security configuration changed during package lifecycle'
@@ -172,6 +184,13 @@ upgrade_with_observer_fixture() {
 export DEBIAN_FRONTEND=noninteractive
 apt-get install --yes --no-install-recommends "$baseline"
 [[ $(dpkg-query -W -f='${Version}' octoshield) == "$(dpkg-deb --field "$baseline" Version)" ]] || fail 'baseline version was not installed'
+if [[ ${baseline_version:-} == 1.3.5 && $destination_version == 1.3.5 ]]; then
+    # Version alone cannot distinguish a replacement from a no-op.
+    dpkg-deb --control "$archive" "$observer_fixture/candidate"
+    if cmp -s "$observer_fixture/candidate/md5sums" /var/lib/dpkg/info/octoshield.md5sums; then
+        fail 'same-version test requires a distinct candidate payload'
+    fi
+fi
 /usr/bin/octoshield --help >/dev/null
 /usr/bin/octoshield --version
 [[ -x /usr/bin/octoshield-gtk && -x /usr/libexec/octoshield-helper ]] || fail 'desktop executable or fixed privileged helper is missing'
@@ -189,25 +208,37 @@ jq -e -s '.[-1] == {type:"done",success:false}' <<<"$helper_output" >/dev/null |
 check_preserved_state
 check_inactive_services
 
-# Seed meaningful saved choices using the installed baseline's own schema. No
-# policy is selected or applied: this checks persistence, not hardware access.
+# Record assignments using the installed schema without applying native policy.
 # Releases before named profiles are still supported as upgrade baselines.
 seed_profile_choices() {
+    # Grouped ports and per-connection overrides first shipped in 1.3.0.
+    local guided=false
+    if dpkg --compare-versions "$(dpkg-query -W -f='${Version}' octoshield)" ge 1.3.0; then guided=true; fi
     # shellcheck disable=SC1091
     source /usr/lib/octoshield/src/lib/profiles.sh
     install -d -m 0700 /var/lib/octoshield/profiles /var/lib/octoshield/usb /var/lib/octoshield/usb/profiles
-    profiles::_defaults | jq '.profiles.lifecycle = .profiles.office |
+    profiles::_defaults | jq --argjson guided "$guided" --argjson deadline "$(($(date +%s) + 3600))" '
+        .global = "lifecycle" |
+        .active = {firewall:"lifecycle",usb:"unmanaged",network:"lifecycle",services:"lifecycle",monitor:"home"} |
+        .profiles.lifecycle = .profiles.office |
         .profiles.lifecycle.name = "Lifecycle saved choices" |
         .profiles.lifecycle.services.printing = "enabled" |
+        .profiles.lifecycle.monitor.enabled = false |
         .profiles.lifecycle.network.autoconnect = false |
-        .profiles.lifecycle.firewall.rules = [{id:"r1-1-1",port:8443,protocol:"tcp",source:"192.0.2.0/24",interface:"any",expires_at:0}]' \
+        .profiles.lifecycle.firewall.rules = [
+            {id:"r1-1-1",port:8443,protocol:"tcp",source:"192.0.2.0/24",interface:"any",expires_at:0},
+            {id:"r2-1-1",port:80,protocol:"tcp",source:"2001:db8::/64",interface:"eth0",expires_at:$deadline}] |
+        if $guided then
+            .profiles.lifecycle.network.connections["11111111-2222-3333-4444-555555555555"] = {autoconnect:true,discovery:false,mac:"stable"} |
+            .profiles.lifecycle.firewall.rules[1].group = "g2-1-1" |
+            .profiles.lifecycle.firewall.rules[2] = (.profiles.lifecycle.firewall.rules[1] | .id="r2-1-2" | .port=443)
+        else . end' \
         >/var/lib/octoshield/profiles/state.json
     profiles::_validate_document </var/lib/octoshield/profiles/state.json || fail 'saved-profile fixture does not match the baseline schema'
     chmod 0600 /var/lib/octoshield/profiles/state.json
-    profile_checksum=$(sha256sum /var/lib/octoshield/profiles/state.json)
     printf 'allow id 1234:5678 hash "lifecyclefixture" via-port "1-2"\n' >/var/lib/octoshield/usb/profiles/lifecycle.rules
     chmod 0600 /var/lib/octoshield/usb/profiles/lifecycle.rules
-    usb_policy_checksum=$(sha256sum /var/lib/octoshield/usb/profiles/lifecycle.rules)
+    choices_manifest=$(saved_choices)
 }
 if [[ -f /usr/lib/octoshield/src/lib/profiles.sh ]]; then
     seed_profile_choices
@@ -261,6 +292,9 @@ elif [[ ${baseline_version:-} == 1.2.1 ]]; then
     printf 'PASS: published %s upgrades normally with an active shared-lock observer.\n' "$baseline_version"
 fi
 [[ $(dpkg-query -W -f='${Version}' octoshield) == "$(dpkg-deb --field "$archive" Version)" ]] || fail 'new version was not installed'
+if [[ -d $observer_fixture/candidate ]]; then
+    cmp -s "$observer_fixture/candidate/md5sums" /var/lib/dpkg/info/octoshield.md5sums || fail 'same-version replacement did not install the candidate payload'
+fi
 /usr/bin/octoshield --help >/dev/null
 [[ ! -e /run/octoshield-package-maintenance ]] || fail 'upgrade did not release maintenance exclusion'
 [[ -x /usr/libexec/octoshield-session && $(stat -c '%u:%g:%a' /usr/libexec/octoshield-session) == 0:0:755 ]] || fail 'session broker is missing or has unsafe ownership/permissions'
@@ -274,7 +308,7 @@ check_preserved_state
 check_inactive_services
 
 # Old baselines without named profiles acquire a persistence fixture now.
-if [[ -z $profile_checksum ]]; then seed_profile_choices; fi
+if [[ -z $choices_manifest ]]; then seed_profile_choices; fi
 start_observer_fixture
 upgrade_with_observer_fixture
 check_preserved_state
