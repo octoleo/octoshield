@@ -43,6 +43,11 @@ output streams have drained.
 
 ## Guided USB decisions
 
+During enrollment, review connected devices individually. Keep essential
+input and hubs available. The helper rechecks the complete device set before
+enabling protection. Enrollment for an inactive profile leaves the current
+profile in effect.
+
 The status observer publishes a bounded, sanitized inventory for navigation
 without elevation. Device rows show current authorization, device type, port,
 and the effective USB profile. A new blocked attachment opens a decision dialog
@@ -58,9 +63,15 @@ before applying the decision. Device replacement, daemon restart or a profile
 change invalidates an old decision. Existing input/storage disruption safeguards
 remain in place. Dismissed attachments do not repeatedly reopen the same dialog.
 
-The standalone CLI keeps its existing explicit authorization and review flow.
-Desktop automatic USB prompts have a visible user preference; their absence
-never changes USBGuard's enforcement policy.
+The helper verifies a remembered grant against both saved rules and the
+observed device. **Block** stops current access while retaining a saved
+approval. **Forget** removes the approval from the effective profile. An
+unplugged device can be forgotten through **Remembered devices**. Saved
+approval details require an authenticated read and clear when the app locks.
+
+The `octoshield usb` menu keeps explicit terminal authorization and review.
+The desktop prompt preference is independent of general notification
+settings and USBGuard enforcement.
 
 The observer refreshes a separate `/run/octoshield/usb.json` snapshot every two
 seconds after collection, with a ten-second freshness limit. Slow system-wide

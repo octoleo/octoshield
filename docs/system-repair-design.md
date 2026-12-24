@@ -3,9 +3,9 @@
 ## Purpose
 
 Removing a control from OctoShield does not undo the native configuration that
-older releases installed. Recovery & updates therefore provides **Repair
-system**, also available as `octoshield repair`, to inspect and retire known
-obsolete OctoShield settings after an update.
+older releases installed. **Recovery → Retired settings** offers **Repair system**
+when inspection finds an applicable cleanup. Use `octoshield repair` from a
+local terminal to inspect the same settings.
 
 Repair is a fixed registry of individually reviewed migrations. Each migration
 has a stable identifier, a native-state check, an exact proposed change, and
@@ -26,8 +26,8 @@ error; a conflicting administrator edit is preserved and explained. Existing
 profile application and baseline restoration remain separately reviewed actions.
 
 Installation and package upgrades retain their program/service lifecycle role.
-The passive status observer reports pending repair in Recovery & updates; the
-user starts and reviews the system change explicitly.
+The status observer reports pending repair in Recovery. The user starts
+and reviews the system change explicitly.
 
 ## Initial migration: retired sudo timeout
 
