@@ -24,23 +24,11 @@ controls::ufw_defaults() {
     ' "$file"
 }
 
-# Backwards-compatible entry points use the same profile engine as both UIs.
-controls::apply_firewall() {
+# The legacy apply shortcuts use the same reversible profile engine.
+controls::apply_conference() {
     core::require_root || return 1
     controls::local_console || return 1
-    profiles::apply conference firewall
-}
-
-controls::apply_network() {
-    core::require_root || return 1
-    controls::local_console || return 1
-    profiles::apply conference network
-}
-
-controls::apply_services() {
-    core::require_root || return 1
-    controls::local_console || return 1
-    profiles::apply conference services
+    profiles::apply conference "$1"
 }
 
 controls::apply_updates() {

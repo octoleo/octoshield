@@ -133,11 +133,13 @@ setup() {
 }
 
 @test 'LAN scopes normalize both address families without broadening to every network' {
-    [ "$(connections::_subnet 192.168.25.42/24)" = 192.168.25.0/24 ]
-    [ "$(connections::_subnet 2001:db8::42/64)" = 2001:db8:0:0:0:0:0:0/64 ]
-    [ "$(connections::_subnet fd12:1234:5678:9abc::1/56)" = fd12:1234:5678:9a00:0:0:0:0/56 ]
-    run ! connections::_subnet 0.0.0.0/0
-    run ! connections::_subnet ::/0
+    [ "$(profiles::network 192.168.25.42/24)" = 192.168.25.0/24 ]
+    [ "$(profiles::network 2001:db8::42/64)" = 2001:db8:0:0:0:0:0:0/64 ]
+    [ "$(profiles::network fd12:1234:5678:9abc::1/56)" = fd12:1234:5678:9a00:0:0:0:0/56 ]
+    run ! profiles::network 0.0.0.0/0
+    run ! profiles::network ::/0
+    run ! profiles::network 192.168.25.42
+    run ! profiles::network any
 }
 
 @test 'applied privacy and resolver verification differs from saved-only checks' {
@@ -240,11 +242,11 @@ setup() {
 
 @test 'connection reconnect requires its own confirmation and checks observed activation' {
     APPROVE=no
-    run connections::reconnect "$UUID"
+    run connections::dispatch reconnect "$UUID"
     [ "$status" -ne 0 ]
     [ ! -s "$CALLS" ]
     APPROVE=yes
-    connections::reconnect "$UUID" >/dev/null
+    connections::dispatch reconnect "$UUID" >/dev/null
     grep -q '^reconnect --wait 30 connection up uuid ' "$CALLS"
 }
 
@@ -257,7 +259,7 @@ setup() {
 
 @test 'changed connection identity or secret source invalidates reconnect review' {
     core::confirm() { printf '\n# credentials changed\n' >>"$PROFILE_ETC/NetworkManager/system-connections/office.nmconnection"; }
-    run connections::reconnect "$UUID"
+    run connections::dispatch reconnect "$UUID"
     [ "$status" -ne 0 ]
     [[ $output == *'changed during review'* ]]
     run ! grep -q '^reconnect ' "$CALLS"

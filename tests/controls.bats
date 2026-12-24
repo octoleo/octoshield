@@ -12,9 +12,6 @@ setup() {
     : >"$CALLS"
     unset SSH_CLIENT SSH_CONNECTION SSH_TTY
     export FAIL=''
-    export SERVICE_UNITS='ssh.service'
-    export PROFILES=$'11111111-1111-1111-1111-111111111111:802-11-wireless\n22222222-2222-2222-2222-222222222222:802-3-ethernet'
-
     fake() {
         printf '%s\n' "$*" >>"$CALLS"
         [[ $* != "$FAIL" ]]
@@ -27,7 +24,6 @@ setup() {
     }
     core::confirm() { fake confirm; }
     core::install_packages() { fake install "$@"; }
-    core::backup() { fake backup "$@"; }
     core::record() { fake record "$@"; }
     core::write_file() {
         fake write "$@" || return 1
@@ -35,27 +31,8 @@ setup() {
         cat >"$WRITES$1"
     }
     ufw() { fake ufw "$@"; }
-    controls::ufw_defaults() { printf 'IPV6=yes\nMANAGE_BUILTINS=no\n'; }
-    nmcli() {
-        fake nmcli "$@" || return 1
-        if [[ $* == '--terse --fields UUID,TYPE connection show' ]]; then
-            printf '%s\n' "$PROFILES"
-        fi
-    }
-    systemctl() {
-        fake systemctl "$@" || return 1
-        case "$*" in
-            'show --property=LoadState --value '*)
-                if [[ " $SERVICE_UNITS " == *" $4 "* ]]; then
-                    printf 'loaded\n'
-                else
-                    printf 'not-found\n'
-                fi
-                ;;
-            'show --property=UnitFileState --value '*) printf 'enabled\n' ;;
-            'show --property=ActiveState --value '*) printf 'active\n' ;;
-        esac
-    }
+    nmcli() { fake nmcli "$@"; }
+    systemctl() { fake systemctl "$@"; }
     apt-config() { fake apt-config "$@"; }
     aa-enabled() { fake aa-enabled "$@"; }
     aa-status() { fake aa-status; }
@@ -69,8 +46,12 @@ setup() {
 
 @test 'all security controls reject insufficient privilege before mutation' {
     FAIL=root
-    for control in firewall network services updates apparmor; do
+    for control in updates apparmor; do
         run "controls::apply_$control"
+        [ "$status" -ne 0 ]
+    done
+    for control in firewall network services; do
+        run controls::apply_conference "$control"
         [ "$status" -ne 0 ]
     done
     [ "$(sort -u "$CALLS")" = root ]
@@ -78,7 +59,7 @@ setup() {
 
 @test 'firewall cannot change the host from an SSH session' {
     export SSH_CONNECTION='192.0.2.1 12345 192.0.2.2 22'
-    run controls::apply_firewall
+    run controls::apply_conference firewall
     [ "$status" -ne 0 ]
     [ "$(cat "$CALLS")" = root ]
 }
@@ -141,7 +122,6 @@ setup() {
     local control package
     for control in updates apparmor; do
         case "$control" in
-            firewall) package=ufw ;;
             updates) package=unattended-upgrades ;;
             apparmor) package='apparmor apparmor-utils' ;;
         esac
@@ -157,7 +137,7 @@ setup() {
 @test 'legacy firewall network and service commands use reversible Conference profiles' {
     profiles::apply() { fake profile "$@"; }
     for control in firewall network services; do
-        run "controls::apply_$control"
+        run controls::apply_conference "$control"
         [ "$status" -eq 0 ]
         grep -Fx "profile conference $control" "$CALLS"
     done
@@ -168,7 +148,7 @@ setup() {
 @test 'legacy commands propagate profile engine failure' {
     profiles::apply() { return 7; }
     for control in firewall network services; do
-        run "controls::apply_$control"
+        run controls::apply_conference "$control"
         [ "$status" -eq 7 ]
     done
 }

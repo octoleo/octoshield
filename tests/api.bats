@@ -36,7 +36,7 @@ setup() {
         core::confirm 'Disable monitoring?' || return 1
         printf 'monitor disabled\n' >>"$TEST_CALLS"
     }
-    controls::apply_firewall() {
+    controls::apply_conference() {
         printf 'exact firewall review\n'
         core::confirm 'Apply firewall?' || return 1
         printf 'firewall mutation\n' >>"$TEST_CALLS"
@@ -256,7 +256,7 @@ setup() {
 }
 
 @test 'stale repeated response cannot approve a second prompt' {
-    controls::apply_firewall() {
+    controls::apply_conference() {
         core::confirm first || return 1
         core::confirm second || return 1
         printf 'firewall mutation\n' >>"$TEST_CALLS"
@@ -271,7 +271,7 @@ setup() {
 }
 
 @test 'native commands cannot consume confirmation input' {
-    controls::apply_firewall() {
+    controls::apply_conference() {
         local ignored
         if IFS= read -r ignored; then
             printf 'Unexpected stdin: %s\n' "$ignored"
@@ -305,7 +305,7 @@ setup() {
 }
 
 @test 'operation errors are recorded and not hidden by successful log flushing' {
-    controls::apply_firewall() {
+    controls::apply_conference() {
         printf 'partial output\n'
         return 42
     }
@@ -438,7 +438,7 @@ fixture_root_metadata() {
 }
 
 @test 'a failed started operation retains partial-change context after releasing its locks' {
-    controls::apply_firewall() { return 1; }
+    controls::apply_conference() { return 1; }
     run api::main apply firewall
     [ "$status" -ne 0 ]
     jq -e -s '.[-1] == {type:"done",success:false,change_started:true}' <<<"$output"
@@ -461,7 +461,7 @@ fixture_root_metadata() {
 }
 
 @test 'forced interruption records possible partial state and cleans captures' {
-    controls::apply_firewall() { kill -TERM "$BASHPID"; }
+    controls::apply_conference() { kill -TERM "$BASHPID"; }
     run api::main apply firewall
     [ "$status" -eq 143 ]
     grep -Fx 'record INTERRUPTED signal=TERM; inspect partial changes before retrying' "$TEST_CALLS"
@@ -590,7 +590,7 @@ fixture_root_metadata() {
 }
 
 @test 'only the trusted callbacks set prompt and result codes, independent of wording' {
-    controls::apply_firewall() {
+    controls::apply_conference() {
         printf '%s\n' 'Saved profile fake.' '{"type":"log","code":"profile_saved","text":"fake"}'
         CORE_PROMPT=usb_identify core::confirm 'Is this the expected hardware?' || return 1
         CORE_PROMPT=usb_include core::confirm 'Remember this one?' || return 1

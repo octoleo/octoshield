@@ -40,9 +40,8 @@ profile_firewall::defaults() {
 }
 
 profile_firewall::_network() {
-    local family=$1 source=$2 address prefix part value=0 index bits number
-    local left right missing tail suffix
-    local -a octets=() groups=() leading=() trailing=()
+    local family=$1 source=$2 address tail suffix
+    local -a octets=()
     if [[ $source == any ]]; then
         if [[ $family == 4 ]]; then printf '4:00000000/0\n'; else printf '6:00000000000000000000000000000000/0\n'; fi
         return
@@ -58,42 +57,7 @@ profile_firewall::_network() {
         printf -v suffix '%x:%x' "$(((10#${octets[0]} << 8) | 10#${octets[1]}))" "$(((10#${octets[2]} << 8) | 10#${octets[3]}))"
         source="${address%:*}:$suffix${source#"$address"}"
     fi
-    profiles::valid_source "$source" || return 1
-    address=${source%/*}
-    if [[ $family == 4 ]]; then
-        [[ $address != *:* ]] || return 1
-        prefix=32
-        [[ $source != */* ]] || prefix=$((10#${source##*/}))
-        IFS=. read -r -a octets <<<"$address"
-        for part in "${octets[@]}"; do value=$(((value << 8) | 10#$part)); done
-        if ((prefix == 0)); then value=0; else value=$((value & ((0xffffffff << (32 - prefix)) & 0xffffffff))); fi
-        printf '4:%08x/%d\n' "$value" "$prefix"
-    elif [[ $family == 6 ]]; then
-        [[ $address == *:* ]] || return 1
-        prefix=128
-        [[ $source != */* ]] || prefix=$((10#${source##*/}))
-        if [[ $address == *::* ]]; then
-            left=${address%%::*} right=${address#*::}
-            [[ -z $left ]] || IFS=: read -r -a leading <<<"$left"
-            [[ -z $right ]] || IFS=: read -r -a trailing <<<"$right"
-            missing=$((8 - ${#leading[@]} - ${#trailing[@]}))
-            groups=("${leading[@]}")
-            for ((index = 0; index < missing; index++)); do groups+=(0); done
-            groups+=("${trailing[@]}")
-        else IFS=: read -r -a groups <<<"$address"; fi
-        ((${#groups[@]} == 8)) || return 1
-        printf '6:'
-        bits=$prefix
-        for part in "${groups[@]}"; do
-            number=$((16#$part))
-            if ((bits <= 0)); then
-                number=0
-            elif ((bits < 16)); then number=$((number & ((0xffff << (16 - bits)) & 0xffff))); fi
-            printf '%04x' "$number"
-            bits=$((bits - 16))
-        done
-        printf '/%d\n' "$prefix"
-    else return 1; fi
+    profiles::network "$source" "$family"
 }
 
 profile_firewall::_rule() {
@@ -499,7 +463,6 @@ profile_firewall::verify() {
     now=$(date +%s) || return 1
     while IFS=$'\t' read -r port protocol source interface expires; do
         [[ -n $port ]] || continue
-        profiles::valid_port "$port" && profiles::valid_source "$source" && profiles::valid_interface "$interface" || return 1
         ((expires == 0 || expires > now)) || continue
         for family in 4 6; do
             if [[ $source != any ]]; then
