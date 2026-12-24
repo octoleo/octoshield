@@ -14,15 +14,15 @@ OctoShield should explain an observed condition, identify its scope and configur
 
 ## Shared command surface
 
-The GUI helper and explicit terminal subcommands share `access list/allow/update/revoke/recover/restore/reconcile`, `connections list/set/save/connect/reconnect/reconcile`, and `diagnostics show TOPIC [OFFSET]`. Each diagnostic page returns up to 20 findings within the response limit. Follow `next_offset` when present. Calling `octoshield access`, `octoshield connections` or `octoshield diagnostics` without arguments opens a guided terminal selection. Menus wait without retaining a mutation lock. The office menu delegates to these workflows; legacy command forms remain supported through the managed backend.
+The GUI helper and explicit terminal subcommands share `access list/allow/update/revoke/recover/restore/reconcile`, `connections list/set/save/connect/reconnect/reconcile`, and `diagnostics show TOPIC [OFFSET]`. Continue an authenticated `connections list` with `connections list FROM_UUID` using its `next_cursor` as the first UUID to inspect. An empty cursor ends the list. Pages keep each saved entry and its differences together. Restrict the previous inventory to the same range before comparing it so another page cannot look like deleted records. Each diagnostic page returns up to 20 findings within the response limit. Follow `next_offset` when present. Calling `octoshield access`, `octoshield connections` or `octoshield diagnostics` without arguments opens a guided terminal selection. Menus wait without retaining a mutation lock. The office menu delegates to these workflows; legacy command forms remain supported through the managed backend.
 
 Docker `containers plan/localize` runs through the normal-user adapter. A supported Compose repair requires a reviewed token, matching live/source configuration and eligible project files. It generates a dedicated localhost override and recreates only the selected service. **Applied configuration** is a private snapshot of the resolved model used for this operation. It may contain secrets. Keep it out of reports. Restore the original project from its own backup. Nondefault resource policies and custom endpoint settings require manual review. Recreation retains mounted volumes but replaces the container writable layer. The generated override must be included in future deployment commands; it is not an invisible change to the original source.
 
 ## Reviewing the selected network
 
-A guided LAN choice carries the NetworkManager UUID alongside the interface during review and application. A changed connection or subnet invalidates that selection. The saved rule retains its original UFW address and interface scope. A different connection can reuse both, so use **Stop sharing** before switching networks. **Enable and start** changes a service independently of its firewall permission.
+A guided LAN choice carries the NetworkManager UUID alongside the interface during review and application. A changed connection or subnet invalidates that selection. **This connection only** is refused before a grant can be made. The available UFW rules match the selected source and interface and cannot enforce the end of one activation. A different connection can reuse both, so use **Stop sharing** before switching networks. **Enable and start** changes a service independently of its firewall permission.
 
-Connection privacy compares the recorded and expected preferences with NetworkManager, including offline entries. A reviewed save binds the profile and observed target to the selected UUID and submits only changed fields. Reconciliation updates the comparison record. A **Keep** decision writes a profile override. Discovery verification on an active link is independent of drift in another saved connection.
+Connection privacy compares the recorded and expected preferences with NetworkManager, including offline entries. A reviewed save binds the profile and observed target to the selected UUID and submits only changed fields. Reconciliation updates the comparison record. **Restore** writes the effective value back to Ubuntu while retaining the original inheritance or override. **Keep** records the reviewed external value as an override after verification. Neither reconnects the link. Discovery verification on an active link is independent of drift in another saved connection.
 
 ## Firewall failure and recovery
 
@@ -41,6 +41,8 @@ observer do not hide verified live permissions. **Stop sharing** uses a separate
 of the assigned profile, its last applied policy and both native rule families.
 It removes only the selected group, preserves unrelated drafts and deadlines,
 and verifies remaining rules. A failed check leaves closure unconfirmed.
+If first adoption fails, OctoShield attempts to withdraw the verified new
+grant before requesting separate consent to restore the original firewall.
 Editing a temporary grant keeps its original deadline by default. The CLI
 accepts `keep` in place of minutes for `access update` only. A failed
 dashboard indicator links directly to this recovery section. Inspection and
@@ -63,15 +65,26 @@ No action clears a failure merely to enable a permission button.
 
 Compare relevant physical connections, VPNs and default routes in a stable order.
 Confirm a changed uplink on the next fresh observation. Ignore bridge churn and
-treat a failed read as unknown. Compare published bindings separately by service.
+treat a failed read as unknown. Retain the last verified readings for uplinks
+and published services independently, including across a full read outage.
+Establish each first baseline quietly.
 Remember up to 128 services across brief absences of up to three minutes so
 routine recreation can retain its previous scope. A narrower binding updates the
 comparison immediately.
 
-The notifier can request a fixed review topic with an opaque service or permission
-key. The desktop waits for normal unlock and requests fresh private evidence.
+The notifier groups affected permissions into one review using opaque keys.
+A published service alert carries its own key. The desktop requests fresh
+private evidence after unlock and retains the selected target on refresh.
 A missing target cannot authorize a replacement. Reviewing an alert never changes
 routing, firewall rules or a running container.
+
+## System services
+
+The same service groups and policy checks drive preflight, application,
+verification and the authenticated unit list. Show differences first. Bind a
+unit recheck to the assignment, unit and expected policy. Read the current
+state again and report a missing target. Inspection never starts a unit or
+opens a port.
 
 ## Validation
 

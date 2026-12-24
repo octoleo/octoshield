@@ -12,7 +12,7 @@ Check the effective profile and the last observation. A saved preference can dif
 
 Conference, Public, Office and Home are editable. Conference and Public start with more services disabled. Office and Home retain incoming-deny firewall protection and disabled discovery while returning printing, Bluetooth and saved Wi-Fi autoconnect to their original settings.
 
-- **Edit** opens the chosen profile. Review changed settings together. Saving an inactive profile stores its preferences. For a profile in use, only changed protections assigned to it are applied.
+- **Edit** opens the chosen profile. **Review devices** and **Review connections** show the saved choices for that profile without switching. Review changed settings together. Saving an inactive profile stores its preferences. For a profile in use, only changed protections assigned to it are applied.
 - **Create profile** copies preferences by default. **Also transfer permissions** includes reviewed incoming rules, connection overrides and USB approvals. Timed access keeps its deadline.
 - A global switch covers the firewall, USB, network privacy, services and monitoring. Use **Advanced options** to assign an individual protection to another profile. OctoShield never switches profiles based on a network name.
 - **Switch incomplete** shows what succeeded and what still needs attention. Resolve the cause and select the same destination to recheck completed steps and retry unfinished ones.
@@ -21,7 +21,7 @@ Ubuntu security updates, AppArmor and GNOME settings are independent of profile 
 
 ## USB devices
 
-Review connected devices individually during enrollment. Keep trusted input devices and essential hubs available, remove unfamiliar devices and have a recovery route. USBGuard keeps unknown attachments blocked pending review.
+On first setup, review the physical devices and approve membership once per device for the named profile. Identifying a device alone grants no access. Keep trusted input devices and essential hubs available, remove unfamiliar devices and have a recovery route. USBGuard keeps unknown attachments blocked pending review.
 
 **Allow once** ends on disconnect, USBGuard restart or a USB profile switch. **Remember** authorizes a reviewed device and port for the effective USB profile. **Keep blocked** is the default. A changed device or profile invalidates the review. A network change alone never transfers an approval.
 
@@ -33,17 +33,19 @@ The packaged prompt agent can offer a review while the window is closed. Turning
 
 Verified permissions appear first, with their service, addresses, interface, profile and expiry. **Allow service** groups HTTP and HTTPS, or accepts SSH or custom ports. Choose who can connect and for how long. **Edit** keeps the existing deadline unless you replace it. **Stop sharing** withdraws just that permission, even with unrelated drafts, when ownership and removal can be verified. **Closure unconfirmed** requires further inspection.
 
-OctoShield rechecks the selected LAN during review and application. UFW matches the subnet and interface. Another network can reuse both. **Stop sharing before switching networks.** Disconnecting alone does not revoke the rule. **Enable and start a service** unmasks, enables and starts that service independently of opening the firewall.
+**This connection only** is unavailable. OctoShield refuses that request without changing access. For a subnet rule, OctoShield rechecks the selected LAN during review and application. UFW matches the subnet and interface. Another network can reuse both. **Stop sharing before switching networks.** Disconnecting alone does not revoke the rule. **Enable and start a service** unmasks, enables and starts that service independently of opening the firewall.
 
 A guided timed grant starts on approval and requires a running, enabled observer. The kernel enforces the UTC deadline independently. UFW reload or reboot may end access early. Only explicit application can restore an unexpired grant at its original deadline. Permanent rules persist in UFW. Check runtime permissions in OctoShield because `ufw status` omits them. Withdrawal and expiry affect new connections. Established sessions may continue.
 
 ## Connection privacy
 
-Start with changed settings, including those on offline networks. Compare the profile preference, Ubuntu’s saved value and available active evidence. **Restore** returns a field to the expected value. **Keep** saves the current setting as an override for that connection in the effective profile. Reviewing external changes separately updates only the comparison record.
+Start with changed settings, including those on offline networks. Compare the profile preference, Ubuntu’s saved value and available active evidence. Use **Next connections** to inspect later entries. **Restore** reapplies the expected value and preserves inheritance or a deliberate override. **Keep** saves the current setting as an override for that connection in the effective profile. Reviewing external changes separately updates only the comparison record.
 
 Review edits to automatic connection, local discovery and Wi-Fi MAC behavior together. Unedited mixed or unknown values stay unchanged. Automatic connection needs no reconnect. Choose **Connect** or **Reconnect** explicitly for activation. Unavailable DNS evidence leaves verification unresolved. The terminal workflows are `octoshield access` and `octoshield connections`.
 
 ## Details & fixes
+
+**View services** shows the affected unit, expected setting and current state. After resolving the difference, use **Recheck this service**. If the target changed or disappeared, review the list again.
 
 Inspect Secure Boot, Thunderbolt and USB4, encryption, forwarding and published container ports. Expand configuration sources and move through pages of findings. Root storage, home and swap can have different encryption coverage. Firmware and storage inspection makes no changes.
 
@@ -55,7 +57,7 @@ Include the generated override in future deployments. **Applied configuration** 
 
 The collector reports firewall, authentication and USB alert counts with their observation time. **Service log** opens the journal. Enable desktop notifications separately for your user. Counts alone cannot establish a compromise.
 
-Uplink monitoring compares physical connections, relevant VPNs and default routes independently of Docker bridge churn. A change affecting a shared service can open that permission for review. Broader published bindings lead to the affected service. Alerts leave profiles, Traefik and firewall rules untouched.
+Uplink monitoring compares physical connections, relevant VPNs and default routes independently of Docker bridge churn. After a read outage, each check resumes from its own last verified observation. One network alert opens all affected permissions for review. Broader published bindings lead to the affected service. Alerts leave profiles, Traefik and firewall rules untouched.
 
 ## Recovery and application updates
 
