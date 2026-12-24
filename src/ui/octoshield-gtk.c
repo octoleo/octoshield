@@ -1088,7 +1088,7 @@ static void operation_maybe_finish(Operation *operation)
             append_log(app, "No protection changes were started. Review the details above before retrying.");
         } else {
             app->result_heading = "Operation declined or failed — review the details";
-            append_log(app, "Operation declined or failed. Check Activity for earlier changes before retrying.");
+            append_log(app, "Earlier confirmed changes may still be in effect. Check Activity before retrying.");
         }
         if (outcome == 3) toast(app, "Review declined");
         else if (operation->background) toast(app, "Inspection failed. Review the latest result.");
@@ -5912,7 +5912,8 @@ static void activate(GApplication *application, gpointer data)
     gtk_widget_set_visible(app->activity_button, FALSE);
     adw_header_bar_pack_end(ADW_HEADER_BAR(header), app->activity_button);
     gtk_box_append(GTK_BOX(main), header);
-    gtk_box_append(GTK_BOX(main), GTK_WIDGET(app->pages));
+    adw_toast_overlay_set_child(app->toasts, GTK_WIDGET(app->pages));
+    gtk_box_append(GTK_BOX(main), GTK_WIDGET(app->toasts));
     gtk_box_append(GTK_BOX(main), build_activity(app));
     build_overview(app);
     build_protections(app);
@@ -5960,8 +5961,7 @@ static void activate(GApplication *application, gpointer data)
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(viewport), locked);
     gtk_box_append(GTK_BOX(gate), viewport);
     gtk_stack_add_named(app->access_pages, gate, "locked");
-    adw_toast_overlay_set_child(app->toasts, GTK_WIDGET(app->access_pages));
-    adw_application_window_set_content(ADW_APPLICATION_WINDOW(app->window), GTK_WIDGET(app->toasts));
+    adw_application_window_set_content(ADW_APPLICATION_WINDOW(app->window), GTK_WIDGET(app->access_pages));
     update_actions(app);
     refresh_status(app);
     app->refresh_timer = g_timeout_add_seconds(2, refresh_status, app);
