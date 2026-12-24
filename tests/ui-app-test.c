@@ -1588,10 +1588,12 @@ static void test_guided_access_and_connections(void)
     update_actions(&test_app);
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_submit)));
     select_page(&test_app, "office");
-    g_assert_cmpstr(gtk_expander_get_label(test_app.access_form), ==, "Allow service");
-    gtk_expander_set_expanded(test_app.access_form, TRUE);
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(test_app.access_toggle)), ==, "Allow service");
+    g_signal_emit_by_name(test_app.access_toggle, "clicked");
+    g_assert_true(gtk_toggle_button_get_active(test_app.access_toggle));
+    g_assert_cmpstr(gtk_button_get_label(test_app.access_submit), ==, "Allow access…");
     save_widget_png(GTK_WIDGET(test_app.window), "build/ui-guided-access.png");
-    gtk_expander_set_expanded(test_app.access_form, FALSE);
+    gtk_toggle_button_set_active(test_app.access_toggle, FALSE);
     select_page(&test_app, "privacy");
     save_widget_png(GTK_WIDGET(test_app.window), "build/ui-connection-privacy.png");
 }
@@ -1726,7 +1728,7 @@ static void test_access_rows_and_edit(void)
     g_assert_nonnull(strstr(adw_action_row_get_subtitle(ADW_ACTION_ROW(row)), "Profile home · Until revoked"));
     g_assert_false(gtk_widget_get_visible(test_app.access_recovery));
     g_assert_false(gtk_widget_get_visible(test_app.access_pending));
-    g_assert_false(gtk_expander_get_expanded(test_app.access_form));
+    g_assert_false(gtk_toggle_button_get_active(test_app.access_toggle));
     g_assert_true(g_str_has_prefix(gtk_label_get_text(test_app.access_stamp), "Checked "));
     test_app.access_observed_at -= 31;
     access_refresh_stamp(&test_app);
@@ -1734,7 +1736,8 @@ static void test_access_rows_and_edit(void)
     AccessRule *binding = g_object_get_data(G_OBJECT(row), "access-rule");
     gtk_drop_down_set_selected(test_app.access_duration, 1);
     access_edit_clicked(NULL, binding);
-    g_assert_true(gtk_expander_get_expanded(test_app.access_form));
+    g_assert_true(gtk_toggle_button_get_active(test_app.access_toggle));
+    g_assert_cmpstr(gtk_button_get_label(test_app.access_submit), ==, "Save changes…");
     g_assert_cmpstr(test_app.access_edit_id, ==, "g123-456-789");
     g_assert_true(gtk_widget_get_visible(test_app.access_custom));
     g_assert_true(gtk_widget_get_visible(test_app.access_address));
@@ -1769,7 +1772,7 @@ static void test_access_rows_and_edit(void)
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_preset), ==, 0);
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_scope), ==, 0);
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_duration), ==, 1);
-    g_assert_false(gtk_expander_get_expanded(test_app.access_form));
+    g_assert_false(gtk_toggle_button_get_active(test_app.access_toggle));
     g_assert_true(gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules)) == row);
     JsonObject *root = json_node_get_object(json_parser_get_root(parser));
     access_fixture_recovery(root, "pending", FALSE);
