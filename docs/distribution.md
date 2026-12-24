@@ -6,17 +6,17 @@ The supported delivery is a downloadable `.deb` containing the native GNOME appl
 
 ## Install the package
 
-Download a package from the public [latest release](https://github.com/octoleo/octoshield/releases/latest) matching **both** the laptop's Ubuntu release and architecture. Automated builds provide amd64 packages for Ubuntu 24.04 and 26.04. For example, download and install version 1.3.5 on Ubuntu 24.04 from a new empty directory:
+Download a package from the public [latest release](https://github.com/octoleo/octoshield/releases/latest) matching **both** the laptop's Ubuntu release and architecture. Automated builds provide amd64 packages for Ubuntu 24.04 and 26.04. For example, download and install version 1.4.0 on Ubuntu 24.04 from a new empty directory:
 
 ```bash
 (
 set -e
 curl --fail --show-error --location --proto '=https' --proto-redir '=https' \
-    -O https://github.com/octoleo/octoshield/releases/download/v1.3.5/octoshield_1.3.5_ubuntu24.04_amd64.deb
+    -O https://github.com/octoleo/octoshield/releases/download/v1.4.0/octoshield_1.4.0_ubuntu24.04_amd64.deb
 curl --fail --show-error --location --proto '=https' --proto-redir '=https' \
-    -O https://github.com/octoleo/octoshield/releases/download/v1.3.5/SHA256SUMS-ubuntu24.04
+    -O https://github.com/octoleo/octoshield/releases/download/v1.4.0/SHA256SUMS-ubuntu24.04
 sha256sum -c SHA256SUMS-ubuntu24.04
-sudo apt install ./octoshield_1.3.5_ubuntu24.04_amd64.deb
+sudo apt install ./octoshield_1.4.0_ubuntu24.04_amd64.deb
 )
 ```
 
