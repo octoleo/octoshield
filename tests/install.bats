@@ -4,6 +4,8 @@
 # Bats recreates setup variables for every test; assignments are intentionally local.
 # shellcheck disable=SC1091,SC2317,SC2329,SC2030,SC2031
 
+load 'fixtures.sh'
+
 setup() {
     source "$BATS_TEST_DIRNAME/../src/lib/core.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/install.sh"
@@ -337,19 +339,7 @@ mock_bootstrap_download() {
 @test 'staging clears compiler environment and uses fixed hardened compiler arguments' {
     local stage="$BATS_TEST_TMPDIR/stage"
     mkdir "$stage"
-    install() {
-        local -a args=()
-        while (($#)); do
-            case "$1" in
-                -o | -g) shift 2 ;;
-                *)
-                    args+=("$1")
-                    shift
-                    ;;
-            esac
-        done
-        command install "${args[@]}"
-    }
+    fixture::unprivileged_install
     env() {
         printf '%s\n' "$*" >>"$CALLS"
         : >"${*: -1}"

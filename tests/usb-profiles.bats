@@ -3,6 +3,8 @@
 # Mock all USB/system changes; tests never inspect or modify host USB devices.
 # shellcheck disable=SC2317,SC2329
 
+load 'fixtures.sh'
+
 setup() {
     bats_require_minimum_version 1.5.0
     # shellcheck source=src/lib/usb.sh
@@ -43,15 +45,7 @@ setup() {
         cat >"$1"
         chmod "$2" "$1"
     }
-    install() {
-        local -a args=()
-        while (($#)); do case "$1" in -o | -g) shift 2 ;; *)
-            args+=("$1")
-            shift
-            ;;
-        esac done
-        command install "${args[@]}"
-    }
+    fixture::unprivileged_install
     lsblk() {
         local blocks=${TEST_BLOCKS-}
         [[ -n $blocks ]] || blocks='{"blockdevices":[]}'

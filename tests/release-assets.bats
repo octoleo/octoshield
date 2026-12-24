@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Synthetic PNG fixtures exercise header validation; real captures come from CI.
 
+load 'fixtures.sh'
+
 setup() {
     bats_require_minimum_version 1.5.0
     FIXTURE="$BATS_TEST_TMPDIR/project"
@@ -16,19 +18,7 @@ VERSION
     for file in README.md LICENSE docs/features.md docs/distribution.md data/io.vdm.OctoShield.metainfo.xml data/io.vdm.OctoShield.desktop; do
         printf 'Fixture %s\n' "$file" >"$FIXTURE/$file"
     done
-    # A complete 1x1 PNG fixture. Dimensions are not required to match release
-    # media guidance here; native UI capture tests verify the actual screenshots.
-    printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jh4kAAAAASUVORK5CYII=' |
-        base64 --decode >"$BATS_TEST_TMPDIR/pixel.png"
-    local page theme
-    for page in overview protections usb office privacy diagnostics monitoring recovery; do
-        for theme in light dark; do
-            cp "$BATS_TEST_TMPDIR/pixel.png" "$FIXTURE/build/screenshots/OctoShield-$page-$theme.png"
-        done
-    done
-    for theme in light dark; do
-        cp "$BATS_TEST_TMPDIR/pixel.png" "$FIXTURE/data/branding/OctoShield-$theme.png"
-    done
+    fixture::release_media
     git -C "$FIXTURE" -c init.defaultBranch=main init -q
     git -C "$FIXTURE" add .
     git -C "$FIXTURE" -c user.name='Fixture Author' -c user.email='fixture@example.invalid' commit -qm fixture

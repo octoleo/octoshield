@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # SPDX-License-Identifier: Apache-2.0
 # shellcheck disable=SC1091,SC2317,SC2329
+load 'fixtures.sh'
+
 setup() {
     source "$BATS_TEST_DIRNAME/../src/lib/core.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profiles.sh"
@@ -40,24 +42,8 @@ setup() {
     chown() { :; }
     # Native root ownership is represented for nonroot developers; modes, file
     # types, link counts and fingerprints still come from real fixture files.
-    stat() {
-        local value
-        value=$(command stat "$@") || return 1
-        case "${2-}" in
-            '%u:%a' | '%u:%a:%h:%s') value="0:${value#*:}" ;;
-            '%u:%g:%a:%F') value="0:0:${value#*:*:}" ;;
-        esac
-        printf '%s\n' "$value"
-    }
-    install() {
-        local -a args=()
-        while (($#)); do case "$1" in -o | -g) shift 2 ;; *)
-            args+=("$1")
-            shift
-            ;;
-        esac done
-        command install "${args[@]}"
-    }
+    fixture::root_metadata
+    fixture::unprivileged_install
     profiles::_secure_file() {
         [[ ! -L $1 ]] || return 1
         if [[ ${2-} == directory ]]; then [[ -d $1 && $(stat -c %a "$1") == 700 ]]; else [[ -f $1 && $(stat -c %a "$1") == 600 ]]; fi
