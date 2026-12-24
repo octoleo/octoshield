@@ -416,8 +416,7 @@ static void session_unlock(App *app);
 static void review_notification(App *app);
 static void session_revoke(App *app, const char *reason);
 static void clear_activity(App *app);
-static void render_status(App *app, JsonObject *root);
-static void render_usb_status(App *app, JsonObject *usb);
+static void render_status(App *app, JsonObject *root, JsonObject *usb);
 static void request_usb_saved(App *app);
 static void login_check(App *app);
 static gboolean session_send(Session *session, JsonBuilder *builder);
@@ -1422,8 +1421,7 @@ static void clear_private_state(App *app)
     gtk_label_set_text(app->diagnostics_title, "Protection details");
     gtk_label_set_text(app->diagnostics_summary, "Inspect this computer to see current findings.");
     g_hash_table_remove_all(app->usb_requested);
-    render_status(app, NULL);
-    if (app->auth_required) render_usb_status(app, NULL);
+    render_status(app, NULL, NULL);
     clear_list(app->usb_saved);
     gtk_label_set_text(app->usb_saved_summary, "");
 }
@@ -2613,9 +2611,12 @@ static gboolean unfinished_change(const char *result, const char *step)
         (step && !g_str_equal(step, "verified"));
 }
 
-static void update_status_row(StatusRow *row, JsonObject *root)
+static void update_status_row(StatusRow *row, JsonObject *root, JsonObject *usb)
 {
-    JsonObject *data = object_member(object_member(root, row->section), row->key);
+    /* USB expires independently. Never substitute an older status.json device
+     * observation, or let a fresh USB reading clear a failed profile step. */
+    gboolean device = g_str_equal(row->key, "usb");
+    JsonObject *data = device ? usb : object_member(object_member(root, row->section), row->key);
     gboolean repairs = g_str_equal(row->section, "recovery") && g_str_equal(row->key, "repairs");
     const char *state = string_member(data, "state", "unknown");
     if (repairs) {
@@ -2641,10 +2642,8 @@ static void update_status_row(StatusRow *row, JsonObject *root)
     gboolean disabled = boolean_member(data, "disabled_by_profile") &&
         ((g_str_equal(row->key, "monitor") && g_str_equal(state, "inactive")) ||
          (g_str_equal(row->key, "services") && g_str_equal(state, "active")));
-    JsonObject *inventory = object_member(root, "usb");
-    JsonObject *source = inventory != NULL ? inventory : data;
-    JsonNode *pending = source != NULL ? json_object_get_member(source, "pending") : NULL;
-    gboolean awaiting = g_str_equal(row->key, "usb") && pending != NULL && JSON_NODE_HOLDS_VALUE(pending) &&
+    JsonNode *pending = device && usb ? json_object_get_member(usb, "pending") : NULL;
+    gboolean awaiting = pending != NULL && JSON_NODE_HOLDS_VALUE(pending) &&
         json_node_get_value_type(pending) == G_TYPE_INT64 && json_node_get_int(pending) > 0 && g_str_equal(state, "active");
     row->issue = !disabled && (!g_str_equal(state, "active") || awaiting);
     const char *label = "Unable to verify";
@@ -2656,7 +2655,7 @@ static void update_status_row(StatusRow *row, JsonObject *root)
     else if (g_str_equal(state, "inactive")) { label = managed ? "Setup required" : "Inactive"; icon = "media-playback-stop-symbolic"; css = "warning"; }
     else if (g_str_equal(state, "partial")) { label = "Needs attention"; icon = "dialog-warning-symbolic"; css = "warning"; }
     else if (g_str_equal(state, "unsupported")) { label = "Not available"; icon = "dialog-information-symbolic"; }
-    if (g_str_equal(row->key, "usb") && g_str_equal(state, "unknown")) {
+    if (device && g_str_equal(state, "unknown")) {
         const char *action = string_member(data, "action", "");
         if (g_str_equal(action, "setup")) label = "Setup required";
         if (g_str_equal(action, "resume")) label = "Setup incomplete";
@@ -2687,9 +2686,9 @@ static void update_status_row(StatusRow *row, JsonObject *root)
         "Refresh to check for retired settings." :
         "No recent verified observation. Check the status service or run an inspection.");
     g_autofree gchar *safe = octoshield_text_sanitize(summary, -1);
-    JsonObject *profiles = object_member(root, "profiles");
-    const char *assignment = g_str_equal(row->section, "controls") ? string_member(object_member(profiles, "assignments"), row->key, NULL) : NULL;
-    const char *override = g_str_equal(row->section, "controls") ? string_member(object_member(profiles, "overrides"), row->key, NULL) : NULL;
+    const char *assignment = device ? string_member(usb, "profile", "not assigned") :
+        g_str_equal(row->section, "controls") ? string_member(object_member(profile_state, "assignments"), row->key, NULL) : NULL;
+    const char *override = g_str_equal(row->section, "controls") ? string_member(object_member(profile_state, "overrides"), row->key, NULL) : NULL;
     g_autofree gchar *subtitle = assignment != NULL ? g_strdup_printf("%s%s · %s", assignment, override != NULL ? " (override)" : "", safe) : g_strdup(safe);
     if (row->detail) {
         gtk_label_set_text(row->detail, safe);
@@ -3206,13 +3205,13 @@ static void show_monitoring(App *app, JsonObject *root)
         read_desktop_preference(app);
 }
 
-static void render_status(App *app, JsonObject *root)
+static void render_status(App *app, JsonObject *root, JsonObject *usb)
 {
     if (app->status_rows == NULL) return;
     app->cache_valid = root != NULL;
     show_monitoring(app, root);
     for (guint i = 0; i < app->status_rows->len; i++)
-        update_status_row(g_ptr_array_index(app->status_rows, i), root);
+        update_status_row(g_ptr_array_index(app->status_rows, i), root, usb);
     JsonObject *repairs = object_member(object_member(root, "recovery"), "repairs");
     gboolean repair_available = g_str_equal(string_member(repairs, "state", ""), "partial") &&
         g_utf8_strlen(string_member(repairs, "summary", ""), -1) > 0 && strlen(string_member(repairs, "summary", "")) <= 1024;
@@ -3310,13 +3309,13 @@ static void render_status(App *app, JsonObject *root)
     } else {
         gtk_label_set_text(app->checked_label, "No recent observation");
     }
-    if (!app->auth_required) render_usb_status(app, object_member(root, "usb"));
+    render_usb_status(app, usb);
 }
 
 /* The directory cannot be replaced by another user; the opened file is then
  * checked itself before its bounded contents are parsed. Never follow links,
  * trust user-writable status, or preserve green indicators after expiry. */
-static JsonNode *read_observation_cache(const char *filename, gint64 max_age)
+static JsonObject *read_observation_cache(const char *filename, gint64 max_age, gint64 not_before)
 {
     int directory = open("/run/octoshield", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (directory < 0) return NULL;
@@ -3353,31 +3352,8 @@ static JsonNode *read_observation_cache(const char *filename, gint64 max_age)
         json_node_get_int(schema) != 1) return NULL;
     gint64 now = g_get_real_time() / G_USEC_PER_SEC;
     gint64 observed = json_node_get_int(checked);
-    return observed >= 0 && observed <= now && now - observed <= max_age ? json_node_copy(root) : NULL;
-}
-
-static void render_usb_rows(App *app, JsonObject *usb, JsonObject *full)
-{
-    g_autoptr(JsonObject) observed = json_object_new();
-    JsonObject *controls = json_object_new();
-    json_object_set_object_member(observed, "controls", controls);
-    if (usb != NULL) json_object_set_object_member(controls, "usb", json_object_ref(usb));
-    JsonObject *profiles = json_object_new();
-    JsonObject *assignments = json_object_new();
-    json_object_set_object_member(observed, "profiles", profiles);
-    /* A device-only observation cannot clear a failed or skipped profile step. */
-    JsonObject *catalog = object_member(full, "profiles");
-    static const char *const fields[] = {"available", "results", "switch", "overrides"};
-    for (gsize i = 0; catalog != NULL && i < G_N_ELEMENTS(fields); i++) {
-        JsonNode *field = json_object_get_member(catalog, fields[i]);
-        if (field != NULL) json_object_set_member(profiles, fields[i], json_node_copy(field));
-    }
-    json_object_set_object_member(profiles, "assignments", assignments);
-    json_object_set_string_member(assignments, "usb", app->usb_profile != NULL ? app->usb_profile : "unknown");
-    for (guint i = 0; i < app->status_rows->len; i++) {
-        StatusRow *row = g_ptr_array_index(app->status_rows, i);
-        if (g_str_equal(row->section, "controls") && g_str_equal(row->key, "usb")) update_status_row(row, observed);
-    }
+    return observed >= 0 && observed >= not_before && observed <= now && now - observed <= max_age ?
+        json_object_ref(object) : NULL;
 }
 
 static gboolean refresh_status(gpointer data)
@@ -3386,19 +3362,10 @@ static gboolean refresh_status(gpointer data)
     if (app->shutting_down || app->status_rows == NULL ||
         (app->auth_required && !administrator_ready(app) && !app->usb_review_launch)) return G_SOURCE_CONTINUE;
     access_refresh_stamp(app);
-    g_autoptr(JsonNode) root = read_observation_cache("status.json", 90);
-    if (root != NULL && json_object_get_int_member(json_node_get_object(root), "checked_at") < app->status_not_before)
-        g_clear_pointer(&root, json_node_unref);
-    render_status(app, root != NULL ? json_node_get_object(root) : NULL);
-    if (app->auth_required) {
-        g_autoptr(JsonNode) usb_snapshot = read_observation_cache("usb.json", 10);
-        if (usb_snapshot != NULL && json_object_get_int_member(json_node_get_object(usb_snapshot), "checked_at") < app->usb_status_not_before)
-            g_clear_pointer(&usb_snapshot, json_node_unref);
-        JsonObject *usb = usb_snapshot != NULL ? object_member(json_node_get_object(usb_snapshot), "usb") : NULL;
-        render_usb_status(app, usb);
-        render_usb_rows(app, usb, root != NULL ? json_node_get_object(root) : NULL);
-        overview_issues(app);
-    }
+    g_autoptr(JsonObject) root = read_observation_cache("status.json", 90, app->status_not_before);
+    g_autoptr(JsonObject) devices = app->auth_required ?
+        read_observation_cache("usb.json", 10, app->usb_status_not_before) : NULL;
+    render_status(app, root, object_member(devices, "usb"));
     return G_SOURCE_CONTINUE;
 }
 
@@ -4232,9 +4199,6 @@ static gboolean refresh_private(gpointer data)
     } else if (resource == USB_SAVED_INSPECTION) {
         const char *args[] = {"usb", "saved"};
         start_action_full(app, "Check remembered USB devices", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, automatic);
-    } else {
-        const char *args[] = {"diagnostics", "show", "containers"};
-        start_action_full(app, "Review protection details", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, automatic);
     }
     return G_SOURCE_REMOVE;
 }
@@ -5161,9 +5125,7 @@ static void privacy_reconnect_clicked(GtkButton *button, gpointer data)
 static void build_privacy(App *app)
 {
     GtkWidget *page = page_new(app, "privacy", "Connections");
-    app->privacy_findings = GTK_LIST_BOX(gtk_list_box_new());
-    gtk_list_box_set_selection_mode(app->privacy_findings, GTK_SELECTION_NONE);
-    gtk_widget_add_css_class(GTK_WIDGET(app->privacy_findings), "boxed-list");
+    app->privacy_findings = boxed_list();
     gtk_widget_set_visible(GTK_WIDGET(app->privacy_findings), FALSE);
     GtkWidget *group = group_new(page, "", NULL);
     app->privacy_connection = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
@@ -5601,9 +5563,7 @@ static void build_recovery(App *app)
     adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), action_button(app, "backups", "Refresh", FALSE));
     app->history_note = GTK_LABEL(text_label("Refresh to inspect recent changes.", "dim-label"));
     group_add(group, GTK_WIDGET(app->history_note));
-    app->history = GTK_LIST_BOX(gtk_list_box_new());
-    gtk_list_box_set_selection_mode(app->history, GTK_SELECTION_NONE);
-    gtk_widget_add_css_class(GTK_WIDGET(app->history), "boxed-list");
+    app->history = boxed_list();
     group_add(group, GTK_WIDGET(app->history));
 
     group = group_new(page, "Restore original settings",

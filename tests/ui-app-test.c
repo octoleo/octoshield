@@ -480,10 +480,12 @@ static void test_observed_status_and_overrides(void)
         "\"overrides\":{\"usb\":\"office\"},\"results\":{\"firewall\":{\"status\":\"failed\"}}},"
         "\"controls\":{\"firewall\":{\"state\":\"active\",\"summary\":\"Native firewall is enabled\"},"
         "\"usb\":{\"state\":\"active\",\"summary\":\"Authorization verified\"}},"
-        "\"usb\":{\"available\":true,\"pending\":2,\"devices\":[{\"id\":17,\"state\":\"blocked\",\"label\":\"USB device\"}]}}",
+        "\"usb\":{\"available\":true,\"state\":\"active\",\"profile\":\"office\",\"pending\":2,\"devices\":[{\"id\":17,\"state\":\"blocked\",\"label\":\"USB device\"}]}}",
         g_get_real_time() / G_USEC_PER_SEC);
     g_assert_true(json_parser_load_from_data(parser, snapshot, -1, NULL));
-    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)));
+    JsonObject *root = json_node_get_object(json_parser_get_root(parser));
+    JsonObject *live_usb = object_member(root, "usb");
+    render_status(&test_app, root, live_usb);
     g_assert_true(test_app.cache_valid);
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "USB · office"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_issues), "Firewall, USB"));
@@ -498,28 +500,30 @@ static void test_observed_status_and_overrides(void)
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.usb_pending), "2 blocked devices"));
     g_assert_null(test_app.operation);
     g_assert_null(test_app.preview);
-    JsonObject *root = json_node_get_object(json_parser_get_root(parser));
+    /* The main observation still reports active after the short USB cache expires. */
+    render_status(&test_app, root, NULL);
+    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Unable to verify");
+    g_assert_false(test_app.usb_cache_valid);
     JsonObject *steps = json_object_new();
     json_object_set_string_member(steps, "firewall", "unverified");
     json_object_set_string_member(steps, "network", "skipped");
     json_object_set_object_member(object_member(root, "profiles"), "switch", steps);
-    render_status(&test_app, root);
+    render_status(&test_app, root, NULL);
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_title), "Switch incomplete"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "Firewall unverified"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "Network skipped"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "conference"));
     json_object_set_string_member(steps, "usb", "skipped");
-    render_status(&test_app, root);
+    render_status(&test_app, root, NULL);
     g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Needs attention");
-    JsonObject *live_usb = object_member(object_member(root, "controls"), "usb");
-    render_usb_rows(&test_app, live_usb, root);
+    render_status(&test_app, root, live_usb);
     g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Needs attention");
     json_object_set_boolean_member(object_member(root, "profiles"), "available", FALSE);
-    render_status(&test_app, root);
+    render_status(&test_app, root, live_usb);
     g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Unable to verify");
     g_assert_cmpstr(gtk_label_get_text(firewall->badge), ==, "Unable to verify");
     /* Losing a fresh observation must clear previous positive indicators. */
-    render_status(&test_app, NULL);
+    render_status(&test_app, NULL, NULL);
     g_assert_false(test_app.cache_valid);
     g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Unable to verify");
     g_assert_cmpstr(gtk_label_get_text(firewall->badge), ==, "Unable to verify");
@@ -539,7 +543,7 @@ static void test_incomplete_profile_reopens(void)
     g_assert_true(g_ptr_array_find_with_equal_func(test_app.profile_ids, "conference", g_str_equal, &i));
     gtk_drop_down_set_selected(test_app.edit_profile, i);
     show_editor(&test_app, TRUE);
-    render_status(&test_app, root);
+    render_status(&test_app, root, NULL);
     AdwPreferencesRow *row = ADW_PREFERENCES_ROW(gtk_list_box_get_row_at_index(test_app.profile_cards, i));
     g_assert_cmpstr(gtk_label_get_text(test_app.overview_title), ==, "Switch incomplete · Conference");
     g_assert_cmpstr(adw_preferences_row_get_title(row), ==, "Conference · Switch incomplete");
@@ -551,19 +555,19 @@ static void test_incomplete_profile_reopens(void)
     json_object_set_string_member(profiles, "active", "conference");
     for (guint j = 0; j < G_N_ELEMENTS(main_checks); j++)
         json_object_set_string_member(object_member(profiles, "assignments"), main_checks[j].key, "conference");
-    render_status(&test_app, root);
+    render_status(&test_app, root, NULL);
     g_assert_cmpstr(adw_preferences_row_get_title(row), ==, "Conference · Active");
     g_assert_cmpstr(gtk_label_get_text(test_app.editor_title), ==, adw_preferences_row_get_title(row));
     g_assert_cmpstr(gtk_label_get_text(test_app.overview_title), ==, "Conference");
     show_editor(&test_app, FALSE);
-    render_status(&test_app, NULL);
+    render_status(&test_app, NULL, NULL);
 }
 
 static void test_profile_catalog_selection(void)
 {
     g_autoptr(JsonParser) parser = json_parser_new();
     g_assert_true(json_parser_load_from_data(parser, "{\"checked_at\":123,\"profiles\":{\"active\":\"office\"}}", -1, NULL));
-    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)));
+    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)), NULL);
     g_assert_cmpstr(gtk_label_get_text(test_app.overview_title), ==, "Office");
     g_assert_cmpstr(gtk_button_get_label(test_app.profile_switch), ==, "Switch profile");
     g_assert_null(test_app.global_profile);
@@ -585,14 +589,14 @@ static void test_profile_catalog_selection(void)
     g_assert_null(test_app.operation);
     g_assert_cmpuint(test_app.profile_selectors->len, ==, selectors);
     g_assert_true(json_parser_load_from_data(parser, "{\"checked_at\":124,\"profiles\":{\"active\":\"unmanaged\"}}", -1, NULL));
-    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)));
+    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)), NULL);
     g_assert_cmpstr(gtk_button_get_label(test_app.profile_switch), ==, "Choose profile");
     switch_profile_clicked(test_app.profile_switch, &test_app);
     g_assert_null(selected_profile(&test_app, test_app.global_profile));
     g_assert_false(adw_message_dialog_get_response_enabled(test_app.preview, "review"));
     gtk_drop_down_set_selected(test_app.global_profile, 3);
     g_assert_true(adw_message_dialog_get_response_enabled(test_app.preview, "review"));
-    render_status(&test_app, NULL);
+    render_status(&test_app, NULL, NULL);
     g_assert_false(adw_message_dialog_get_response_enabled(test_app.preview, "review"));
     gtk_window_close(GTK_WINDOW(test_app.preview));
 }
@@ -624,7 +628,7 @@ static void test_recovery_activity(void)
         "\"results\":{\"network\":{\"status\":\"pending\"}}},"
         "\"controls\":{\"network\":{\"summary\":\"Saved settings differ from the profile.\"}}}";
     g_assert_true(json_parser_load_from_data(parser, partial, -1, NULL));
-    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)));
+    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)), NULL);
     g_assert_true(gtk_widget_get_visible(test_app.unfinished));
     for (guint i = 0; i < G_N_ELEMENTS(main_checks); i++) {
         gboolean network = g_str_equal(main_checks[i].key, "network");
@@ -634,7 +638,7 @@ static void test_recovery_activity(void)
             g_assert_nonnull(strstr(adw_action_row_get_subtitle(test_app.unfinished_rows[i]), "Saved settings differ"));
         }
     }
-    render_status(&test_app, NULL);
+    render_status(&test_app, NULL, NULL);
     g_assert_false(gtk_widget_get_visible(test_app.unfinished));
 }
 
@@ -657,7 +661,7 @@ static void test_repair_status_and_removed_control(void)
     g_autofree gchar *snapshot = g_strdup_printf("{\"schema\":1,\"checked_at\":%" G_GINT64_FORMAT ",\"controls\":{\"firewall\":{\"state\":\"active\",\"summary\":\"Firewall remains inspected\"}}}", g_get_real_time() / G_USEC_PER_SEC);
     g_assert_true(json_parser_load_from_data(parser, snapshot, -1, NULL));
     JsonObject *root = json_node_get_object(json_parser_get_root(parser));
-    render_status(&test_app, root);
+    render_status(&test_app, root, NULL);
     g_assert_true(test_app.cache_valid);
     g_assert_cmpstr(gtk_label_get_text(repair_row->badge), ==, "Needs review");
     g_assert_nonnull(strstr(adw_action_row_get_subtitle(repair_row->row), "Refresh"));
@@ -672,7 +676,7 @@ static void test_repair_status_and_removed_control(void)
     for (gsize i = 0; i < G_N_ELEMENTS(cases); i++) {
         json_object_set_string_member(repairs, "state", cases[i].state);
         json_object_set_string_member(repairs, "summary", "Inspect <retired> settings & recovery evidence.");
-        render_status(&test_app, root);
+        render_status(&test_app, root, NULL);
         g_assert_cmpstr(gtk_label_get_text(repair_row->badge), ==, cases[i].badge);
         g_assert_cmpint(gtk_widget_get_visible(test_app.repair_action), ==, g_str_equal(cases[i].state, "partial"));
         g_assert_cmpstr(adw_action_row_get_subtitle(repair_row->row), ==, "Inspect <retired> settings & recovery evidence.");
@@ -680,15 +684,15 @@ static void test_repair_status_and_removed_control(void)
     }
     json_object_set_string_member(repairs, "state", "active");
     json_object_set_int_member(repairs, "summary", 10);
-    render_status(&test_app, root);
+    render_status(&test_app, root, NULL);
     g_assert_cmpstr(gtk_label_get_text(repair_row->badge), ==, "Needs review");
     g_assert_nonnull(strstr(adw_action_row_get_subtitle(repair_row->row), "Refresh"));
     g_assert_false(gtk_widget_get_visible(test_app.repair_action));
     json_object_set_string_member(repairs, "state", "complete");
     json_object_set_string_member(repairs, "summary", "Invalid state must not claim success.");
-    render_status(&test_app, root);
+    render_status(&test_app, root, NULL);
     g_assert_cmpstr(gtk_label_get_text(repair_row->badge), ==, "Needs review");
-    render_status(&test_app, NULL);
+    render_status(&test_app, NULL, NULL);
     g_assert_cmpstr(gtk_label_get_text(repair_row->badge), ==, "Needs review");
     g_assert_null(test_app.operation);
 }
@@ -721,7 +725,7 @@ static void test_data_models(void)
     handle_data_log(&test_app, "{\"current\":\"fake\",\"latest\":\"fake\",\"message\":\"fake\"}");
     g_assert_null(strstr(gtk_label_get_text(test_app.update_status), "fake"));
     test_app.operation = NULL;
-    render_status(&test_app, NULL);
+    render_status(&test_app, NULL, NULL);
     update_actions(&test_app);
 }
 
@@ -853,7 +857,7 @@ static void test_large_data_records(void)
     g_string_free(operation.review, TRUE);
     g_string_free(operation.data_output, TRUE);
     test_app.operation = NULL;
-    render_status(&test_app, NULL);
+    render_status(&test_app, NULL, NULL);
     update_actions(&test_app);
 }
 
@@ -1884,7 +1888,7 @@ static void test_independent_encryption_and_details(void)
         StatusRow *row = g_ptr_array_index(test_app.status_rows, i);
         if (g_str_equal(row->key, "disk_encryption")) disk = row;
     }
-    g_assert_nonnull(disk); update_status_row(disk, root);
+    g_assert_nonnull(disk); update_status_row(disk, root, NULL);
     g_assert_cmpstr(gtk_label_get_text(disk->badge), ==, "Encryption detected");
     g_assert_true(widget_has_label_text(GTK_WIDGET(disk->row), "Review"));
     const char *details = "{\"kind\":\"diagnostics\",\"topic\":\"disk_encryption\",\"title\":\"Storage encryption\",\"summary\":\"Root encryption verified; separate volumes listed below.\",\"findings\":[{\"title\":\"System filesystem\",\"state\":\"active\",\"detail\":\"Encrypted mapper backs this mount.\",\"source\":\"/dev/mapper/system-root\",\"action\":\"No change is required for this filesystem.\"}]}";
@@ -2015,9 +2019,9 @@ static void test_access_profile_freshness(void)
     g_autoptr(JsonParser) parser = json_parser_new();
     g_autofree gchar *snapshot = g_strdup_printf("{\"checked_at\":%" G_GINT64_FORMAT ",\"profiles\":{\"active\":\"home\",\"assignments\":{\"firewall\":\"office\"}},\"controls\":{},\"exposures\":{}}", g_get_real_time() / G_USEC_PER_SEC);
     g_assert_true(json_parser_load_from_data(parser, snapshot, -1, NULL));
-    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)));
+    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)), NULL);
     g_assert_cmpstr(selected_profile(&test_app, test_app.access_profile), ==, "office");
-    render_status(&test_app, NULL);
+    render_status(&test_app, NULL, NULL);
     g_assert_cmpstr(selected_profile(&test_app, test_app.access_profile), ==, "office");
     g_assert_cmpstr(test_app.firewall_profile, ==, "office");
     access_cancel_edit(NULL, &test_app);
@@ -2032,7 +2036,7 @@ static void test_access_profile_freshness(void)
     test_app.access_edit_profile = g_strdup("home");
     JsonObject *assignments = object_member(object_member(json_node_get_object(json_parser_get_root(parser)), "profiles"), "assignments");
     json_object_set_string_member(assignments, "firewall", "unmanaged");
-    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)));
+    render_status(&test_app, json_node_get_object(json_parser_get_root(parser)), NULL);
     g_assert_cmpstr(selected_profile(&test_app, test_app.access_profile), ==, "home");
     g_assert_cmpstr(test_app.access_edit_id, ==, "g123-456-789");
     g_assert_cmpstr(gtk_editable_get_text(test_app.access_ports), ==, "8080,8443");
@@ -2220,14 +2224,14 @@ static void test_overview_service_warning(void)
     g_assert_true(json_parser_load_from_data(parser, "{\"checked_at\":123,\"profiles\":{\"active\":\"office\",\"assignments\":{\"services\":\"office\"}},"
         "\"controls\":{\"services\":{\"state\":\"active\",\"disabled_by_profile\":true},\"monitor\":{\"state\":\"inactive\"}}}", -1, NULL));
     JsonObject *root = json_node_get_object(json_parser_get_root(parser));
-    render_status(&test_app, root);
+    render_status(&test_app, root, NULL);
     StatusRow *services = g_ptr_array_index(test_app.status_rows, 3);
     StatusRow *monitor = g_ptr_array_index(test_app.status_rows, 4);
     g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Disabled by profile");
     g_assert_cmpstr(gtk_label_get_text(monitor->badge), ==, "Setup required");
     g_assert_null(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
     json_object_set_string_member(object_member(object_member(root, "controls"), "services"), "state", "partial");
-    render_status(&test_app, root);
+    render_status(&test_app, root, NULL);
     g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Needs attention");
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
     save_widget_png(GTK_WIDGET(test_app.window), "build/ui-overview-warning.png");
