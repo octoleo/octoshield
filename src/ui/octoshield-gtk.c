@@ -44,9 +44,8 @@ typedef enum {
     PROFILE_INSPECTION = 8U,
     USB_SAVED_INSPECTION = 16U,
     ACTIVITY_INSPECTION = 32U,
-    USB_DEVICES_INSPECTION = 64U,
-    RELEASE_INSPECTION = 128U,
-    CONTAINER_PLAN_INSPECTION = 256U
+    RELEASE_INSPECTION = 64U,
+    CONTAINER_PLAN_INSPECTION = 128U
 } Inspection;
 #define OCTOSHIELD_APPLICATION_ID "io.vdm.OctoShield"
 #define BRAND_RESOURCE_DARK "/io/vdm/OctoShield/branding/OctoShield-dark.png"
@@ -152,20 +151,16 @@ typedef struct {
     const char *args[5];
 } Action;
 
-/* This registry is also the parity map for the terminal interface. */
+/* Fixed actions bound to desktop controls. */
 static const Action actions[] = {
     {"status", "Inspect system", "Firewall, listening ports, services and encryption information.", NULL, TRUE, FALSE, {"status", NULL}},
-    {"firewall", "Network firewall", "Apply the Conference firewall profile on Wi-Fi and Ethernet.", "Apply the Conference profile's incoming policy while allowing outgoing connections. The helper previews the policy and existing inbound rules before changing them. Container-published ports need separate review.", TRUE, TRUE, {"apply", "firewall", NULL}},
     {"usb-policy", "USB authorization", "Enroll trusted devices and block unfamiliar USB hardware.", "Disconnect untrusted devices now. Keep your required keyboard, mouse and trusted adapters connected. You will review the actual USB policy before enrollment; an incorrectly enrolled input device could lock you out.", TRUE, TRUE, {"apply", "usb", NULL}},
-    {"network", "Connection privacy", "Apply the Conference profile's connection and discovery settings.", "Apply the Conference profile's automatic connection and discovery choices. Saved connections and local name resolution may change; Access & exceptions can restore an individual trusted connection.", TRUE, TRUE, {"apply", "network", NULL}},
-    {"services", "Listening services", "Apply the Conference profile's service settings.", "The helper previews how the Conference profile changes installed services. Remote sessions, Bluetooth input devices and printing may disconnect when their services are stopped.", TRUE, TRUE, {"apply", "services", NULL}},
     {"updates", "Security updates", "Enable Ubuntu's unattended security update mechanism.", "Install or configure unattended security updates. Package changes can take several minutes. Keep this window open while the package manager finishes.", TRUE, TRUE, {"apply", "updates", NULL}},
     {"apparmor", "Application confinement", "Enable the available AppArmor security service.", "Enable the installed AppArmor confinement mechanism. This does not create profiles for unconfined applications or guarantee that every application is confined.", TRUE, TRUE, {"apply", "apparmor", NULL}},
     {"monitor", "Security event monitoring", "Watch firewall, authentication and blocked USB events.", "Enable the system event collector. It reports meaningful thresholds and does not claim to detect passive sniffing or every attack. Desktop notifications are enabled separately for your user.", TRUE, TRUE, {"apply", "monitor", NULL}},
     {"desktop-apply", "Protect GNOME session", "Five-minute idle lock; removable-media and sharing controls.", "Set a five-minute idle timeout and immediate locking, disable media automount and autorun, and disable available per-user GNOME RDP/VNC controls. Your original settings are backed up privately.", FALSE, TRUE, {"desktop", "apply", NULL}},
     {"desktop-restore", "Restore GNOME settings", "Restore your recorded original desktop preferences.", "Restore the desktop settings recorded before OctoShield first changed them. Screen locking or desktop sharing may become less restrictive. System firewall and USB policy remain separate.", FALSE, TRUE, {"desktop", "restore", NULL}},
     {"desktop-status", "Inspect GNOME settings", "Read the current controls in your own desktop session.", NULL, FALSE, FALSE, {"desktop", "status", NULL}},
-    {"usb-list", "Refresh device list", "Refresh connected devices and their current authorization.", NULL, TRUE, FALSE, {"usb", "devices", NULL}},
     {"monitor-status", "System monitor status", "Inspect the privileged collector's service state.", NULL, TRUE, FALSE, {"monitor", "status", NULL}},
     {"monitor-logs", "Service log", "Read recent collector service messages.", NULL, TRUE, FALSE, {"monitor", "logs", NULL}},
     {"monitor-disable", "Disable system monitoring", "Stop collecting new security-event notifications.", "Stop the OctoShield system monitor. Existing firewall, USB and other preventive controls remain configured, but monitoring will stop reporting new events.", TRUE, TRUE, {"monitor", "disable", NULL}},
@@ -476,7 +471,6 @@ struct App {
     guint refresh_timer;
     gint64 status_not_before;
     gboolean cache_valid;
-    gboolean usb_inventory;
     gboolean usb_cache_valid;
     gint64 usb_status_not_before;
     gboolean refresh_session_service;
@@ -1192,7 +1186,6 @@ static void operation_maybe_finish(Operation *operation)
     }
     gboolean reload_usb = operation->changes || operation->status_refresh;
     remember_result(operation, success, outcome);
-    if (operation->inspection != USB_DEVICES_INSPECTION) app->usb_inventory = FALSE;
     release_operation(operation);
     refresh_status(app);
     if (reload_usb) request_usb_saved(app);
@@ -1338,8 +1331,6 @@ static void launch_request(Request *request)
             operation->inspection = ACTIVITY_INSPECTION;
             clear_list(app->history);
             gtk_label_set_text(app->history_note, "Reading private records…");
-        } else if (count == 2 && g_str_equal(args[0], "usb") && g_str_equal(args[1], "devices")) {
-            operation->inspection = USB_DEVICES_INSPECTION;
         } else if (count == 2 && g_str_equal(args[0], "usb") && g_str_equal(args[1], "saved")) {
             operation->inspection = USB_SAVED_INSPECTION;
             clear_list(app->usb_saved);
@@ -1356,9 +1347,8 @@ static void launch_request(Request *request)
     operation->review = g_string_new(NULL);
     if (operation->inspection != NO_INSPECTION) {
         operation->data_output = g_string_new(NULL);
-        /* Three older commands return JSON as a sequence of log records. */
-        operation->structured_data = operation->inspection != PROFILE_INSPECTION &&
-            operation->inspection != USB_DEVICES_INSPECTION && operation->inspection != RELEASE_INSPECTION;
+        /* Profile and release checks still return JSON in log records. */
+        operation->structured_data = operation->inspection != PROFILE_INSPECTION && operation->inspection != RELEASE_INSPECTION;
     }
     if (operation->inspection == ACCESS_INSPECTION) {
         access_invalidate(app, "Inspecting the recorded assignment, current firewall and recovery options…");
@@ -1512,7 +1502,6 @@ static void clear_private_state(App *app)
     clear_list(app->diagnostics_findings);
     gtk_label_set_text(app->diagnostics_title, "Protection details");
     gtk_label_set_text(app->diagnostics_summary, "Inspect this computer to see current findings.");
-    app->usb_inventory = FALSE;
     g_hash_table_remove_all(app->usb_requested);
     render_status(app, NULL);
     if (app->auth_required) render_usb_status(app, NULL);
@@ -2106,17 +2095,6 @@ static void fixed_action_clicked(GtkButton *button, gpointer data)
                  action->changes, count, action->args);
 }
 
-static void start_service_clicked(GtkButton *button, gpointer data)
-{
-    static const char *units[] = {"ssh.service", "avahi-daemon.service", "bluetooth.service", "cups.service"};
-    GtkDropDown *service = g_object_get_data(G_OBJECT(button), "service");
-    guint index = gtk_drop_down_get_selected(service);
-    if (index >= G_N_ELEMENTS(units)) return;
-    const char *args[] = {"office", "service", units[index]};
-    g_autofree gchar *impact = g_strdup_printf("Unmask, enable and start %s and its related activation units. Granting firewall access is a separate decision.", units[index]);
-    start_action(data, "Enable and start a service", impact, TRUE, TRUE, G_N_ELEMENTS(args), args);
-}
-
 static void update_actions(App *app)
 {
     gboolean enabled = administrator_ready(app) && app->operation == NULL && app->preview == NULL && app->usb_prompt == NULL && !app->smoke_test;
@@ -2236,6 +2214,14 @@ static GtkWidget *page_new(App *app, const char *name, const char *title, const 
     gtk_stack_add_named(app->pages, scroll, name);
     gtk_stack_page_set_title(gtk_stack_get_page(app->pages, scroll), title);
     return box;
+}
+
+static GtkListBox *boxed_list(void)
+{
+    GtkWidget *list = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+    gtk_widget_add_css_class(list, "boxed-list");
+    return GTK_LIST_BOX(list);
 }
 
 static GtkWidget *input_row(GtkWidget *group, const char *title)
@@ -3084,9 +3070,7 @@ static void show_usb_devices(App *app, JsonArray *devices)
     if (devices != NULL && json_array_get_length(devices) <= 512) {
         g_autoptr(JsonNode) node = json_node_new(JSON_NODE_ARRAY);
         json_node_set_array(node, devices);
-        g_autoptr(JsonGenerator) generator = json_generator_new();
-        json_generator_set_root(generator, node);
-        g_autofree gchar *json = json_generator_to_data(generator, NULL);
+        g_autofree gchar *json = json_to_string(node, FALSE);
         g_autofree gchar *data = g_strconcat(app->usb_profile != NULL ? app->usb_profile : "", json, NULL);
         signature = g_compute_checksum_for_string(G_CHECKSUM_SHA256, data, -1);
     }
@@ -3506,13 +3490,6 @@ static void handle_data_log(App *app, const char *text)
     if (!json_parser_load_from_data(parser, text, -1, NULL)) return;
     JsonNode *node = json_parser_get_root(parser);
     if (node == NULL) return;
-    if (app->operation->inspection == USB_DEVICES_INSPECTION) {
-        if (JSON_NODE_HOLDS_ARRAY(node)) show_usb_devices(app, json_node_get_array(node));
-        else if (JSON_NODE_HOLDS_OBJECT(node)) show_usb_devices(app, array_member(json_node_get_object(node), "devices"));
-        app->usb_inventory = TRUE;
-        app->operation->data_seen = TRUE;
-        return;
-    }
     if (!JSON_NODE_HOLDS_OBJECT(node)) return;
     JsonObject *root = json_node_get_object(node);
     const char *kind = string_member(root, "kind", "");
@@ -3870,9 +3847,7 @@ static void build_protections(App *app)
     GtkWidget *list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
     app->profile_list = list;
     gtk_box_append(GTK_BOX(page), list);
-    app->profile_cards = GTK_LIST_BOX(gtk_list_box_new());
-    gtk_list_box_set_selection_mode(app->profile_cards, GTK_SELECTION_NONE);
-    gtk_widget_add_css_class(GTK_WIDGET(app->profile_cards), "boxed-list");
+    app->profile_cards = boxed_list();
     gtk_box_append(GTK_BOX(list), GTK_WIDGET(app->profile_cards));
     g_ptr_array_add(app->operation_widgets, app->profile_cards);
     app->create_group = GTK_EXPANDER(gtk_expander_new("Create profile"));
@@ -4047,15 +4022,6 @@ static void usb_activation_clicked(GtkButton *button, gpointer data)
     }
 }
 
-static GtkListBox *usb_list(GtkWidget *page)
-{
-    GtkWidget *list = gtk_list_box_new();
-    gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
-    gtk_widget_add_css_class(list, "boxed-list");
-    gtk_box_append(GTK_BOX(page), list);
-    return GTK_LIST_BOX(list);
-}
-
 static void build_usb(App *app)
 {
     GtkWidget *page = page_new(app, "usb", "USB devices", "Review unfamiliar devices before allowing access. Device names alone cannot prove identity.");
@@ -4072,12 +4038,14 @@ static void build_usb(App *app)
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->usb_pending));
     app->usb_records = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_box_append(GTK_BOX(page), app->usb_records);
-    app->usb_devices = usb_list(app->usb_records);
+    app->usb_devices = boxed_list();
+    gtk_box_append(GTK_BOX(app->usb_records), GTK_WIDGET(app->usb_devices));
     gtk_box_append(GTK_BOX(app->usb_records), text_label("Block stops current access. Forget removes a saved approval. Blocking an input or network device can disconnect you. Unmount storage first.", "dim-label"));
     gtk_box_append(GTK_BOX(app->usb_records), text_label("Remembered devices", "title-3"));
     app->usb_saved_summary = GTK_LABEL(text_label("", "dim-label"));
     gtk_box_append(GTK_BOX(app->usb_records), GTK_WIDGET(app->usb_saved_summary));
-    app->usb_saved = usb_list(app->usb_records);
+    app->usb_saved = boxed_list();
+    gtk_box_append(GTK_BOX(app->usb_records), GTK_WIDGET(app->usb_saved));
     group = group_new(page, "Device decisions", NULL);
     GtkWidget *automatic = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(automatic), app->usb_automatic);
@@ -5458,14 +5426,10 @@ static void build_office(App *app)
     gtk_widget_set_margin_top(GTK_WIDGET(app->access_summary), 6);
     gtk_widget_set_margin_bottom(GTK_WIDGET(app->access_summary), 6);
     group_add(group, GTK_WIDGET(app->access_summary));
-    app->access_rules = GTK_LIST_BOX(gtk_list_box_new());
-    gtk_list_box_set_selection_mode(app->access_rules, GTK_SELECTION_NONE);
-    gtk_widget_add_css_class(GTK_WIDGET(app->access_rules), "boxed-list");
+    app->access_rules = boxed_list();
     group_add(group, GTK_WIDGET(app->access_rules));
     app->access_pending = group_new(page, "Saved or unverified permissions", NULL);
-    app->access_saved = GTK_LIST_BOX(gtk_list_box_new());
-    gtk_list_box_set_selection_mode(app->access_saved, GTK_SELECTION_NONE);
-    gtk_widget_add_css_class(GTK_WIDGET(app->access_saved), "boxed-list");
+    app->access_saved = boxed_list();
     group_add(app->access_pending, GTK_WIDGET(app->access_saved));
     gtk_widget_set_visible(app->access_pending, FALSE);
     app->access_recovery = group = group_new(page, "Firewall recovery", "These actions leave your unsent permission draft unchanged.");
@@ -5554,19 +5518,6 @@ static void build_office(App *app)
     g_signal_connect(app->access_duration, "notify::selected", G_CALLBACK(access_choices_changed), app);
     g_signal_connect(app->access_profile, "notify::selected", G_CALLBACK(access_profile_changed), app);
     access_choices_changed(NULL, NULL, app);
-    GtkWidget *advanced = gtk_expander_new("Enable and start a service");
-    gtk_widget_add_css_class(advanced, "shield-card");
-    gtk_box_append(GTK_BOX(page), advanced);
-    GtkWidget *service_form = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_expander_set_child(GTK_EXPANDER(advanced), service_form);
-    group = group_new(service_form, "", "This unmasks, enables and starts the service. It leaves firewall permissions unchanged.");
-    static const char *const services[] = {"SSH · ssh.service", "Local discovery · avahi-daemon.service", "Bluetooth · bluetooth.service", "Printing · cups.service", NULL};
-    GtkWidget *service = gtk_drop_down_new_from_strings(services);
-    group_add(group, control_row("Service", NULL, service));
-    GtkWidget *start = managed_button(app, "Enable and start…", G_CALLBACK(start_service_clicked));
-    g_object_set_data(G_OBJECT(start), "service", service);
-    gtk_widget_set_halign(start, GTK_ALIGN_END);
-    gtk_box_append(GTK_BOX(service_form), start);
 }
 
 static void build_updates(App *app)
