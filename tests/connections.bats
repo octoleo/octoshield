@@ -591,3 +591,33 @@ discovery_fixture() {
     profiles::get office network | jq -e '.connections==null'
     jq -e '.[1].mdns=="0" and .[1].llmnr=="2"' "$NET"
 }
+
+@test 'bounded pages expose the last offline drift without false removals or skipped UUIDs' {
+    connections::_run() { for index in {100..1}; do printf '%08d-1111-1111-1111-111111111111\n' "$index"; done; }
+    connections::_active() { :; }
+    connections::_baseline() {
+        jq -cn '{before:{connections:[range(1;101)|{uuid:(("00000000"+tostring)[-8:]+"-1111-1111-1111-111111111111"),
+            type:"ethernet",autoconnect:"yes",llmnr:"0",mdns:"0",mac:""}]}}'
+    }
+    profile_controls::_network_config() { printf 'null\n'; }
+    connections::_connection() {
+        jq -cn --arg uuid "$1" --arg name "$(printf '%500s' '')" '{uuid:$uuid,name:$name,type:"ethernet",active:false,
+            autoconnect:"yes",llmnr:"0",mdns:(if $uuid|startswith("00000100") then "2" else "0" end),mac:""}'
+    }
+    run ! connections::dispatch list bad
+    run ! connections::dispatch list "$UUID" "$SECOND"
+    local page cursor='' total=0
+    while :; do
+        page=$(connections::dispatch list ${cursor:+"$cursor"})
+        jq -e --arg cursor "$cursor" '.cursor==$cursor and (tojson|tojson|utf8bytelength)<62000
+            and ($cursor=="" or .connections[0].uuid==$cursor)' <<<"$page"
+        total=$((total + $(jq '.connections|length' <<<"$page")))
+        [ "$total" -le 100 ]
+        cursor=$(jq -r .next_cursor <<<"$page")
+        [[ -n $cursor ]] || break
+        jq -e '.incomplete and .findings==[]' <<<"$page"
+    done
+    [ "$total" -eq 100 ]
+    jq -e '.cursor!="" and (.incomplete|not) and (.findings|length)==1 and .findings[0].field=="discovery"
+        and (.connections[-1].uuid==.findings[0].uuid) and (.connections[-1].token|length)==64' <<<"$page"
+}

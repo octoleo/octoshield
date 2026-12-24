@@ -41,7 +41,7 @@ Usage: octoshield [COMMAND]
   access restore            Review and restore the original firewall settings
   access reconcile PROFILE  Review external firewall changes before recovery
   connections               Select a named connection and adjust privacy
-  connections list          Inspect saved and active connection details as JSON
+  connections list [FROM_UUID]  Inspect details as JSON, continue with next_cursor
   connections set UUID KEY VALUE
                             Change autoconnect, discovery or MAC choice
   connections save UUID TOKEN AUTO DISCOVERY MAC
@@ -50,7 +50,7 @@ Usage: octoshield [COMMAND]
   connections connect UUID TOKEN  Connect an offline entry after review
   connections reconnect UUID [TOKEN] Reconnect after reviewing the interruption
   connections reconcile     Review and accept external saved network changes
-  diagnostics               Explain encryption, Docker, forwarding or privacy
+  diagnostics               Explain encryption, Docker, forwarding, privacy or services
   diagnostics show TOPIC [OFFSET]  Return one private page of findings as JSON
   containers                Review localhost port bindings for a Compose service
   containers plan ID        Inspect a localhost binding plan as JSON
@@ -512,17 +512,24 @@ cli::connections_menu() {
     local document choices selected uuid action token field value activation
     local -a edits=() fields=('Automatic connection (1 on, 2 off)' 'Local discovery (1 on, 2 off)')
     core::require_local || return 1
-    document=$(cli::system connections list) || return 1
-    jq -c '"Network profile: "+.profile,
-        (if .incomplete then "Some connections or active settings could not be inspected." else empty end),
-        (.connections as $rows | .findings[]? as $f |
-          (if $f.uuid=="" then "Shared NetworkManager settings" else (first($rows[]|select(.uuid==$f.uuid)|.name)//$f.uuid) end)
-          +" · "+$f.field+" · expected "+$f.expected+", saved "+$f.saved)' <<<"$document" | cli::safe_text || return 1
-    choices=$(jq -c '(.findings//[]|map(.uuid)) as $affected |
-        (.connections|sort_by(.uuid as $id|($affected|index($id))==null)|map(.label=(.name+" · "+.type+" · "+
-            (if .active then .interface elif .active_known then "offline" else "active status unknown" end)))) +
-        [{label:"Review external changes to tracking only"}]' <<<"$document") || return 1
-    selected=$(cli::select_item 'Network or review action' "$choices") || return 0
+    local cursor=''
+    while :; do
+        document=$(cli::system connections list ${cursor:+"$cursor"}) || return 1
+        jq -c '"Network profile: "+.profile,
+            (if (.next_cursor//"")!="" then "More saved connections are available." elif .incomplete then "Some connections or active settings could not be inspected." else empty end),
+            (.connections as $rows | .findings[]? as $f |
+              (if $f.uuid=="" then "Shared NetworkManager settings" else (first($rows[]|select(.uuid==$f.uuid)|.name)//$f.uuid) end)
+              +" · "+$f.field+" · expected "+$f.expected+", saved "+$f.saved)' <<<"$document" | cli::safe_text || return 1
+        choices=$(jq -c '(.findings//[]|map(.uuid)) as $affected |
+            (.connections|sort_by(.uuid as $id|($affected|index($id))==null)|map(.label=(.name+" · "+.type+" · "+
+                (if .active then .interface elif .active_known then "offline" else "active status unknown" end)))) +
+            [{label:"Review external changes to tracking only"}] +
+            (if (.next_cursor//"")!="" then [{label:"Next connections",cursor:.next_cursor}] else [] end) +
+            (if (.cursor//"")!="" then [{label:"First connections",cursor:""}] else [] end)' <<<"$document") || return 1
+        selected=$(cli::select_item 'Network or review action' "$choices") || return 0
+        jq -e 'has("cursor")' <<<"$selected" >/dev/null || break
+        cursor=$(jq -er '.cursor' <<<"$selected") || return 1
+    done
     if ! jq -e 'has("uuid")' <<<"$selected" >/dev/null; then
         cli::system connections reconcile
         return
@@ -573,9 +580,9 @@ cli::connections_menu() {
 cli::diagnostics_menu() {
     local topic document offset=0 answer
     core::require_local || return 1
-    printf '\n1) Disk encryption\n2) Docker published ports\n3) Network forwarding\n4) Connection privacy\n5) Secure Boot\n6) Thunderbolt\nTopic (empty returns): '
+    printf '\n1) Disk encryption\n2) Docker published ports\n3) Network forwarding\n4) Connection privacy\n5) Secure Boot\n6) Thunderbolt\n7) System sharing services\nTopic (empty returns): '
     IFS= read -r topic || return 1
-    case "$topic" in '') return 0 ;; 1) topic=disk_encryption ;; 2) topic=containers ;; 3) topic=forwarding ;; 4) topic=network ;; 5) topic=secure_boot ;; 6) topic=thunderbolt ;; *) return 2 ;; esac
+    case "$topic" in '') return 0 ;; 1) topic=disk_encryption ;; 2) topic=containers ;; 3) topic=forwarding ;; 4) topic=network ;; 5) topic=secure_boot ;; 6) topic=thunderbolt ;; 7) topic=services ;; *) return 2 ;; esac
     while :; do
         document=$(cli::system diagnostics show "$topic" "$offset") || return 1
         jq -r '[.title,.summary, (.findings[]|"\n"+.title+" ["+.state+"]",.detail,(if .source!="" then "Source: "+.source else empty end),(if .action!="" then "Next step: "+.action else empty end))][]|gsub("[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f]";" ")' <<<"$document" || return 1

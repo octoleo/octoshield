@@ -331,6 +331,7 @@ struct App {
     const char *review_focus, *alert_topic;
     GStrv alert_targets;
     const char *diagnostics_topic;
+    char diagnostics_target[65];
     GtkLabel *profile_details;
     GtkLabel *profile_issue;
     GtkEditable *profile_name;
@@ -414,6 +415,11 @@ struct App {
     GtkWidget *privacy_save;
     GtkWidget *privacy_connect;
     GtkWidget *privacy_discard;
+    GtkWidget *privacy_first;
+    GtkWidget *privacy_next;
+    char privacy_cursor[37];
+    char privacy_next_cursor[37];
+    char privacy_runtime[37];
     GtkListBox *privacy_findings;
     AdwActionRow *privacy_rows[3];
     gchar *privacy_target;
@@ -1422,6 +1428,7 @@ static void reset_profile_defaults(App *app)
 static void clear_private_state(App *app)
 {
     app->alert_topic = app->review_focus = app->diagnostics_topic = NULL;
+    *app->diagnostics_target = 0;
     g_clear_pointer(&app->alert_targets, g_strfreev);
     app->private_refresh = app->private_refresh_manual = 0;
     g_clear_handle_id(&app->private_refresh_idle, g_source_remove);
@@ -1474,6 +1481,9 @@ static void clear_private_state(App *app)
     g_clear_pointer(&app->connection_data, json_array_unref);
     g_clear_pointer(&app->lan_options, g_ptr_array_unref);
     privacy_clear_draft(app);
+    *app->privacy_cursor = *app->privacy_next_cursor = *app->privacy_runtime = 0;
+    gtk_widget_set_visible(app->privacy_first, FALSE);
+    gtk_widget_set_visible(app->privacy_next, FALSE);
     clear_list(app->privacy_findings);
     clear_list(app->history);
     gtk_label_set_text(app->history_note, "Refresh to inspect recent changes.");
@@ -2657,7 +2667,7 @@ static GtkWidget *status_row(App *app, const char *section, const char *key, con
     if (g_str_equal(key, "firewall")) action = "Review rules";
     else if (g_str_equal(key, "network")) action = "Review change";
     else if (g_str_equal(key, "usb") && app->overview_rows == 0) action = "Review device";
-    else if (g_str_equal(key, "services") && app->overview_rows == 0) action = "View services";
+    else if (g_str_equal(key, "services")) action = "View services";
     else if (g_str_equal(key, "monitor")) action = "View monitoring";
     else if (g_str_equal(key, "disk_encryption") || g_str_equal(key, "containers") || g_str_equal(key, "forwarding") ||
              g_str_equal(key, "secure_boot") || g_str_equal(key, "thunderbolt"))
@@ -2853,14 +2863,6 @@ static UsbDevice *usb_device_copy(const UsbDevice *device)
     return copy;
 }
 
-static gboolean usb_token_valid(const char *token)
-{
-    if (token == NULL || strlen(token) != 64) return FALSE;
-    for (guint i = 0; i < 64; i++)
-        if (!g_ascii_isxdigit(token[i]) || g_ascii_isupper(token[i])) return FALSE;
-    return TRUE;
-}
-
 static gchar *usb_decision_key(const UsbDevice *device)
 {
     return g_strdup_printf("%s:%s", device->profile, device->token);
@@ -2868,7 +2870,7 @@ static gchar *usb_decision_key(const UsbDevice *device)
 
 static gboolean usb_device_current(App *app, const UsbDevice *device)
 {
-    if (!app->usb_cache_valid || !app->local_session_ready || !usb_token_valid(device->token) || !device->profile[0] ||
+    if (!app->usb_cache_valid || !app->local_session_ready || !octoshield_token_valid(device->token) || !device->profile[0] ||
         g_strcmp0(device->profile, app->usb_profile) != 0) return FALSE;
     for (guint i = 0; i < app->usb_inventory_rows->len; i++) {
         UsbDevice *current = g_ptr_array_index(app->usb_inventory_rows, i);
@@ -2975,7 +2977,7 @@ static void maybe_prompt_usb(App *app)
         (app->session != NULL && !app->session->ready) || app->smoke_test) return;
     for (guint i = 0; i < app->usb_inventory_rows->len; i++) {
         UsbDevice *device = g_ptr_array_index(app->usb_inventory_rows, i);
-        if ((!g_str_equal(device->state, "blocked") && !g_str_equal(device->state, "rejected")) || !usb_token_valid(device->token)) continue;
+        if ((!g_str_equal(device->state, "blocked") && !g_str_equal(device->state, "rejected")) || !octoshield_token_valid(device->token)) continue;
         g_autofree gchar *key = usb_decision_key(device);
         if (g_hash_table_contains(app->usb_requested, key)) { show_usb_prompt(device); return; }
     }
@@ -3043,7 +3045,7 @@ static gboolean show_usb_saved(App *app, JsonObject *root)
         if (!JSON_NODE_HOLDS_OBJECT(node)) return FALSE;
         JsonObject *item = json_node_get_object(node);
         JsonNode *connected = json_object_get_member(item, "connected");
-        if (!usb_token_valid(string_member(item, "token", NULL)) || connected == NULL ||
+        if (!octoshield_token_valid(string_member(item, "token", NULL)) || connected == NULL ||
             !JSON_NODE_HOLDS_VALUE(connected) || json_node_get_value_type(connected) != G_TYPE_BOOLEAN) return FALSE;
     }
     clear_list(app->usb_saved);
@@ -3135,7 +3137,7 @@ static void show_usb_devices(App *app, JsonArray *devices)
         gboolean allowed = g_str_equal(device->state, "allowed");
         gint position = blocked ? (gint)pending++ : -1;
         g_ptr_array_insert(app->usb_inventory_rows, position, device);
-        if (blocked && usb_token_valid(device->token)) g_hash_table_add(attached, usb_decision_key(device));
+        if (blocked && octoshield_token_valid(device->token)) g_hash_table_add(attached, usb_decision_key(device));
         const char *state = blocked ? "Blocked" : allowed ? "Allowed" : "Authorization unknown";
         const char *scope = device->remembered ? "Remembered" : allowed ? "Current connection" : "Not remembered";
         g_autofree gchar *subtitle = g_strdup_printf("%s · %s · %s\n%s", state, scope, device->profile, device->identity);
@@ -3143,7 +3145,7 @@ static void show_usb_devices(App *app, JsonArray *devices)
         GtkWidget *icon = gtk_image_new_from_icon_name(blocked ? "changes-prevent-symbolic" : allowed ? "emblem-ok-symbolic" : "dialog-question-symbolic");
         gtk_widget_add_css_class(icon, blocked ? "warning" : allowed ? "success" : "dim-label");
         adw_expander_row_add_prefix(ADW_EXPANDER_ROW(row), icon);
-        if (usb_token_valid(device->token)) {
+        if (octoshield_token_valid(device->token)) {
             GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
             if (blocked) gtk_box_append(GTK_BOX(buttons), usb_row_button(device, "Review…", NULL));
             if (allowed) gtk_box_append(GTK_BOX(buttons), usb_row_button(device, "Block…", "block"));
@@ -3489,7 +3491,7 @@ static void refresh_clicked(GtkButton *button, gpointer data)
     if (g_strcmp0(page, "office") == 0) access_refresh_clicked(button, app);
     else if (g_strcmp0(page, "privacy") == 0) connections_refresh_clicked(button, app);
     else if (g_strcmp0(page, "diagnostics") == 0 && app->diagnostics_topic != NULL) {
-        inspect_diagnostics(app, app->diagnostics_topic, 0, NULL);
+        inspect_diagnostics(app, app->diagnostics_topic, 0, *app->diagnostics_target ? app->diagnostics_target : NULL);
     } else {
         const char *args[] = {"inspect"};
         start_action_full(app, "Check protections", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, TRUE);
@@ -3955,7 +3957,6 @@ static void build_protections(App *app)
         group = group_new(settings_box, "", NULL);
         group_add(group, status_row(app, "controls", key, main_checks[i].title));
         GtkDropDown *selector = GTK_DROP_DOWN(profile_selector(app));
-        g_object_set_data(G_OBJECT(selector), "assignment-control", (gpointer)key);
         GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         gtk_box_append(GTK_BOX(buttons), GTK_WIDGET(selector));
         gtk_box_append(GTK_BOX(buttons), profile_button(app, "Apply", PROFILE_APPLY, selector, key));
@@ -4269,8 +4270,8 @@ static gboolean refresh_private(gpointer data)
         const char *args[] = {"access", "list", profile};
         start_action_full(app, "Refresh access permissions", NULL, TRUE, FALSE, profile != NULL ? 3 : 2, args, automatic);
     } else if (resource == CONNECTIONS_INSPECTION) {
-        const char *args[] = {"connections", "list"};
-        start_action_full(app, "Refresh connections", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, automatic);
+        const char *args[] = {"connections", "list", app->privacy_cursor};
+        start_action_full(app, "Refresh connections", NULL, TRUE, FALSE, *app->privacy_cursor ? 3 : 2, args, automatic);
     } else if (resource == ACTIVITY_INSPECTION) {
         const char *args[] = {"backups"};
         start_action_full(app, "Refresh activity", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, automatic);
@@ -4317,6 +4318,18 @@ static void connections_refresh_clicked(GtkButton *button, gpointer data)
     queue_private_refresh(data, CONNECTIONS_INSPECTION);
 }
 
+static void privacy_page_clicked(GtkButton *button, gpointer data)
+{
+    App *app = data;
+    if (app->privacy_target || app->operation) return;
+    const char *cursor = GTK_WIDGET(button) == app->privacy_next ? app->privacy_next_cursor : "";
+    /* Only deliberate page turns release the previous selection. */
+    app->connections_loaded = FALSE;
+    gtk_drop_down_set_model(app->privacy_connection, NULL);
+    g_strlcpy(app->privacy_cursor, cursor, sizeof(app->privacy_cursor));
+    connections_refresh_clicked(NULL, app);
+}
+
 /* Digests identify groups, never individual ports or public interface names. */
 static GtkWidget *affected_permissions(App *app)
 {
@@ -4336,6 +4349,23 @@ static GtkWidget *affected_permissions(App *app)
         toast(app, "Some affected permissions are no longer in the verified list. Check the current firewall.");
     g_clear_pointer(&app->alert_targets, g_strfreev);
     return first;
+}
+
+static gboolean privacy_select_uuid(App *app, const char *uuid)
+{
+    guint length = json_array_get_length(app->connection_data);
+    for (guint i = 0; i < length; i++) {
+        JsonObject *item = json_array_get_object_element(app->connection_data, i);
+        if (g_strcmp0(uuid, string_member(item, "uuid", NULL)) != 0) continue;
+        gtk_drop_down_set_selected(app->privacy_connection, i);
+        return TRUE;
+    }
+    GListModel *names = gtk_drop_down_get_model(app->privacy_connection);
+    if (g_list_model_get_n_items(names) == length)
+        gtk_string_list_append(GTK_STRING_LIST(names), "Previous connection unavailable");
+    gtk_drop_down_set_selected(app->privacy_connection, length);
+    gtk_label_set_text(app->privacy_summary, "The affected connection disappeared. No other connection was selected.");
+    return FALSE;
 }
 
 /* Follow the user's navigation once, after any queued inspection has populated
@@ -4369,19 +4399,18 @@ static void focus_reviewed_row(App *app)
         GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(app->privacy_findings));
         target = GTK_WIDGET(app->privacy_connection);
         if (app->privacy_target) target = app->privacy_discard;
+        else if (app->connections_loaded && *app->privacy_runtime && g_str_equal(app->privacy_cursor, app->privacy_runtime))
+            privacy_select_uuid(app, app->privacy_runtime);
         else if (row && app->connections_loaded) {
             target = row;
             const char *uuid = g_object_get_data(G_OBJECT(row), "uuid");
-            for (guint i = 0; i < json_array_get_length(app->connection_data); i++) {
-                JsonObject *item = json_array_get_object_element(app->connection_data, i);
-                if (g_strcmp0(uuid, string_member(item, "uuid", NULL)) != 0) continue;
-                gtk_drop_down_set_selected(app->privacy_connection, i);
-                int key = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "field")) - 1;
-                if (key >= 0 && (key != 2 || gtk_widget_get_visible(app->privacy_mac_row)))
-                    target = GTK_WIDGET(privacy_field(app, key));
-                break;
-            }
+            int key = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "field")) - 1;
+            if (uuid && *uuid && privacy_select_uuid(app, uuid) && key >= 0 &&
+                (key != 2 || gtk_widget_get_visible(app->privacy_mac_row)))
+                target = GTK_WIDGET(privacy_field(app, key));
         } else if (app->connections_loaded && app->connection_data) {
+            /* Remember the active connection only as a fallback while looking
+             * for saved changes. Request it by UUID if it was on an earlier page. */
             guint choice = GTK_INVALID_LIST_POSITION;
             for (guint i = 0; i < json_array_get_length(app->connection_data); i++) {
                 JsonObject *connection = json_array_get_object_element(app->connection_data, i);
@@ -4390,19 +4419,18 @@ static void focus_reviewed_row(App *app)
                 if (g_str_equal(state, "pending")) { choice = i; break; }
                 if (choice == GTK_INVALID_LIST_POSITION && !g_str_equal(state, "verified")) choice = i;
             }
-            if (choice != GTK_INVALID_LIST_POSITION) gtk_drop_down_set_selected(app->privacy_connection, choice);
-        }
-    } else if (g_str_equal(topic, "services") && g_strcmp0(page, "protections") == 0) {
-        for (guint i = 0; i < app->profile_selectors->len; i++) {
-            GtkWidget *selector = g_ptr_array_index(app->profile_selectors, i);
-            if (g_strcmp0(g_object_get_data(G_OBJECT(selector), "assignment-control"), topic) == 0) {
-                const char *assignment = string_member(app->profile_assignments, topic, app->active_profile);
-                guint index;
-                if (assignment != NULL && g_ptr_array_find_with_equal_func(app->profile_ids, assignment, g_str_equal, &index))
-                    gtk_drop_down_set_selected(GTK_DROP_DOWN(selector), index);
-                target = selector;
-                break;
+            JsonObject *active = choice == GTK_INVALID_LIST_POSITION ? NULL : json_array_get_object_element(app->connection_data, choice);
+            const char *uuid = string_member(active, "uuid", "");
+            if (!*app->privacy_runtime || g_str_equal(string_member(object_member(active, "runtime"), "state", ""), "pending"))
+                g_strlcpy(app->privacy_runtime, uuid, sizeof(app->privacy_runtime));
+            if (*app->privacy_next_cursor || !g_str_equal(app->privacy_runtime, uuid)) {
+                const char *cursor = *app->privacy_next_cursor ? app->privacy_next_cursor : app->privacy_runtime;
+                g_strlcpy(app->privacy_cursor, cursor, sizeof(app->privacy_cursor));
+                app->review_focus = topic;
+                connections_refresh_clicked(NULL, app);
+                return;
             }
+            if (active) gtk_drop_down_set_selected(app->privacy_connection, choice);
         }
     } else if (g_str_equal(topic, "monitor") && g_strcmp0(page, "monitoring") == 0) {
         for (guint i = 0; i < app->operation_widgets->len; i++) {
@@ -4442,11 +4470,12 @@ static void review_status_clicked(GtkButton *button, gpointer data)
         access_refresh_clicked(NULL, app);
     } else if (g_str_equal(topic, "network")) {
         select_page(app, "privacy");
+        if (!app->privacy_target) *app->privacy_cursor = 0;
+        *app->privacy_runtime = 0;
         app->review_focus = topic;
         connections_refresh_clicked(NULL, app);
-    } else if (g_str_equal(topic, "usb") || g_str_equal(topic, "services") || g_str_equal(topic, "monitor")) {
-        if (g_str_equal(topic, "services")) gtk_expander_set_expanded(app->assignments, TRUE);
-        select_page(app, g_str_equal(topic, "usb") ? "usb" : g_str_equal(topic, "services") ? "protections" : "monitoring");
+    } else if (g_str_equal(topic, "usb") || g_str_equal(topic, "monitor")) {
+        select_page(app, g_str_equal(topic, "usb") ? "usb" : "monitoring");
         app->review_focus = topic;
         focus_reviewed_row(app);
     } else {
@@ -4458,7 +4487,11 @@ static void inspect_diagnostics(App *app, const char *topic, guint offset, const
 {
     if (!topic || !administrator_ready(app) || app->operation || app->preview) return;
     g_autofree gchar *number = g_strdup_printf("%u", offset);
-    const char *args[] = {"diagnostics", "show", topic, number, target};
+    /* A row can own the digest. Retain it before clearing the old findings. */
+    if (target && !octoshield_token_valid(target)) return;
+    if (target != app->diagnostics_target)
+        g_strlcpy(app->diagnostics_target, target ? target : "", sizeof app->diagnostics_target);
+    const char *args[] = {"diagnostics", "show", topic, number, target ? app->diagnostics_target : NULL};
     select_page(app, "diagnostics");
     app->review_focus = "diagnostics";
     app->diagnostics_topic = topic;
@@ -4467,7 +4500,12 @@ static void inspect_diagnostics(App *app, const char *topic, guint offset, const
     gtk_label_set_text(app->diagnostics_title, "Checking current evidence…");
     gtk_label_set_text(app->diagnostics_summary, "");
     clear_list(app->diagnostics_findings);
-    start_action_full(app, "Review protection details", NULL, TRUE, FALSE, target ? 5 : offset ? 4 : 3, args, TRUE);
+    start_action_full(app, "Review protection details", NULL, TRUE, FALSE, *app->diagnostics_target ? 5 : offset ? 4 : 3, args, TRUE);
+}
+
+static void service_recheck_clicked(GtkButton *button, gpointer data)
+{
+    inspect_diagnostics(data, "services", 0, g_object_get_data(G_OBJECT(button), "service-token"));
 }
 
 static void diagnostics_more_clicked(GtkButton *button, gpointer data)
@@ -4862,6 +4900,8 @@ static void privacy_actions(App *app, gboolean enabled)
     gboolean ready = enabled && app->connections_loaded && token != NULL;
     gboolean editing = app->privacy_target != NULL;
     gtk_widget_set_sensitive(GTK_WIDGET(app->privacy_connection), enabled && !editing);
+    gtk_widget_set_sensitive(app->privacy_first, enabled && !editing);
+    gtk_widget_set_sensitive(app->privacy_next, enabled && !editing && app->connections_loaded);
     gtk_widget_set_sensitive(app->privacy_save, ready && editing && g_strcmp0(token, app->privacy_token) == 0 &&
         g_strcmp0(app->privacy_target, string_member(item, "uuid", NULL)) == 0);
     gtk_widget_set_visible(app->privacy_discard, editing);
@@ -4920,6 +4960,7 @@ static void privacy_selected(GObject *object, GParamSpec *property, gpointer dat
         !item ? "Choose a saved connection. A missing entry is never replaced by a different one." :
         string_member(runtime, "summary", "Active connection privacy has not been verified.");
     g_autofree gchar *message = g_strdup_printf("%s%s", summary,
+        *app->privacy_next_cursor ? "\nMore saved connections are available." :
         app->connections_incomplete ? "\nSome connections could not be inspected. Refresh to retry." : "");
     g_autofree gchar *safe_message = octoshield_text_sanitize(message, -1);
     gtk_label_set_text(app->privacy_summary, safe_message);
@@ -4939,8 +4980,15 @@ static gboolean show_connections(App *app, JsonObject *root)
 {
     JsonArray *connections = array_member(root, "connections");
     if (connections == NULL || json_array_get_length(connections) > 256 || app->privacy_connection == NULL) return FALSE;
+    const char *next = string_member(root, "next_cursor", "");
+    if (g_strcmp0(string_member(root, "cursor", ""), app->privacy_cursor) != 0 ||
+        (*next && (!g_uuid_string_is_valid(next) || strcmp(next, app->privacy_cursor) <= 0))) return FALSE;
+    g_strlcpy(app->privacy_next_cursor, next, sizeof(app->privacy_next_cursor));
+    gtk_widget_set_visible(app->privacy_first, *app->privacy_cursor != 0);
+    gtk_widget_set_visible(app->privacy_next, *next != 0);
     app->connections_incomplete = boolean_member(root, "incomplete");
     g_autofree gchar *selected = g_strdup(app->privacy_target ? app->privacy_target : string_member(selected_connection(app), "uuid", ""));
+    gboolean missing = !*selected && gtk_drop_down_get_selected(app->privacy_connection) != GTK_INVALID_LIST_POSITION;
     app->privacy_syncing = TRUE;
     guint old_network_index = gtk_drop_down_get_selected(app->access_network);
     LanOption *old_network = app->lan_options != NULL && old_network_index < app->lan_options->len ? g_ptr_array_index(app->lan_options, old_network_index) : NULL;
@@ -4967,7 +5015,7 @@ static gboolean show_connections(App *app, JsonObject *root)
         g_autofree gchar *name = octoshield_text_sanitize(raw, -1);
         gtk_string_list_append(names, name);
         guint index = json_array_get_length(app->connection_data);
-        if (g_str_equal(uuid, selected) || (!*selected && selected_index == GTK_INVALID_LIST_POSITION && active)) selected_index = index;
+        if (selected_index == GTK_INVALID_LIST_POSITION && active) selected_index = index;
         json_array_add_object_element(app->connection_data, json_object_ref(connection));
         if (!active || !boolean_member(connection, "lan_candidate")) continue;
         JsonArray *subnets = array_member(connection, "subnets");
@@ -4984,12 +5032,9 @@ static gboolean show_connections(App *app, JsonObject *root)
             gtk_string_list_append(networks, option->label); g_ptr_array_add(app->lan_options, option);
         }
     }
-    if (*selected && selected_index == GTK_INVALID_LIST_POSITION) {
-        selected_index = json_array_get_length(app->connection_data);
-        gtk_string_list_append(names, "Previous connection unavailable");
-    }
     gtk_drop_down_set_model(app->privacy_connection, G_LIST_MODEL(names));
-    gtk_drop_down_set_selected(app->privacy_connection, selected_index == GTK_INVALID_LIST_POSITION && json_array_get_length(app->connection_data) > 0 ? 0 : selected_index);
+    if (*selected || missing) privacy_select_uuid(app, selected);
+    else if (selected_index != GTK_INVALID_LIST_POSITION) gtk_drop_down_set_selected(app->privacy_connection, selected_index);
     /* GTK versions differ in whether a nonempty dropdown can be unselected.
      * A real placeholder keeps ambiguous scopes outside the valid indices. */
     if (network_index == GTK_INVALID_LIST_POSITION && app->access_network_identity == NULL && app->lan_options->len == 1) network_index = 0;
@@ -5045,11 +5090,7 @@ static void privacy_save_clicked(GtkButton *button, gpointer data)
     int field = -1;
     if (uuid != NULL) {
         if (app->privacy_target) return;
-        guint index;
-        for (index = 0; app->connection_data && index < json_array_get_length(app->connection_data); index++)
-            if (g_strcmp0(uuid, string_member(json_array_get_object_element(app->connection_data, index), "uuid", NULL)) == 0) break;
-        if (!app->connection_data || index == json_array_get_length(app->connection_data)) return;
-        gtk_drop_down_set_selected(app->privacy_connection, index);
+        if (!app->connections_loaded || !privacy_select_uuid(app, uuid)) return;
         field = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "field"));
     }
     g_auto(GStrv) args = privacy_request(app, selected_connection(app), field, g_object_get_data(G_OBJECT(button), "decision"));
@@ -5164,6 +5205,14 @@ static void build_privacy(App *app)
     group_add(group, connection);
     app->privacy_summary = GTK_LABEL(text_label("Refresh connections to inspect your networks.", "dim-label"));
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->privacy_summary));
+    GtkWidget *pages = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    app->privacy_first = managed_button(app, "First connections", G_CALLBACK(privacy_page_clicked));
+    app->privacy_next = managed_button(app, "Next connections", G_CALLBACK(privacy_page_clicked));
+    gtk_box_append(GTK_BOX(pages), app->privacy_first);
+    gtk_box_append(GTK_BOX(pages), app->privacy_next);
+    gtk_widget_set_visible(app->privacy_first, FALSE);
+    gtk_widget_set_visible(app->privacy_next, FALSE);
+    gtk_box_append(GTK_BOX(page), pages);
     group = group_new(page, "Privacy choices", "Review changes together. Automatic connection needs no reconnect. Address changes can affect registered devices.");
     app->privacy_autoconnect = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Connect automatically", "Connect manually", "Other / unknown · choose…", NULL}));
     app->privacy_discovery = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Allow local name discovery", "Disable local name discovery", "Other / unknown · choose…", NULL}));
@@ -5203,7 +5252,7 @@ static void container_plan_clicked(GtkButton *button, gpointer data)
 {
     App *app = data;
     const char *id = g_object_get_data(G_OBJECT(button), "container-id");
-    if (id == NULL || !g_regex_match_simple("^[a-f0-9]{64}$", id, 0, 0)) return;
+    if (!octoshield_token_valid(id)) return;
     const char *args[] = {"containers", "plan", id};
     start_action(app, "Review container local access", "Inspect this Compose service using your normal user account. No files or containers change during this review.", FALSE, FALSE, G_N_ELEMENTS(args), args);
 }
@@ -5214,7 +5263,7 @@ static void container_apply_clicked(GtkButton *button, gpointer data)
     App *app = data;
     const char *id = string_member(app->container_plan, "id", "");
     const char *token = string_member(app->container_plan, "token", "");
-    if (!g_regex_match_simple("^[a-f0-9]{64}$", id, 0, 0) || !g_regex_match_simple("^[a-f0-9]{64}$", token, 0, 0)) return;
+    if (!octoshield_token_valid(id) || !octoshield_token_valid(token)) return;
     const char *args[] = {"containers", "localize", id, token};
     start_action(app, "Restrict container to this computer", string_member(app->container_plan, "summary", "Apply the reviewed localhost binding and recreate only this service. Connections to it may be interrupted."), FALSE, TRUE, G_N_ELEMENTS(args), args);
 }
@@ -5223,7 +5272,7 @@ static gboolean show_container_plan(App *app, JsonObject *root)
 {
     const char *id = string_member(root, "id", "");
     const char *token = string_member(root, "token", "");
-    if (!g_regex_match_simple("^[a-f0-9]{64}$", id, 0, 0) || !g_regex_match_simple("^[a-f0-9]{64}$", token, 0, 0)) return FALSE;
+    if (!octoshield_token_valid(id) || !octoshield_token_valid(token)) return FALSE;
     static const char *const bindings[][2] = {{"current", "Current host bindings"}, {"proposed", "Proposed host bindings"}};
     for (guint i = 0; i < G_N_ELEMENTS(bindings); i++) {
         JsonArray *items = array_member(root, bindings[i][0]);
@@ -5327,8 +5376,15 @@ static gboolean show_diagnostics(App *app, JsonObject *root)
             gtk_expander_set_child(GTK_EXPANDER(details), label);
             gtk_box_append(GTK_BOX(content), details);
         }
+        const char *token = string_member(finding, "service_token", "");
+        if (g_str_equal(string_member(root, "topic", ""), "services") && octoshield_token_valid(token)) {
+            GtkWidget *button = gtk_button_new_with_label("Recheck this service");
+            g_object_set_data_full(G_OBJECT(button), "service-token", g_strdup(token), g_free);
+            g_signal_connect(button, "clicked", G_CALLBACK(service_recheck_clicked), app);
+            gtk_box_append(GTK_BOX(content), button);
+        }
         const char *id = string_member(finding, "container_id", "");
-        if (g_str_equal(string_member(finding, "fix", ""), "localize") && g_regex_match_simple("^[a-f0-9]{64}$", id, 0, 0)) {
+        if (g_str_equal(string_member(finding, "fix", ""), "localize") && octoshield_token_valid(id)) {
             GtkWidget *button = gtk_button_new_with_label("Review local-only access…");
             g_object_set_data_full(G_OBJECT(button), "container-id", g_strdup(id), g_free);
             g_signal_connect(button, "clicked", G_CALLBACK(container_plan_clicked), app);
@@ -5338,8 +5394,8 @@ static gboolean show_diagnostics(App *app, JsonObject *root)
         adw_expander_row_set_expanded(ADW_EXPANDER_ROW(row), i == 0);
         gtk_list_box_append(app->diagnostics_findings, row);
     }
-    if (next || offset) {
-        GtkWidget *more = gtk_button_new_with_label(next ? "Next findings" : "Back to first findings");
+    if (next || offset || *app->diagnostics_target) {
+        GtkWidget *more = gtk_button_new_with_label(next ? "Next findings" : offset ? "Back to first findings" : "Show all findings");
         g_object_set_data(G_OBJECT(more), "offset", GUINT_TO_POINTER((guint)next));
         g_signal_connect(more, "clicked", G_CALLBACK(diagnostics_more_clicked), app);
         gtk_list_box_append(app->diagnostics_findings, more);

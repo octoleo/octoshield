@@ -104,9 +104,9 @@ status::network() {
 }
 
 status::services() {
-    local unit load state masked=0 present=0 exposed=0 unknown=0
-    local -a units=(ssh.service ssh.socket avahi-daemon.service avahi-daemon.socket cups.service cups.socket cups.path cups-browsed.service bluetooth.service smbd.service nmbd.service gnome-remote-desktop.service)
-    for unit in "${units[@]}"; do
+    local units unit load state masked=0 present=0 exposed=0 unknown=0
+    units=$(profile_controls::_units services) && [[ -n $units ]] || return 1
+    while IFS= read -r unit; do
         load=$(status::run systemctl show --property=LoadState --value "$unit") || {
             unknown=1
             continue
@@ -124,7 +124,7 @@ status::services() {
         }
         [[ $state == active || $state == activating ]] && exposed=$((exposed + 1))
         [[ $load == masked && $state == inactive ]] && masked=$((masked + 1))
-    done
+    done <<<"$units"
     if ((unknown)); then
         status::result unknown 'Some sharing service states could not be inspected.'
     elif ((exposed)); then

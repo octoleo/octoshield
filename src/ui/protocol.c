@@ -234,6 +234,11 @@ void octoshield_event_clear(OctoshieldEvent *event)
     }
 }
 
+gboolean octoshield_token_valid(const gchar *value)
+{
+    return value != NULL && strlen(value) == 64 && strspn(value, "0123456789abcdef") == 64;
+}
+
 static gboolean one_of(const gchar *value, const gchar *const *choices)
 {
     for (gsize index = 0; choices[index] != NULL; index++) {
@@ -410,8 +415,8 @@ static gboolean connections_action(gsize argc, const gchar *const *args)
 {
     if (argc == 2 && (g_str_equal(args[1], "list") || g_str_equal(args[1], "reconcile"))) return TRUE;
     if (argc < 3 || !g_uuid_string_is_valid(args[2])) return FALSE;
-    if (g_str_equal(args[1], "reconnect") && argc == 3) return TRUE;
-    if (argc >= 4 && strlen(args[3]) == 64 && g_regex_match_simple("^[0-9a-f]{64}$", args[3], 0, 0)) {
+    if (argc == 3 && (g_str_equal(args[1], "list") || g_str_equal(args[1], "reconnect"))) return TRUE;
+    if (argc >= 4 && octoshield_token_valid(args[3])) {
         if (argc == 4) return g_str_equal(args[1], "connect") || g_str_equal(args[1], "reconnect");
         static const gchar *const flags[] = {"true", "false", "keep", "restore", "accept", NULL};
         static const gchar *const macs[] = {"stable", "permanent", "keep", "restore", "accept", NULL};
@@ -450,12 +455,12 @@ static gboolean privileged_action(gsize argc, const gchar *const *args)
     if (g_str_equal(args[0], "access")) return access_action(argc, args);
     if (g_str_equal(args[0], "connections")) return connections_action(argc, args);
     if (g_str_equal(args[0], "diagnostics")) {
-        static const gchar *const topics[] = {"disk_encryption", "containers", "forwarding", "network", "secure_boot", "thunderbolt", NULL};
+        static const gchar *const topics[] = {"disk_encryption", "containers", "forwarding", "network", "secure_boot", "thunderbolt", "services", NULL};
         if (argc < 3 || argc > 5 || !g_str_equal(args[1], "show") || !one_of(args[2], topics)) return FALSE;
         if (argc == 3) return TRUE;
         if (argc == 4) return g_str_equal(args[3], "0") || decimal(args[3], 9999);
-        return g_str_equal(args[2], "containers") && g_str_equal(args[3], "0") &&
-               strlen(args[4]) == 64 && g_regex_match_simple("^[a-f0-9]{64}$", args[4], 0, 0);
+        return (g_str_equal(args[2], "containers") || g_str_equal(args[2], "services")) && g_str_equal(args[3], "0") &&
+               octoshield_token_valid(args[4]);
     }
     if (g_str_equal(args[0], "backup-show")) {
         return argc == 2 && backup_id(args[1]);
@@ -470,16 +475,13 @@ static gboolean privileged_action(gsize argc, const gchar *const *args)
             return g_str_equal(args[1], "list") || g_str_equal(args[1], "devices") || g_str_equal(args[1], "saved");
         }
         if (argc == 4 && g_str_equal(args[1], "forget-saved"))
-            return strlen(args[2]) == 64 && g_regex_match_simple("^[0-9a-f]{64}$", args[2], 0, 0) && profile_id(args[3]);
+            return octoshield_token_valid(args[2]) && profile_id(args[3]);
         if (argc < 3 || !decimal(args[2], G_GUINT64_CONSTANT(4294967294))) {
             return FALSE;
         }
         if (g_str_equal(args[1], "approve") || g_str_equal(args[1], "revoke")) {
-            if (argc != 6 || strlen(args[3]) != 64 || !profile_id(args[4]))
+            if (argc != 6 || !octoshield_token_valid(args[3]) || !profile_id(args[4]))
                 return FALSE;
-            for (const gchar *p = args[3]; *p; p++)
-                if (!g_ascii_isdigit(*p) && (*p < 'a' || *p > 'f'))
-                    return FALSE;
             if (g_str_equal(args[1], "approve"))
                 return g_str_equal(args[5], "once") || g_str_equal(args[5], "profile");
             return g_str_equal(args[5], "block") || g_str_equal(args[5], "forget");
@@ -515,10 +517,10 @@ static gboolean user_action(gsize argc, const gchar *const *args)
     if (argc == 2 && g_str_equal(args[0], "updates") && g_str_equal(args[1], "check"))
         return TRUE;
     if (g_str_equal(args[0], "containers")) {
-        if (argc < 3 || !g_regex_match_simple("^[a-f0-9]{64}$", args[2], 0, 0)) return FALSE;
+        if (argc < 3 || !octoshield_token_valid(args[2])) return FALSE;
         if (g_str_equal(args[1], "plan")) return argc == 3;
         return argc == 4 && g_str_equal(args[1], "localize") &&
-               g_regex_match_simple("^[a-f0-9]{64}$", args[3], 0, 0);
+               octoshield_token_valid(args[3]);
     }
     return argc == 2 &&
            ((g_str_equal(args[0], "desktop") && one_of(args[1], desktop)) ||

@@ -234,6 +234,63 @@ setup() {
     result=$(profile_controls::verify services)
     jq -e '.state=="partial" and (.disabled_by_profile|not)' <<<"$result"
 }
+@test 'private service review follows the differing unit until its native state matches' {
+    source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/diagnostics.sh"
+    printf '{"ssh.service":{"enabled":"masked","active":"inactive"},"cups.service":{"enabled":"enabled","active":"active"},"cups.socket":{"enabled":"disabled","active":"inactive"}}' >"$UNITS"
+    profile_controls::apply services conference
+    profiles::_result services applied verified conference
+    recorded=$(cat "$UNITS")
+    jq '."cups.service"={enabled:"enabled",active:"active"}' <<<"$recorded" >"$UNITS"
+    : >"$CALLS"
+    result=$(diagnostics::dispatch show services)
+    jq -e '.total==3 and (.summary|contains("firewall")) and (.findings[0] |
+        .title=="cups.service" and .state=="partial" and (.detail|contains("Expected masked and stopped. Observed enabled, active. Last recorded masked, inactive.")) and
+        (.action|contains("external change")) and (.source|contains("conference"))) and .findings[1].state=="active"' <<<"$result"
+    token=$(jq -r '.findings[0].service_token' <<<"$result")
+    run profile_controls::conflict services
+    [ "$status" -ne 0 ]
+    result=$(diagnostics::dispatch show services 0 "$token")
+    jq -e '.total==1 and .findings[0].title=="cups.service" and .findings[0].state=="partial"' <<<"$result"
+    printf '%s\n' "$recorded" >"$UNITS"
+    result=$(diagnostics::dispatch show services 0 "$token")
+    jq -e '.total==1 and .findings[0].title=="cups.service" and .findings[0].state=="active"' <<<"$result"
+    jq -e '.state=="active"' <<<"$(profile_controls::verify services)"
+    run grep -Ev '^systemctl show ' "$CALLS"
+    [ "$status" -eq 1 ]
+    profiles::dispatch set conference services.printing enabled
+    result=$(diagnostics::dispatch show services 0 "$token")
+    jq -e '.total==0 and (.summary|contains("changed or disappeared"))' <<<"$result"
+    result=$(diagnostics::dispatch show services)
+    jq -e '.findings[0] | .title=="cups.service" and (.detail|contains("Expected enabled and active")) and (.action|contains("profile apply conference services"))' <<<"$result"
+    profile_controls::apply services conference
+    result=$(diagnostics::dispatch show services 0 "$(jq -r '.findings[0].service_token' <<<"$result")")
+    jq -e '.total==1 and .findings[0].title=="cups.service" and .findings[0].state=="active"' <<<"$result"
+    run grep -q ufw "$CALLS"
+    [ "$status" -eq 1 ]
+}
+@test 'service review distinguishes an unmasked activation partner, a missing primary and a removed unmanaged target' {
+    source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/diagnostics.sh"
+    printf '{"cups.socket":{"enabled":"disabled","active":"inactive"}}' >"$UNITS"
+    status::run() { "$@"; }
+    status::unit() { systemctl show --property=ActiveState --value "$1"; }
+    jq -e '.state=="partial"' <<<"$(status::services)"
+    result=$(diagnostics::dispatch show services)
+    jq -e '.findings[0] | .title=="cups.socket" and .state=="partial"' <<<"$result"
+    token=$(jq -r '.findings[0].service_token' <<<"$result")
+    printf '{"ssh.service":{"enabled":"enabled","active":"active"}}' >"$UNITS"
+    result=$(diagnostics::dispatch show services 0 "$token")
+    jq -e '.total==0 and (.summary|contains("changed or disappeared"))' <<<"$result"
+    printf '{"cups.service":{"enabled":"enabled","active":"active"},"cups.socket":{"enabled":"disabled","active":"inactive"}}' >"$UNITS"
+    profiles::dispatch set office services.printing enabled
+    profile_controls::apply services office
+    profiles::_result services applied verified office
+    printf '{"cups.socket":{"enabled":"disabled","active":"inactive"}}' >"$UNITS"
+    result=$(diagnostics::dispatch show services)
+    jq -e '(.findings[0]|.title=="cups.service" and .state=="partial" and (.detail|contains("Observed not installed"))) and
+        (.findings[1]|.title=="cups.socket" and .state=="active" and (.detail|contains("Expected unmasked")))' <<<"$result"
+}
 @test 'successful service command with unchanged unsafe native state fails verification' {
     printf '{"cups.service":{"enabled":"enabled","active":"active"}}' >"$UNITS"
     FAIL=false-success

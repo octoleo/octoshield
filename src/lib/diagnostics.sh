@@ -5,9 +5,9 @@
 
 diagnostics::validate() {
     [[ $# -ge 2 && $# -le 4 && $1 == show ]] || return 1
-    case "$2" in secure_boot | thunderbolt | disk_encryption | containers | forwarding | network) ;; *) return 1 ;; esac
+    case "$2" in secure_boot | thunderbolt | disk_encryption | containers | forwarding | network | services) ;; *) return 1 ;; esac
     [[ $# -eq 2 || $3 =~ ^(0|[1-9][0-9]{0,3})$ ]] || return 1
-    [[ $# -lt 4 || ($2 == containers && $3 == 0 && $4 =~ ^[a-f0-9]{64}$) ]]
+    [[ $# -lt 4 || (($2 == containers || $2 == services) && $3 == 0 && $4 =~ ^[a-f0-9]{64}$) ]]
 }
 
 diagnostics::mutates() { return 1; }
@@ -25,6 +25,7 @@ diagnostics::_document() {
         {kind:"diagnostics",topic:$topic,title:$title,summary:$summary,offset:$offset,total:length,
          findings:[.[$offset:$offset+20][] | {title:(.title|clean(100)),state:.state,
              detail:(.detail|clean(480)),source:(.source|clean(300)),action:(.action|clean(480))}
+             + (if (.service_token? | type)=="string" and (.service_token | test("^[a-f0-9]{64}$")) then {service_token} else {} end)
              + (if (.container_id? | type)=="string" and (.container_id | test("^[a-f0-9]{64}$")) then {container_id:.container_id,fix:(.fix//"")} else {} end)]}
         | until((tojson|utf8bytelength)<23900 or (.findings|length)==0; .findings=.findings[:-1])
         | (.offset+(.findings|length)) as $end | .truncated=($end < .total)
@@ -204,6 +205,51 @@ diagnostics::network() {
         elif (.findings|length)>0 then "Review saved differences first. Active connection checks follow."
         else "No recorded differences found. An unmanaged connection may have no comparison record." end' <<<"$report") || return 1
     diagnostics::_document network 'Connection privacy' "$summary" "$findings"
+}
+
+diagnostics::services() {
+    local profile current config=null saved='{}' checks keys key digest findings summary
+    local -a tokens=()
+    profile=$(profiles::active services) || return 1
+    if [[ $profile != unmanaged ]]; then
+        config=$(profiles::get "$profile" services) || return 1
+        saved=$(profile_controls::_read services) || return 1
+    fi
+    current=$(profile_controls::snapshot services) || return 1
+    checks=$(profile_controls::_service_checks "$current" "$config" "$saved") || return 1
+    # Bind a recheck to the assignment and intended policy, never to the
+    # changing observation or a row number. No caller supplies a systemd name.
+    keys=$(jq -r '.[] | [.unit,.policy,(if .policy=="baseline" then .expected else "" end)] | @tsv' <<<"$checks") || return 1
+    while IFS= read -r key; do
+        [[ -n $key ]] || continue
+        digest=$(status::_digest "$profile $key") || return 1
+        tokens+=("$digest")
+    done <<<"$keys"
+    findings=$(jq -ce --arg target "${DIAGNOSTICS_TARGET:-}" --arg profile "$profile" --args '
+        def describe: if .==null then "not installed" else .enabled+", "+.active end;
+        [to_entries[] | $ARGS.positional[.key] as $token | select($target=="" or $target==$token) | .value |
+         (.verified and (.changed or .edited | not)) as $ok |
+         {title:.unit,service_token:$token,state:(if $ok then "active" else "partial" end),
+          detail:("Expected "+.expected+". Observed "+(.actual|describe)+"."
+            + (if .changed then " Last recorded "+(.previous|describe)+"." else "" end)
+            + (if .edited then " The saved profile choice changed." else "" end)),
+          source:("systemd · "+.unit+(if $profile=="unmanaged" then " · no assigned profile" else " · "+$profile+" · services."+.group+" = "+.policy end)),
+          action:(if $ok then "No change is required for this unit."
+            elif .changed then "Review the external change with your administrator. Restore the last recorded state if appropriate, then recheck this unit. OctoShield will not overwrite it."
+            elif .missing then "Review whether this service should be installed before enabling it."
+            elif $profile=="unmanaged" then "Review whether this service is needed before assigning a services profile."
+            else "Review "+$profile+" under Profiles & protection → Advanced options → Listening services, or use octoshield profile apply "+$profile+" services. Recheck this unit after applying." end)}]
+        | sort_by(.state=="active")' "${tokens[@]}" <<<"$checks") || return 1
+    if [[ $findings == '[]' && -n ${DIAGNOSTICS_TARGET:-} ]]; then
+        summary='The selected unit, assignment or policy has changed or disappeared. Review all services before continuing.'
+    elif [[ $findings == '[]' ]]; then
+        summary='No known system sharing services are installed. Per-user services are outside this check.'
+    elif [[ $profile == unmanaged ]]; then
+        summary='No profile is assigned. Review services that are running or can be activated. Firewall access is separate.'
+    else
+        summary="Checking system services assigned to $profile. Starting a service does not open firewall access."
+    fi
+    diagnostics::_document services 'System sharing services' "$summary" "$findings"
 }
 
 diagnostics::dispatch() {
