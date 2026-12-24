@@ -399,8 +399,8 @@ static gboolean connections_action(gsize argc, const gchar *const *args)
     if (g_str_equal(args[1], "reconnect") && argc == 3) return TRUE;
     if (argc >= 4 && strlen(args[3]) == 64 && g_regex_match_simple("^[0-9a-f]{64}$", args[3], 0, 0)) {
         if (argc == 4) return g_str_equal(args[1], "connect") || g_str_equal(args[1], "reconnect");
-        static const gchar *const flags[] = {"true", "false", "keep", NULL};
-        static const gchar *const macs[] = {"stable", "permanent", "keep", NULL};
+        static const gchar *const flags[] = {"true", "false", "keep", "restore", "accept", NULL};
+        static const gchar *const macs[] = {"stable", "permanent", "keep", "restore", "accept", NULL};
         return argc == 7 && g_str_equal(args[1], "save") && one_of(args[4], flags) &&
             one_of(args[5], flags) && one_of(args[6], macs) &&
             !(g_str_equal(args[4], "keep") && g_str_equal(args[5], "keep") && g_str_equal(args[6], "keep"));

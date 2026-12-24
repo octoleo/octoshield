@@ -226,7 +226,7 @@ A failed guided access change attempts to restore the previous policy. If restor
 
 ## Network profiles
 
-Open **Connection privacy** or `octoshield connections`. Start with the changed field, even when the network is offline. **Restore** returns that field to the expected value. **Keep** saves the Ubuntu setting in the effective network profile. **Review changes** submits selected fields together. Mixed or unknown discovery values stay unchanged unless edited. If a connection disappears, refresh before starting another edit.
+Open **Connection privacy** or `octoshield connections`. Start with the changed field, even when the network is offline. **Restore** applies the expected value without adding an exception. An inherited setting follows later profile changes. **Keep** saves the reviewed Ubuntu setting for this connection in the effective network profile after verification. **Review changes** submits selected fields together. Mixed or unknown discovery values stay unchanged unless edited. If a connection disappears, refresh before starting another edit.
 
 Automatic connection changes need no reconnect. For an offline entry, choose **Connect** only when ready. For an active entry, check the pending changes before choosing **Reconnect**. If discovery cannot be verified, retry that inspection separately. A DNS limitation on an active connection does not explain a saved change on another network.
 

@@ -812,3 +812,22 @@ profile_edit_fixture() {
     [ "$(cat "$USB_STATE_DIR/active-profile")" = office ]
     [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$current" ]
 }
+
+@test "private profile review lists only the selected saved devices and connections without activation" {
+    profile_edit_fixture
+    profiles::dispatch create travel office preferences
+    local connection=12345678-abcd-1234-5678-123456789abc
+    printf '%s\n' 'allow id 4567:abcd hash "privatehash" via-port "2-1"' >"$USB_STATE_DIR/profiles/travel.rules"
+    profiles::_save "$(profiles::state | jq -c --arg uuid "$connection" '
+        .active.usb="office" | .active.network="office" |
+        .profiles.travel.network.connections={($uuid):{autoconnect:false,discovery:true,mac:"stable"}}')"
+    before=$(profiles::state)
+    review=$(profiles::dispatch show travel)
+    jq -e --arg uuid "$connection" '.assigned==[] and .usb_count==1 and
+        (.reviews.usb|contains("4567:abcd") and contains("2-1") and contains("office")) and
+        (.reviews.network|contains($uuid) and contains("discovery=true") and contains("autoconnect=false") and contains("mac=stable"))' <<<"$review"
+    [[ $review != *privatehash* && $review != *1234:abcd* ]]
+    public=$(profiles::public_status)
+    [[ $public != *4567:abcd* && $public != *"$connection"* ]]
+    [ "$before" = "$(profiles::state)" ]
+}

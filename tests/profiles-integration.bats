@@ -82,7 +82,7 @@ setup() {
     [ "$(stat -c '%u:%a' "$CORE_STATE/profiles/state.json")" = '0:600' ]
     run status::read
     [ "$status" -eq 0 ]
-    jq -e '.profiles.available and .profiles.active == "conference" and
+    jq -e '.profiles.available and .profiles.state=="active" and .profiles.active == "conference" and
         .profiles.assignments.usb == "office" and .profiles.assignments.firewall == "conference" and
         .profiles.overrides == {usb:"office"} and
         ([.profiles.catalog[] | select(.id == "office") | .name] == ["Office"])' <<<"$output"
@@ -112,6 +112,29 @@ setup() {
         and .controls.network.state == "partial"' <<<"$output"
     run grep -E '^apply (network|services|monitor) ' "$TEST_CALLS"
     [ "$status" -eq 1 ]
+}
+
+@test 'network failure survives a cache rebuild and retry verifies only the outstanding assignments' {
+    run api::main profile apply office <<<'1 yes'
+    [ "$status" -eq 0 ]
+    TEST_FAIL_CONTROL=network
+    run api::main profile apply conference <<<'1 yes'
+    [ "$status" -eq 4 ]
+    status::refresh
+    status::read | jq -e '.profiles.state=="switch_incomplete" and .profiles.active!="conference" and
+        .profiles.assignments.services=="office" and .profiles.overrides=={} and
+        .profiles.switch=={firewall:"verified",usb:"verified",network:"failed",services:"skipped",monitor:"skipped"}'
+    run status::text
+    [[ $output == *'Switch incomplete for conference'*'firewall verified'*'usb verified'*'network failed'*'services skipped'*'monitor skipped'* ]]
+    : >"$TEST_CALLS"
+    TEST_FAIL_CONTROL=
+    usb::profile_status() { printf '%s\n' '{"verified":true,"profile":"conference"}'; }
+    run api::main profile apply conference <<<'1 yes'
+    [ "$status" -eq 0 ]
+    [ "$(grep '^apply ' "$TEST_CALLS")" = $'apply network conference\napply services conference\napply monitor conference' ]
+    status::read | jq -e '.profiles.state=="active" and .profiles.active=="conference" and .profiles.switch=={}'
+    run status::text
+    [[ $output == *'Profile: conference'* && $output != *'incomplete'* ]]
 }
 
 @test 'the baseline restore remains available after a failed first control application' {

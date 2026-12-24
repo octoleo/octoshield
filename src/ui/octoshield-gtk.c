@@ -185,20 +185,9 @@ static const char *const accounts_argv[] = {
     "/usr/bin/gnome-control-center", "system", "users", NULL
 };
 
-typedef enum {
-    INPUT_OFFICE_FIREWALL,
-    INPUT_OFFICE_NETWORK,
-    INPUT_OFFICE_SERVICE
-} InputAction;
-
 typedef struct {
     App *app;
     const Action *action;
-    InputAction input_action;
-    GtkEditable *first;
-    GtkEditable *second;
-    GtkSwitch *permanent;
-    GtkDropDown *service;
 } Binding;
 
 typedef struct {
@@ -364,7 +353,7 @@ struct App {
     GtkExpander *assignments;
     GtkLabel *editor_title;
     GtkLabel *editor_scope;
-    AdwActionRow *editor_usb;
+    GtkExpander *editor_usb, *editor_connections;
     gboolean profile_dirty;
     JsonObject *profile_assignments;
     guint editor_revision;
@@ -499,7 +488,7 @@ static void profile_actions(App *app);
 static void profile_saved(App *app);
 static void show_editor(App *app, gboolean editing);
 static void leave_editor(App *app, const char *page);
-static void render_profile_cards(App *app, JsonArray *catalog);
+static void render_profile_cards(App *app, JsonArray *catalog, const char *badge);
 static void open_profile_editor(App *app, const char *id);
 static void maybe_prompt_usb(App *app);
 static void launch_request(Request *request);
@@ -544,6 +533,13 @@ static gboolean administrator_ready(App *app)
 
 static void reset_profile_choices(App *app)
 {
+    if (app->profile_save) g_object_set_data(G_OBJECT(app->profile_save), "fields", NULL);
+    if (app->editor_usb) {
+        gtk_expander_set_child(app->editor_usb, NULL);
+        gtk_expander_set_expanded(app->editor_usb, FALSE);
+        gtk_expander_set_child(app->editor_connections, NULL);
+        gtk_expander_set_expanded(app->editor_connections, FALSE);
+    }
     GHashTableIter iter;
     gpointer value;
     g_hash_table_iter_init(&iter, app->setting_choices);
@@ -892,7 +888,8 @@ static void handle_line(Reader *reader)
         }
         break;
     case OCTOSHIELD_EVENT_LOG:
-        append_log(operation->app, event.text);
+        /* Keep private profile records out of the operation log. */
+        if (operation->inspection != PROFILE_INSPECTION) append_log(operation->app, event.text);
         if (operation->data_output != NULL && !operation->data_truncated && !operation->structured_data) {
             /* These three read-only commands emit JSON only. api::flush can
              * split either at a newline or after 4096 characters. JSON's raw
@@ -1461,8 +1458,7 @@ static void clear_private_state(App *app)
     gtk_expander_set_expanded(app->assignments, FALSE);
     gtk_label_set_text(app->editor_title, "");
     gtk_label_set_text(app->editor_scope, "");
-    adw_action_row_set_subtitle(app->editor_usb, NULL);
-    render_profile_cards(app, NULL);
+    render_profile_cards(app, NULL, NULL);
     GtkEditable *fields[] = {app->profile_name, app->access_ports,
                              app->access_source, app->access_interface};
     for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
@@ -2100,39 +2096,15 @@ static void fixed_action_clicked(GtkButton *button, gpointer data)
                  action->changes, count, action->args);
 }
 
-static void input_action_clicked(GtkButton *button, gpointer data)
+static void start_service_clicked(GtkButton *button, gpointer data)
 {
-    (void)button;
-    Binding *binding = data;
-    const char *first = binding->first != NULL ? gtk_editable_get_text(binding->first) : NULL;
-    const char *second = binding->second != NULL ? gtk_editable_get_text(binding->second) : NULL;
-    const char *args[5] = {NULL};
-    const char *title = "Review change";
-    gsize count = 0;
-    g_autofree gchar *impact = NULL;
-    switch (binding->input_action) {
-    case INPUT_OFFICE_FIREWALL:
-        args[0] = "office"; args[1] = "firewall"; args[2] = first; args[3] = second; count = 4;
-        title = "Allow a narrow office connection";
-        impact = g_strdup_printf("Allow incoming TCP port %s only from IPv4 subnet %s. Use a subnet you control and expose only the service you need. The rest of the firewall policy stays configured.", first, second);
-        break;
-    case INPUT_OFFICE_NETWORK:
-        args[0] = "office"; args[1] = "network"; args[2] = first; count = 3;
-        title = "Trust a saved network";
-        impact = g_strdup_printf("Enable automatic connection for saved profile UUID %s. Verify the profile and its security settings before trusting it.", first);
-        break;
-    case INPUT_OFFICE_SERVICE: {
-        static const char *units[] = {"ssh.service", "avahi-daemon.service", "bluetooth.service", "cups.service"};
-        guint index = gtk_drop_down_get_selected(binding->service);
-        if (index >= G_N_ELEMENTS(units))
-            return;
-        args[0] = "office"; args[1] = "service"; args[2] = units[index]; count = 3;
-        title = "Enable and start a service";
-        impact = g_strdup_printf("Unmask, enable and start %s and its related activation units. Granting firewall access is a separate decision.", units[index]);
-        break;
-    }
-    }
-    start_action(binding->app, title, impact, TRUE, TRUE, count, args);
+    static const char *units[] = {"ssh.service", "avahi-daemon.service", "bluetooth.service", "cups.service"};
+    GtkDropDown *service = g_object_get_data(G_OBJECT(button), "service");
+    guint index = gtk_drop_down_get_selected(service);
+    if (index >= G_N_ELEMENTS(units)) return;
+    const char *args[] = {"office", "service", units[index]};
+    g_autofree gchar *impact = g_strdup_printf("Unmask, enable and start %s and its related activation units. Granting firewall access is a separate decision.", units[index]);
+    start_action(data, "Enable and start a service", impact, TRUE, TRUE, G_N_ELEMENTS(args), args);
 }
 
 static void update_actions(App *app)
@@ -2264,25 +2236,6 @@ static GtkWidget *input_row(GtkWidget *group, const char *title)
     adw_entry_row_set_input_purpose(ADW_ENTRY_ROW(row), GTK_INPUT_PURPOSE_FREE_FORM);
     group_add(group, row);
     return row;
-}
-
-static GtkWidget *input_button(App *app, const char *label, InputAction action,
-                               GtkWidget *first, GtkWidget *second, GtkWidget *permanent, GtkWidget *service)
-{
-    GtkWidget *button = gtk_button_new_with_label(label);
-    gtk_widget_set_halign(button, GTK_ALIGN_END);
-    gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
-    Binding *binding = g_new0(Binding, 1);
-    binding->app = app;
-    binding->input_action = action;
-    binding->first = first != NULL ? GTK_EDITABLE(first) : NULL;
-    binding->second = second != NULL ? GTK_EDITABLE(second) : NULL;
-    binding->permanent = permanent != NULL ? GTK_SWITCH(permanent) : NULL;
-    binding->service = service != NULL ? GTK_DROP_DOWN(service) : NULL;
-    g_object_set_data_full(G_OBJECT(button), "binding", binding, g_free);
-    g_signal_connect(button, "clicked", G_CALLBACK(input_action_clicked), binding);
-    g_ptr_array_add(app->operation_widgets, button);
-    return button;
 }
 
 static void choice_label_setup(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
@@ -2434,7 +2387,7 @@ static const char *selected_profile(App *app, GtkDropDown *selector)
 
 static const char *const profile_settings[][2] = {
     {"network.autoconnect", "Trusted automatic connections"}, {"network.discovery", "Local network discovery"},
-    {"services.printing", "Printing"}, {"services.bluetooth", "Bluetooth"}, {"services.ssh", "Incoming SSH"},
+    {"services.bluetooth", "Bluetooth"}, {"services.printing", "Printing"}, {"services.ssh", "Incoming SSH"},
     {"services.discovery", "Local discovery service"}, {"services.samba", "File sharing"},
     {"services.remote_desktop", "System remote desktop"}, {"monitor.enabled", "Security event monitoring"}
 };
@@ -2458,19 +2411,44 @@ static gboolean profile_removable(App *app, const char *id)
     return TRUE;
 }
 
+/* Widget order is presentation only. Use each authenticated field once. */
+static gboolean preference_order(App *app, JsonArray *fields)
+{
+    g_object_set_data(G_OBJECT(app->profile_save), "fields", NULL);
+    if (!fields || json_array_get_length(fields) != g_hash_table_size(app->setting_choices)) return FALSE;
+    g_auto(GStrv) keys = g_new0(gchar *, json_array_get_length(fields) + 1);
+    for (guint i = 0; i < json_array_get_length(fields); i++) {
+        JsonNode *node = json_array_get_element(fields, i);
+        if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) return FALSE;
+        const char *key = json_node_get_string(node);
+        if (!g_hash_table_contains(app->setting_choices, key) || g_strv_contains((const char *const *)keys, key)) return FALSE;
+        keys[i] = g_strdup(key);
+    }
+    g_object_set_data_full(G_OBJECT(app->profile_save), "fields", g_steal_pointer(&keys), (GDestroyNotify)g_strfreev);
+    return TRUE;
+}
+
+static gboolean preference_values(App *app, GString *before, GString *after)
+{
+    GStrv fields = g_object_get_data(G_OBJECT(app->profile_save), "fields");
+    if (!fields) return FALSE;
+    for (guint i = 0; fields[i]; i++) {
+        GtkDropDown *choice = g_hash_table_lookup(app->setting_choices, fields[i]);
+        const char *old = g_object_get_data(G_OBJECT(choice), "saved-value");
+        const char *value = preference_value(choice, fields[i]);
+        if (old == NULL || value == NULL) return FALSE;
+        g_string_append_printf(before, "%s%s", i ? "," : "", old);
+        g_string_append_printf(after, "%s%s", i ? "," : "", value);
+    }
+    return !g_string_equal(before, after);
+}
+
 static void preference_changed(App *app)
 {
     if (app->profile_save == NULL) return;
-    gboolean complete = TRUE, dirty = FALSE;
-    for (guint i = 0; i < G_N_ELEMENTS(profile_settings); i++) {
-        const char *key = profile_settings[i][0];
-        GtkDropDown *choice = g_hash_table_lookup(app->setting_choices, key);
-        const char *before = g_object_get_data(G_OBJECT(choice), "saved-value");
-        const char *after = preference_value(choice, key);
-        if (!before || !after) complete = FALSE;
-        else if (!g_str_equal(before, after)) dirty = TRUE;
-    }
-    app->profile_dirty = complete && dirty;
+    g_autoptr(GString) before = g_string_new(NULL);
+    g_autoptr(GString) after = g_string_new(NULL);
+    app->profile_dirty = preference_values(app, before, after);
     gtk_widget_set_sensitive(app->profile_save, app->profile_dirty && app->operation == NULL && app->preview == NULL);
 }
 
@@ -2482,15 +2460,7 @@ static void save_preferences(GtkButton *button, gpointer data)
     if (!app->profile_dirty || id == NULL || app->operation != NULL || !administrator_ready(app)) return;
     g_autoptr(GString) before = g_string_new(NULL);
     g_autoptr(GString) after = g_string_new(NULL);
-    for (guint i = 0; i < G_N_ELEMENTS(profile_settings); i++) {
-        const char *key = profile_settings[i][0];
-        GtkDropDown *choice = g_hash_table_lookup(app->setting_choices, key);
-        const char *old = g_object_get_data(G_OBJECT(choice), "saved-value");
-        const char *value = preference_value(choice, key);
-        if (old == NULL || value == NULL) return;
-        g_string_append_printf(before, "%s%s", i ? "," : "", old);
-        g_string_append_printf(after, "%s%s", i ? "," : "", value);
-    }
+    if (!preference_values(app, before, after)) return;
     const char *args[] = {"profile", "save", id, before->str, after->str};
     g_autofree gchar *title = g_strdup_printf("Save changes to %s", id);
     start_action(app, title, NULL, TRUE, TRUE, G_N_ELEMENTS(args), args);
@@ -2519,6 +2489,11 @@ static void show_editor(App *app, gboolean editing)
 
 static void leave_editor(App *app, const char *page)
 {
+    if (g_strcmp0(page, "profile-firewall") == 0) {
+        if (!selected_profile(app, app->edit_profile)) return;
+        gtk_drop_down_set_selected(app->access_profile, gtk_drop_down_get_selected(app->edit_profile));
+        page = "office";
+    }
     show_editor(app, FALSE);
     if (g_strcmp0(page, "close") == 0) gtk_window_close(app->window);
     else if (page != NULL) select_page(app, page);
@@ -2587,7 +2562,9 @@ static void open_profile_editor(App *app, const char *id)
     gtk_drop_down_set_selected(app->edit_profile, index);
     gtk_expander_set_expanded(app->create_group, FALSE);
     gtk_check_button_set_active(app->transfer, FALSE);
-    gtk_label_set_text(app->editor_title, id);
+    GtkListBoxRow *card = gtk_list_box_get_row_at_index(app->profile_cards, (int)index);
+    gtk_label_set_text(app->editor_title, card && g_strcmp0(id, g_object_get_data(G_OBJECT(card), "profile")) == 0 ?
+        adw_preferences_row_get_title(ADW_PREFERENCES_ROW(card)) : id);
     show_editor(app, TRUE);
     const char *args[] = {"profile", "show", id};
     start_action_full(app, "Inspect profile configuration", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, TRUE);
@@ -2700,6 +2677,12 @@ static GtkWidget *status_row(App *app, const char *section, const char *key, con
     return GTK_WIDGET(binding->row);
 }
 
+static gboolean unfinished_change(const char *result, const char *step)
+{
+    return g_str_equal(result, "failed") || g_str_equal(result, "pending") || g_str_equal(result, "applying") ||
+        (step && !g_str_equal(step, "verified"));
+}
+
 static void update_status_row(StatusRow *row, JsonObject *root)
 {
     JsonObject *data = object_member(object_member(root, row->section), row->key);
@@ -2718,9 +2701,7 @@ static void update_status_row(StatusRow *row, JsonObject *root)
     JsonNode *available = profile_state != NULL ? json_object_get_member(profile_state, "available") : NULL;
     const char *result = string_member(object_member(object_member(profile_state, "results"), row->key), "status", "");
     const char *step = string_member(object_member(profile_state, "switch"), row->key, NULL);
-    gboolean incomplete = g_str_equal(row->section, "controls") &&
-        (g_str_equal(result, "failed") || g_str_equal(result, "pending") || g_str_equal(result, "applying") ||
-         (step != NULL && !g_str_equal(step, "verified")));
+    gboolean incomplete = g_str_equal(row->section, "controls") && unfinished_change(result, step);
     if (incomplete) state = "partial";
     if (row->review != NULL && g_str_equal(row->key, "firewall"))
         gtk_button_set_label(row->review, incomplete ? "Review change" : "Review rules");
@@ -2836,6 +2817,7 @@ static void update_catalog(App *app, JsonArray *catalog)
         reset_profile_choices(app);
         gtk_widget_set_visible(app->profile_fields, FALSE);
         gtk_label_set_text(app->profile_details, "");
+        gtk_label_set_text(app->editor_title, "Profile unavailable");
         gtk_label_set_text(app->editor_scope, "The selected profile is no longer available. Choose a profile to continue.");
     }
     profile_actions(app);
@@ -3334,7 +3316,10 @@ static void render_status(App *app, JsonObject *root)
         }
         access_invalidate(app, "The recorded firewall assignment changed. Inspect the current firewall before changing permissions; your selected profile and draft are retained.");
     }
-    const char *active = string_member(profiles, "active", NULL);
+    /* The selected destination is retained for a scoped retry. Older caches
+     * only had "active", which could also name an unfinished destination. */
+    const char *active = string_member(profiles, "global", string_member(profiles, "active", NULL));
+    const char *state = string_member(profiles, "state", "unknown");
     if (profiles != NULL && json_object_has_member(profiles, "available") && !boolean_member(profiles, "available"))
         active = NULL;
     if (app->global_profile != NULL && (active == NULL || g_strcmp0(active, app->active_profile) != 0 ||
@@ -3348,13 +3333,12 @@ static void render_status(App *app, JsonObject *root)
     g_clear_pointer(&app->profile_assignments, json_object_unref);
     JsonObject *assignments = object_member(profiles, "assignments");
     if (assignments != NULL) app->profile_assignments = json_object_ref(assignments);
-    render_profile_cards(app, array_member(profiles, "catalog"));
     profile_actions(app);
     JsonObject *overrides = object_member(profiles, "overrides");
     JsonObject *steps = object_member(profiles, "switch");
     JsonObject *results = object_member(profiles, "results");
     gboolean first = g_strcmp0(active, "unmanaged") == 0;
-    gboolean switching = steps != NULL && json_object_get_size(steps) > 0;
+    gboolean switching = g_str_equal(state, "switch_incomplete") || (steps && json_object_get_size(steps) > 0);
     gboolean incomplete = FALSE;
     g_autoptr(GString) summary = g_string_new(NULL);
     g_autoptr(GString) mixed = g_string_new(NULL);
@@ -3364,8 +3348,7 @@ static void render_status(App *app, JsonObject *root)
         const char *outcome = string_member(steps, key, NULL);
         const char *override = string_member(overrides, key, NULL);
         const char *result = string_member(object_member(results, key), "status", "");
-        gboolean pending = g_str_equal(result, "failed") || g_str_equal(result, "pending") ||
-            g_str_equal(result, "applying") || (outcome && !g_str_equal(outcome, "verified"));
+        gboolean pending = unfinished_change(result, outcome);
         incomplete |= pending;
         gtk_widget_set_visible(GTK_WIDGET(app->unfinished_rows[i]), pending);
         const char *assignment = string_member(assignments, key, "unknown");
@@ -3378,11 +3361,15 @@ static void render_status(App *app, JsonObject *root)
         if (outcome != NULL) g_string_append_printf(summary, "%s %s. ", name, outcome);
         if (override != NULL) g_string_append_printf(mixed, "%s%s · %s", mixed->len ? ", " : "", name, override);
     }
+    gboolean changed = incomplete || g_str_equal(state, "changes_incomplete");
+    const char *badge = switching ? "Switch incomplete" : changed ? "Changes incomplete" :
+        g_str_equal(state, "active") ? "Active" : NULL;
+    render_profile_cards(app, array_member(profiles, "catalog"), badge);
     g_autofree gchar *name = g_strdup(active);
     if (name != NULL) name[0] = g_ascii_toupper(name[0]);
     g_autofree gchar *title = active == NULL ? g_strdup("Status unavailable") :
         switching ? g_strdup_printf("Switch incomplete · %s", name) :
-        first ? g_strdup("No active profile") : g_strdup_printf("%s%s", name, incomplete ? " · changes incomplete" : "");
+        first ? g_strdup("No active profile") : g_strdup_printf("%s%s", name, changed ? " · changes incomplete" : "");
     if (active == NULL) g_string_assign(summary, "Check again to verify current settings.");
     else if (switching) g_string_append_printf(summary, "Review the remaining steps for %s.", active);
     else if (first) g_string_append(summary, "Choose a profile to configure your protections.");
@@ -3588,12 +3575,11 @@ static void handle_data_log(App *app, const char *text)
         }
         gtk_label_set_text(app->editor_scope, scope->len ? scope->str : "Edits are saved without switching profiles.");
         gtk_button_set_label(GTK_BUTTON(app->profile_save), scope->len ? "Review and apply changes" : "Save profile");
-        JsonNode *count = json_object_get_member(root, "usb_count");
-        g_autofree gchar *trusted = count && JSON_NODE_HOLDS_VALUE(count) && json_node_get_value_type(count) == G_TYPE_INT64 ?
-            g_strdup_printf("Saved for %s · %" G_GINT64_FORMAT, id, json_node_get_int(count)) : g_strdup("Saved device count unavailable");
-        adw_action_row_set_subtitle(app->editor_usb, trusted);
+        JsonObject *reviews = object_member(root, "reviews");
+        gtk_expander_set_child(app->editor_usb, text_label(string_member(reviews, "usb", "Saved devices unavailable."), NULL));
+        gtk_expander_set_child(app->editor_connections, text_label(string_member(reviews, "network", "Saved choices unavailable."), NULL));
         JsonObject *original = object_member(object_member(root, "original"), "services");
-        gboolean complete = TRUE;
+        gboolean complete = preference_order(app, array_member(root, "fields"));
         GHashTableIter iter;
         gpointer key;
         gpointer value;
@@ -3792,11 +3778,11 @@ static void profile_card_action(GtkButton *button, gpointer data)
         return;
     }
     if (g_str_equal(action, "details")) {
-        GtkDropDown *selector = g_str_equal(id, "usb") ? app->usb_enroll_profile :
-            g_str_equal(id, "office") ? app->access_profile : NULL;
-        if (selector && (selector != app->access_profile || app->access_edit_id == NULL))
-            gtk_drop_down_set_selected(selector, gtk_drop_down_get_selected(app->edit_profile));
-        if (!confirm_leave(app, id)) leave_editor(app, id);
+        if (app->access_edit_id && g_strcmp0(app->access_edit_profile, selected_profile(app, app->edit_profile))) {
+            toast(app, "Finish the pending firewall edit before reviewing a different profile.");
+            return;
+        }
+        if (!confirm_leave(app, "profile-firewall")) leave_editor(app, "profile-firewall");
         return;
     }
     guint index;
@@ -3827,7 +3813,7 @@ static GtkWidget *profile_action_button(App *app, const char *label, const char 
 }
 
 /* Reuse rows on every quiet status poll. Replace them only if the catalog changes. */
-static void render_profile_cards(App *app, JsonArray *catalog)
+static void render_profile_cards(App *app, JsonArray *catalog, const char *badge)
 {
     if (app->profile_cards == NULL) return;
     for (guint i = 0; i < app->profile_ids->len; i++) {
@@ -3857,10 +3843,12 @@ static void render_profile_cards(App *app, JsonArray *catalog)
             gtk_list_box_append(app->profile_cards, GTK_WIDGET(row));
         }
         gtk_widget_set_sensitive(g_object_get_data(G_OBJECT(row), "delete"), profile_removable(app, id));
-        gboolean active = g_strcmp0(id, app->active_profile) == 0;
-        g_autofree gchar *title = g_strdup_printf("%s%s", id, active ? " · Active" : "");
+        g_autofree gchar *title = badge && g_strcmp0(id, app->active_profile) == 0 ?
+            g_strdup_printf("%s · %s", id, badge) : g_strdup(id);
         title[0] = g_ascii_toupper(title[0]);
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+        if (gtk_widget_get_visible(app->profile_editor) && gtk_drop_down_get_selected(app->edit_profile) == i)
+            gtk_label_set_text(app->editor_title, title);
         const char *summary = "Edit to view saved settings";
         if (catalog != NULL && i < json_array_get_length(catalog)) {
             JsonNode *entry = json_array_get_element(catalog, i);
@@ -3927,20 +3915,22 @@ static void build_protections(App *app)
     g_ptr_array_add(app->operation_widgets, edit);
     group = group_new(edit, "Firewall & connections", "Office and Home start with trusted automatic connections. Conference and Public start with these off. All four presets are editable.");
     group_add(group, control_row("Incoming permissions", NULL, profile_action_button(app, "Review rules", "details", "office")));
-    group_add(group, control_row("Connection exceptions", "Review individual settings for the effective connection profile.", profile_action_button(app, "Review connections", "details", "privacy")));
+    app->editor_connections = GTK_EXPANDER(gtk_expander_new("Review connections"));
+    group_add(group, GTK_WIDGET(app->editor_connections));
     static const char *const boolean_choices[] = {"Enabled", "Disabled", NULL};
     static const char *const service_choices[] = {"Enabled", "Disabled", "Original Ubuntu setting", NULL};
     for (gsize i = 0; i < G_N_ELEMENTS(profile_settings); i++) {
-        if (i == 2) {
+        const char *key = profile_settings[i][0];
+        if (g_str_has_prefix(key, "services.") && (!i || !g_str_has_prefix(profile_settings[i - 1][0], "services."))) {
             group = group_new(edit, "USB devices", NULL);
-            app->editor_usb = ADW_ACTION_ROW(control_row("Remembered devices", NULL, profile_action_button(app, "Review devices", "details", "usb")));
+            app->editor_usb = GTK_EXPANDER(gtk_expander_new("Review devices"));
             group_add(group, GTK_WIDGET(app->editor_usb));
             group = group_new(edit, "Services", "Office and Home originally keep Ubuntu’s printing and Bluetooth settings. Conference and Public disable them. Disabling Bluetooth, SSH or remote desktop may disconnect input or remote access.");
-        } else if (i == 8) group = group_new(edit, "Monitoring", NULL);
+        } else if (g_str_equal(key, "monitor.enabled")) group = group_new(edit, "Monitoring", NULL);
         GtkDropDown *choice = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
-        const char *const *values = g_str_has_prefix(profile_settings[i][0], "services.") ? service_choices : boolean_choices;
+        const char *const *values = g_str_has_prefix(key, "services.") ? service_choices : boolean_choices;
         g_object_set_data_full(G_OBJECT(choice), "choices", gtk_string_list_new(values), g_object_unref);
-        g_hash_table_insert(app->setting_choices, (gpointer)profile_settings[i][0], choice);
+        g_hash_table_insert(app->setting_choices, (gpointer)key, choice);
         GtkWidget *row = control_row(profile_settings[i][1], NULL, GTK_WIDGET(choice));
         g_object_set_data(G_OBJECT(choice), "row", row);
         g_signal_connect_swapped(choice, "notify::selected", G_CALLBACK(preference_changed), app);
@@ -3952,7 +3942,7 @@ static void build_protections(App *app)
     GtkWidget *details = gtk_expander_new("Saved permissions and details");
     gtk_expander_set_child(GTK_EXPANDER(details), GTK_WIDGET(app->profile_details));
     gtk_box_append(GTK_BOX(editor), details);
-    render_profile_cards(app, NULL);
+    render_profile_cards(app, NULL, NULL);
     GtkWidget *advanced = gtk_expander_new("Advanced options");
     app->assignments = GTK_EXPANDER(advanced);
     gtk_widget_add_css_class(advanced, "shield-card");
@@ -5029,7 +5019,7 @@ static void privacy_discard_clicked(GtkButton *button, gpointer data)
     privacy_selected(NULL, NULL, data);
 }
 
-static GStrv privacy_request(App *app, JsonObject *item, int single, guint value)
+static GStrv privacy_request(App *app, JsonObject *item, int single, const char *decision)
 {
     const char *token = string_member(item, "token", NULL);
     const char *uuid = string_member(item, "uuid", NULL);
@@ -5037,9 +5027,12 @@ static GStrv privacy_request(App *app, JsonObject *item, int single, guint value
     if (single < 0 && (g_strcmp0(app->privacy_target, uuid) != 0 || g_strcmp0(app->privacy_token, token) != 0)) return NULL;
     const char *args[] = {"connections", "save", uuid, token, "keep", "keep", "keep", NULL};
     for (int i = 0; i < 3; i++) {
-        if (single >= 0 && single != i) continue;
-        guint n = single < 0 ? gtk_drop_down_get_selected(privacy_field(app, i)) : value;
-        if (n >= 2 || (single < 0 && n == privacy_value(item, i))) continue;
+        if (single >= 0) {
+            if (single == i) args[4 + i] = decision;
+            continue;
+        }
+        guint n = gtk_drop_down_get_selected(privacy_field(app, i));
+        if (n >= 2 || n == privacy_value(item, i)) continue;
         args[4 + i] = i == 2 ? (n == 0 ? "stable" : "permanent") : (n == 0 ? "true" : "false");
     }
     if (g_str_equal(args[4], "keep") && g_str_equal(args[5], "keep") && g_str_equal(args[6], "keep")) return NULL;
@@ -5051,7 +5044,6 @@ static void privacy_save_clicked(GtkButton *button, gpointer data)
     App *app = data;
     const char *uuid = g_object_get_data(G_OBJECT(button), "target-uuid");
     int field = -1;
-    guint value = 2;
     if (uuid != NULL) {
         if (app->privacy_target) return;
         guint index;
@@ -5060,9 +5052,8 @@ static void privacy_save_clicked(GtkButton *button, gpointer data)
         if (!app->connection_data || index == json_array_get_length(app->connection_data)) return;
         gtk_drop_down_set_selected(app->privacy_connection, index);
         field = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "field"));
-        value = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "value"));
     }
-    g_auto(GStrv) args = privacy_request(app, selected_connection(app), field, value);
+    g_auto(GStrv) args = privacy_request(app, selected_connection(app), field, g_object_get_data(G_OBJECT(button), "decision"));
     if (args == NULL) {
         show_error(app, "Choose a connection and setting", "Refresh, choose a saved connection and review its current settings.");
         return;
@@ -5070,13 +5061,12 @@ static void privacy_save_clicked(GtkButton *button, gpointer data)
     start_action(app, "Review connection changes", NULL, TRUE, TRUE, 7, (const char *const *)args);
 }
 
-static GtkWidget *privacy_resolution(App *app, const char *uuid, int field, guint value, const char *label)
+static GtkWidget *privacy_resolution(App *app, const char *uuid, int field, const char *decision, const char *label)
 {
-    if (value > 1) return NULL;
     GtkWidget *button = gtk_button_new_with_label(label);
     g_object_set_data_full(G_OBJECT(button), "target-uuid", g_strdup(uuid), g_free);
     g_object_set_data(G_OBJECT(button), "field", GINT_TO_POINTER(field));
-    g_object_set_data(G_OBJECT(button), "value", GUINT_TO_POINTER(value));
+    g_object_set_data(G_OBJECT(button), "decision", (gpointer)decision);
     g_signal_connect(button, "clicked", G_CALLBACK(privacy_save_clicked), app);
     return button;
 }
@@ -5120,10 +5110,10 @@ static void privacy_findings(App *app, JsonObject *root)
             g_autofree gchar *keep = g_strdup_printf("Keep %s in %s", saved, profile);
             guint wanted = privacy_value(object_member(item, "expected"), key);
             guint actual = privacy_value(item, key);
-            GtkWidget *first = wanted == actual ? NULL : privacy_resolution(app, uuid, key, wanted, restore);
-            GtkWidget *second = privacy_resolution(app, uuid, key, actual, keep);
-            if (first) gtk_box_append(GTK_BOX(buttons), first);
-            if (second) gtk_box_append(GTK_BOX(buttons), second);
+            if (wanted < 2 && wanted != actual)
+                gtk_box_append(GTK_BOX(buttons), privacy_resolution(app, uuid, key, "restore", restore));
+            if (actual < 2)
+                gtk_box_append(GTK_BOX(buttons), privacy_resolution(app, uuid, key, "accept", keep));
         }
         GtkWidget *row = control_row(title, summary, buttons);
         g_object_set_data_full(G_OBJECT(row), "uuid", g_strdup(uuid), g_free);
@@ -5501,7 +5491,10 @@ static void build_office(App *app)
     static const char *const services[] = {"SSH · ssh.service", "Local discovery · avahi-daemon.service", "Bluetooth · bluetooth.service", "Printing · cups.service", NULL};
     GtkWidget *service = gtk_drop_down_new_from_strings(services);
     group_add(group, control_row("Service", NULL, service));
-    gtk_box_append(GTK_BOX(service_form), input_button(app, "Enable and start…", INPUT_OFFICE_SERVICE, NULL, NULL, NULL, service));
+    GtkWidget *start = managed_button(app, "Enable and start…", G_CALLBACK(start_service_clicked));
+    g_object_set_data(G_OBJECT(start), "service", service);
+    gtk_widget_set_halign(start, GTK_ALIGN_END);
+    gtk_box_append(GTK_BOX(service_form), start);
 }
 
 static void build_updates(App *app)
