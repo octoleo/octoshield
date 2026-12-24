@@ -445,6 +445,13 @@ static gboolean widget_has_label_text(GtkWidget *widget, const char *text)
     return widget_find_label(widget, text) != NULL;
 }
 
+static GtkButton *row_button(GtkWidget *row, const char *label)
+{
+    GtkWidget *text = widget_find_label(row, label);
+    g_assert_nonnull(text);
+    return GTK_BUTTON(gtk_widget_get_ancestor(text, GTK_TYPE_BUTTON));
+}
+
 static void test_group_text_escaping(void)
 {
     GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -693,8 +700,9 @@ static void test_data_models(void)
     g_autoptr(JsonParser) parser = json_parser_new();
     g_assert_true(json_parser_load_from_data(parser, "[{\"id\":22,\"state\":\"blocked\",\"name\":\"<b>untrusted keyboard</b>\"},{\"id\":0,\"name\":\"invalid\"}]", -1, NULL));
     show_usb_devices(&test_app, json_node_get_array(json_parser_get_root(parser)));
-    g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 1);
-    UsbDevice *device = g_ptr_array_index(test_app.usb_inventory_rows, 0);
+    g_assert_nonnull(gtk_list_box_get_row_at_index(test_app.usb_devices, 0));
+    g_assert_null(gtk_list_box_get_row_at_index(test_app.usb_devices, 1));
+    UsbDevice *device = g_object_get_data(G_OBJECT(gtk_list_box_get_row_at_index(test_app.usb_devices, 0)), "usb-device");
     g_assert_cmpstr(device->id, ==, "22");
     g_assert_cmpstr(device->name, ==, "<b>untrusted keyboard</b>");
     Operation operation = {.app = &test_app, .inspection = RELEASE_INSPECTION, .title = "Translated inspection"};
@@ -843,7 +851,8 @@ static void test_large_data_records(void)
     g_autoptr(JsonParser) parser = json_parser_new();
     g_assert_true(json_parser_load_from_data(parser, devices->str, -1, NULL));
     show_usb_devices(&test_app, json_node_get_array(json_parser_get_root(parser)));
-    g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 100);
+    g_assert_nonnull(gtk_list_box_get_row_at_index(test_app.usb_devices, 99));
+    g_assert_null(gtk_list_box_get_row_at_index(test_app.usb_devices, 100));
     g_string_free(devices, TRUE);
     g_string_free(operation.review, TRUE);
     g_string_free(operation.data_output, TRUE);
@@ -1255,7 +1264,7 @@ static void test_usb_profile_and_remembered_decisions(void)
     json_object_set_string_member(device, "state", "allowed");
     render_usb_status(&test_app, usb);
     g_assert_null(test_app.usb_prompt);
-    UsbDevice *allowed = g_ptr_array_index(test_app.usb_inventory_rows, 0);
+    UsbDevice *allowed = g_object_get_data(G_OBJECT(gtk_list_box_get_row_at_index(test_app.usb_devices, 0)), "usb-device");
     show_usb_prompt(allowed);
     g_assert_cmpstr(adw_message_dialog_get_heading(test_app.usb_prompt), ==, "Remember this USB device?");
     g_assert_cmpstr(adw_message_dialog_get_response_label(test_app.usb_prompt, "block"), ==, "Cancel");
@@ -1302,7 +1311,7 @@ static void test_usb_setup_and_inventory(void)
     json_object_set_int_member(usb, "pending", 0);
     render_usb_status(&test_app, usb);
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.usb_pending), "unavailable"));
-    g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 0);
+    g_assert_null(gtk_list_box_get_row_at_index(test_app.usb_devices, 0));
     render_usb_status(&test_app, NULL);
 }
 
@@ -1392,8 +1401,7 @@ static void test_session_reuses_authenticated_transport(void)
     drain_operation(FALSE);
     g_assert_true(session->ready);
     g_assert_false(g_output_stream_is_closed(session->input));
-    Binding repair = {.app = &test_app, .action = find_action("repair")};
-    fixed_action_clicked(NULL, &repair);
+    g_signal_emit_by_name(adw_action_row_get_activatable_widget(ADW_ACTION_ROW(test_app.repair_action)), "clicked");
     deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
     while (test_app.confirmation == NULL && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
     g_assert_nonnull(test_app.confirmation);
@@ -1462,11 +1470,10 @@ static void test_access_recovery_uses_session_and_retains_failure(void)
         if (i == 4) {
             GtkWidget *saved = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_saved));
             GtkWidget *live = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules));
-            access_edit_clicked(NULL, g_object_get_data(G_OBJECT(saved), "access-rule"));
+            g_signal_emit_by_name(row_button(saved, "Edit"), "clicked");
             gtk_editable_set_text(test_app.access_ports, "8080,8443");
             gtk_drop_down_set_selected(test_app.access_duration, 2);
-            AccessRule *grant = g_object_get_data(G_OBJECT(live), "access-rule");
-            buttons[i] = GTK_BUTTON(grant->revoke);
+            buttons[i] = row_button(live, "Stop sharing");
         }
         g_assert_true(gtk_widget_is_sensitive(GTK_WIDGET(buttons[i])));
         g_signal_emit_by_name(buttons[i], "clicked");
@@ -1727,9 +1734,9 @@ static void test_access_rows_and_edit(void)
     test_app.access_observed_at -= 31;
     access_refresh_stamp(&test_app);
     g_assert_true(g_str_has_prefix(gtk_label_get_text(test_app.access_stamp), "Stale · Last checked "));
-    AccessRule *binding = g_object_get_data(G_OBJECT(row), "access-rule");
+    JsonObject *rule = g_object_get_data(G_OBJECT(row), "access-rule");
     gtk_drop_down_set_selected(test_app.access_duration, 1);
-    access_edit_clicked(NULL, binding);
+    g_signal_emit_by_name(row_button(row, "Edit"), "clicked");
     g_assert_true(gtk_toggle_button_get_active(test_app.access_toggle));
     g_assert_cmpstr(gtk_button_get_label(test_app.access_submit), ==, "Save changes…");
     g_assert_cmpstr(test_app.access_edit_id, ==, "g123-456-789");
@@ -1740,9 +1747,9 @@ static void test_access_rows_and_edit(void)
     g_assert_no_error(error); g_assert_cmpstr(args[1], ==, "update");
     g_assert_cmpstr(args[3], ==, "g123-456-789"); g_assert_cmpstr(args[4], ==, "80,443");
     g_assert_cmpstr(args[8], ==, "0");
-    json_object_set_int_member(binding->rule, "expires_at", g_get_real_time() / G_USEC_PER_SEC + 3599);
-    json_object_set_boolean_member(binding->rule, "stop_on_disconnect", TRUE);
-    access_edit_clicked(NULL, binding);
+    json_object_set_int_member(rule, "expires_at", g_get_real_time() / G_USEC_PER_SEC + 3599);
+    json_object_set_boolean_member(rule, "stop_on_disconnect", TRUE);
+    g_signal_emit_by_name(row_button(row, "Edit"), "clicked");
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.access_editing), "Keep expiry retains disconnect cleanup"));
     g_auto(GStrv) timed = access_arguments(&test_app, &error);
     g_assert_no_error(error);
@@ -1782,18 +1789,16 @@ static void test_access_rows_and_edit(void)
     json_object_set_int_member(pending, "expires_at", 0);
     json_object_set_string_member(pending, "state", "pending");
     json_array_add_object_element(rules, pending);
-    json_array_add_object_element(rules, json_object_ref(binding->rule));
+    json_array_add_object_element(rules, json_object_ref(rule));
     json_object_set_array_member(root, "rules", rules);
     g_assert_true(show_access(&test_app, root));
     g_assert_true(gtk_widget_get_visible(test_app.access_recovery));
     g_assert_true(gtk_widget_get_visible(test_app.access_pending));
     GtkWidget *draft = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_saved));
     g_assert_nonnull(strstr(adw_action_row_get_subtitle(ADW_ACTION_ROW(draft)), "8080/tcp"));
-    AccessRule *saved = g_object_get_data(G_OBJECT(draft), "access-rule");
-    g_assert_false(gtk_widget_get_visible(saved->revoke));
+    g_assert_false(widget_has_label_text(draft, "Stop sharing"));
     row = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules));
-    binding = g_object_get_data(G_OBJECT(row), "access-rule");
-    g_assert_true(gtk_widget_get_sensitive(binding->revoke));
+    g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(row_button(row, "Stop sharing"))));
     g_assert_nonnull(strstr(adw_action_row_get_subtitle(ADW_ACTION_ROW(row)), "Stop on disconnect"));
     g_assert_false(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_submit)));
     json_object_set_string_member(root, "profile", "missing-custom-profile");
@@ -1917,12 +1922,11 @@ static void test_access_recovery_readiness_and_draft(void)
     g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.access_last_change)));
     g_assert_true(gtk_widget_get_visible(test_app.access_pending));
     GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_saved));
-    AccessRule *binding = g_object_get_data(G_OBJECT(row), "access-rule");
-    g_assert_nonnull(binding);
-    g_assert_false(gtk_widget_get_sensitive(binding->revoke));
-    access_revoke_clicked(NULL, binding);
+    g_assert_false(widget_has_label_text(row, "Stop sharing"));
+    /* A draft is never revocable, even with a direct callback. */
+    access_revoke_clicked(row_button(row, "Edit"), &test_app);
     g_assert_null(test_app.operation);
-    access_edit_clicked(NULL, binding);
+    g_signal_emit_by_name(row_button(row, "Edit"), "clicked");
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_ports)));
     gtk_editable_set_text(test_app.access_ports, "8080,8443");
     gtk_editable_set_text(test_app.access_source, "192.168.20.42");
@@ -2118,7 +2122,8 @@ static void test_lock_clears_private_preview(void)
     g_autofree gchar *token = g_strnfill(64, 'e');
     g_autoptr(JsonObject) usb = usb_fixture(token, "office", "allowed");
     render_usb_status(&test_app, usb);
-    g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 1);
+    g_assert_nonnull(gtk_list_box_get_row_at_index(test_app.usb_devices, 0));
+    g_assert_null(gtk_list_box_get_row_at_index(test_app.usb_devices, 1));
     Request *request = g_new0(Request, 1);
     request->app = &test_app;
     request->title = g_strdup("Private preview");
@@ -2146,7 +2151,7 @@ static void test_lock_clears_private_preview(void)
     g_assert_cmpstr(adw_action_row_get_subtitle(test_app.editor_permissions), ==, "");
     g_assert_cmpint(gtk_text_buffer_get_char_count(test_app.log), ==, 0);
     g_assert_cmpint(gtk_text_buffer_get_char_count(test_app.access_failure_log), ==, 0);
-    g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 0);
+    g_assert_null(gtk_list_box_get_row_at_index(test_app.usb_devices, 0));
     g_assert_false(test_app.usb_cache_valid);
     g_assert_null(test_app.connection_data);
     g_assert_null(test_app.lan_options);
