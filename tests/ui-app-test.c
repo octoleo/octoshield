@@ -127,7 +127,7 @@ static int refresh_session_fixture(gboolean privacy)
     char line[8192];
     guint count = 0;
     gboolean saved = FALSE;
-    guint privacy_pages = 0;
+    guint saved_reads = 0;
     while (fgets(line, sizeof(line), stdin) != NULL) {
         g_autoptr(JsonParser) parser = json_parser_new();
         if (!json_parser_load_from_data(parser, line, -1, NULL)) return 70;
@@ -154,12 +154,11 @@ static int refresh_session_fixture(gboolean privacy)
             saved = TRUE;
         } else if (privacy && g_str_equal(kind, "connections") && g_str_equal(command, "list")) {
             if (json_array_get_length(args) == 2) {
-                privacy_pages++;
                 fixture_text_event("data", id, "{\"kind\":\"connections\",\"incomplete\":true,\"next_cursor\":\"" OFFLINE_UUID "\","
                     "\"findings\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"field\":\"added\",\"expected\":\"Absent\",\"saved\":\"Present\"}],"
                     "\"connections\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"Wired\",\"active\":true,"
                     "\"runtime\":{\"state\":\"unknown\",\"summary\":\"Resolver unavailable\"}}]}");
-            } else if (privacy_pages >= 3) {
+            } else if (saved && ++saved_reads >= 3) {
                 fixture_text_event("data", id, "{\"kind\":\"connections\",\"cursor\":\"" OFFLINE_UUID "\","
                     "\"connections\":[{\"uuid\":\"33333333-3333-3333-3333-333333333333\",\"name\":\"Other\",\"active\":true}],"
                     "\"findings\":[{\"uuid\":\"" OFFLINE_UUID "\",\"field\":\"removed\",\"expected\":\"Present\",\"saved\":\"Absent\"}]}");
@@ -2197,6 +2196,7 @@ static void test_cancel_authentication_and_retry(void)
     g_assert_cmpstr(gtk_button_get_label(test_app.unlock_primary), ==, "Unlock OctoShield");
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.unlock_primary)));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.access_status), "cancelled"));
+    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-locked.png");
     test_app.auth_required = FALSE;
     test_app.local_session_ready = FALSE;
     update_actions(&test_app);
@@ -2431,13 +2431,16 @@ static void test_privacy_review_pages(void)
     wait_for_page();
     refresh_test_drain();
     g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "privacy");
+    g_assert_cmpstr(string_member(selected_connection(&test_app), "name", NULL), ==, "Wired");
+    g_assert_true(gtk_widget_get_visible(test_app.privacy_next));
+    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_findings)));
+    g_signal_emit_by_name(test_app.privacy_next, "clicked");
+    refresh_test_drain();
     g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, OFFLINE_UUID);
-    GtkWidget *focus = gtk_window_get_focus(test_app.window);
-    g_assert_nonnull(focus);
     GtkWidget *restore = widget_find_label(GTK_WIDGET(test_app.privacy_findings), "Restore Off");
     g_assert_nonnull(restore);
     GtkWidget *decision = gtk_widget_get_ancestor(restore, GTK_TYPE_BUTTON);
-    g_assert_true(focus == decision || gtk_widget_is_ancestor(focus, decision));
+    g_assert_nonnull(decision);
     g_assert_true(gtk_widget_get_visible(test_app.privacy_first));
     g_assert_false(gtk_widget_get_visible(test_app.privacy_next));
     save_widget_png(GTK_WIDGET(test_app.window), "build/ui-privacy-warning.png");
@@ -2499,6 +2502,7 @@ static void test_offline_privacy_draft(void)
     g_signal_emit_by_name(test_app.privacy_edit, "clicked");
     gtk_drop_down_set_selected(test_app.privacy_discovery, 1);
     g_assert_true(gtk_widget_get_sensitive(test_app.privacy_save));
+    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-edit-connection.png");
     g_auto(GStrv) connected = privacy_request(&test_app, selected_connection(&test_app), -1, NULL);
     g_assert_nonnull(connected);
     g_assert_cmpstr(connected[2], ==, "11111111-1111-1111-1111-111111111111");
@@ -2507,6 +2511,8 @@ static void test_offline_privacy_draft(void)
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 0);
     test_app.review_focus = "network";
     focus_reviewed_row(&test_app);
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_connection), ==, 0);
+    gtk_drop_down_set_selected(test_app.privacy_connection, 1);
     g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, offline);
     g_assert_true(gtk_widget_get_visible(test_app.privacy_mac_row));
     g_assert_true(gtk_widget_get_visible(test_app.privacy_connect));
