@@ -542,8 +542,14 @@ static gboolean consume_lines(Broker *broker, GString *buffer, const gchar *data
     return TRUE;
 }
 
-static void read_input(Broker *broker)
+static void read_input(Broker *broker, short events)
 {
+    /* EOF can arrive with a queued answer in the very same poll cycle.
+     * Closing the desktop session takes precedence over unread approvals. */
+    if (events & (POLLHUP | POLLERR | POLLNVAL)) {
+        broker_revoke(broker, "The application disconnected.");
+        return;
+    }
     gchar data[4096];
     ssize_t size = read(broker->input, data, sizeof(data));
     if (size > 0) {
@@ -686,7 +692,7 @@ static int broker_run(Broker *broker)
         /* Revocation always wins over an approval that became readable in
          * the same poll cycle. Every request also repeats the logind check. */
         if (fds[4].revents) broker_revoke(broker, "The application process ended.");
-        if (fds[0].revents && !broker->revoked) read_input(broker);
+        if (fds[0].revents && !broker->revoked) read_input(broker, fds[0].revents);
         if (fds[2].revents) read_child(broker, FALSE);
         if (fds[3].revents) read_child(broker, TRUE);
         if (fds[1].revents) flush_output(broker);

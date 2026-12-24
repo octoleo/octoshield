@@ -490,6 +490,32 @@ static void test_completion_waits_for_both_eofs(void)
     broker_clear(&broker);
 }
 
+static void test_disconnect_with_queued_approval(void)
+{
+    Broker broker;
+    broker_init(&broker);
+    int input[2];
+    g_assert_cmpint(pipe2(input, O_CLOEXEC), ==, 0);
+    broker.input = input[0];
+    broker.request = 1;
+    broker.prompt = 2;
+    g_string_append(broker.pending, "pending private data");
+    const char approval[] = "{\"type\":\"answer\",\"request\":1,\"id\":2,\"allow\":true}\n";
+    g_assert_cmpint(write(input[1], approval, sizeof(approval) - 1), ==, sizeof(approval) - 1);
+    close_fd(&input[1]);
+    struct pollfd channel = {.fd = broker.input, .events = POLLIN};
+    g_assert_cmpint(poll(&channel, 1, 1000), ==, 1);
+    g_assert_true((channel.revents & (POLLIN | POLLHUP)) == (POLLIN | POLLHUP));
+    read_input(&broker, channel.revents);
+    g_assert_true(broker.revoked);
+    g_assert_cmpuint(broker.prompt, ==, 0);
+    g_assert_null(strstr(broker.pending->str, "pending private data"));
+    char unread[sizeof(approval)];
+    g_assert_cmpint(read(input[0], unread, sizeof(unread)), ==, sizeof(approval) - 1);
+    close_fd(&input[0]);
+    broker_clear(&broker);
+}
+
 static void test_disconnect_and_invalid_command(void)
 {
     Broker broker;
@@ -503,7 +529,7 @@ static void test_disconnect_and_invalid_command(void)
     g_assert_cmpint(pipe2(input, O_CLOEXEC), ==, 0);
     broker.input = input[0];
     close_fd(&input[1]);
-    read_input(&broker);
+    read_input(&broker, POLLIN);
     g_assert_true(broker.revoked);
     close_fd(&input[0]);
     broker_clear(&broker);
@@ -534,6 +560,7 @@ int main(int argc, char **argv)
     g_test_add_func("/session/revocation-pending-child", test_revocation_pending_child);
     g_test_add_func("/session/incomplete-outcomes", test_incomplete_outcomes);
     g_test_add_func("/session/completion-eofs", test_completion_waits_for_both_eofs);
+    g_test_add_func("/session/disconnect-queued-approval", test_disconnect_with_queued_approval);
     g_test_add_func("/session/disconnection", test_disconnect_and_invalid_command);
     return g_test_run();
 }
