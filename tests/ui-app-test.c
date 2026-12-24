@@ -1089,7 +1089,7 @@ static void test_failure_change_state(void)
         if (cases[i].unchanged) {
             g_assert_nonnull(strstr(text, "No protection changes were started."));
             g_assert_null(strstr(text, "Earlier confirmed changes may still be in effect"));
-            g_assert_cmpstr(gtk_label_get_text(test_app.activity), ==,
+            g_assert_cmpstr(test_app.result_heading, ==,
                             "Operation did not start — review the details");
         } else {
             g_assert_null(strstr(text, "No protection changes were started."));
@@ -1109,7 +1109,7 @@ static void test_operation_outcomes(void)
     for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
         launch_fixture(cases[i].fixture);
         drain_operation(FALSE);
-        g_assert_cmpstr(gtk_label_get_text(test_app.activity), ==, cases[i].summary);
+        g_assert_cmpstr(test_app.result_heading, ==, cases[i].summary);
         g_autofree gchar *text = log_text();
         g_assert_null(strstr(text, "Operation completed successfully."));
     }
@@ -2172,7 +2172,7 @@ static void test_cancel_authentication_and_retry(void)
     g_assert_false(gtk_widget_get_sensitive(GTK_WIDGET(test_app.unlock_primary)));
     test_app.session = NULL;
     update_actions(&test_app);
-    g_assert_cmpstr(gtk_button_get_label(test_app.unlock_primary), ==, "Unlock");
+    g_assert_cmpstr(gtk_button_get_label(test_app.unlock_primary), ==, "Unlock OctoShield");
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.unlock_primary)));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.access_status), "cancelled"));
     test_app.auth_required = FALSE;
@@ -2187,7 +2187,10 @@ static void test_overview_requests_new_evidence(void)
     refresh_clicked(test_app.access_inspect, &test_app);
     g_assert_nonnull(test_app.operation);
     g_assert_true(test_app.operation->automatic);
+    g_assert_true(test_app.operation->status_refresh);
+    g_assert_cmpuint(test_app.progress_timer, >, 0);
     refresh_test_drain();
+    g_assert_cmpuint(test_app.progress_timer, ==, 0);
     g_assert_cmpuint(session->next_request, ==, 1);
     g_assert_true(session->ready);
     refresh_test_close();
@@ -2354,7 +2357,9 @@ static void test_transient_progress_and_private_result(void)
     op.automatic = FALSE;
     show_progress(&test_app);
     g_assert_true(gtk_widget_get_visible(test_app.progress));
-    g_assert_nonnull(strstr(gtk_label_get_text(test_app.activity), "Fixture inspection"));
+    g_assert_true(GTK_IS_PROGRESS_BAR(test_app.progress));
+    g_assert_cmpstr(gtk_progress_bar_get_text(GTK_PROGRESS_BAR(test_app.progress)), ==, op.title);
+    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-progress.png");
     g_assert_cmpint(gtk_widget_get_height(GTK_WIDGET(test_app.window)), ==, height);
     end_progress(&test_app);
     test_app.operation = NULL;
@@ -2364,7 +2369,7 @@ static void test_transient_progress_and_private_result(void)
     op.exit_code = 4;
     op.failure_reason = "Test failure in /tmp/private-test-item";
     append_log(&test_app, "Private synthetic target /tmp/private-test-item 192.0.2.123");
-    gtk_label_set_text(test_app.activity, "Operation incomplete");
+    test_app.result_heading = "Operation incomplete";
     remember_result(&op, FALSE, 4);
     g_assert_nonnull(test_app.result_window);
     g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.result_window), "Technical details"));

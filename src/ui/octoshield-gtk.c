@@ -226,8 +226,7 @@ struct App {
     gchar *result_summary;
     gchar *diagnostic;
     gboolean result_failed;
-    GtkLabel *activity;
-    GtkSpinner *spinner;
+    const char *result_heading;
     GPtrArray *operation_widgets;
     AdwMessageDialog *confirmation;
     AdwMessageDialog *preview;
@@ -730,7 +729,7 @@ static void confirmation_response(AdwMessageDialog *dialog, const char *response
                                        NULL, answer_written, operation);
     }
     if (!operation->revoked)
-        app->progress_timer = g_timeout_add(400, show_progress, app);
+        app->progress_timer = g_timeout_add(140, show_progress, app);
     update_actions(app);
 }
 
@@ -1052,7 +1051,7 @@ static void operation_maybe_finish(Operation *operation)
         append_log(app, "No valid completion result was received. Authentication may have been cancelled, or the helper may have failed. Review the details before retrying.");
     if (success) {
         if (!operation->automatic) {
-            gtk_label_set_text(app->activity, "Operation completed");
+            app->result_heading = "Operation completed";
             append_log(app, "Operation completed successfully.");
             if (operation->changes) {
                 if (operation->profile_create) toast(app, "Profile created");
@@ -1062,24 +1061,24 @@ static void operation_maybe_finish(Operation *operation)
         }
     } else {
         if (outcome == 3) {
-            gtk_label_set_text(app->activity, "Review declined");
+            app->result_heading = "Review declined";
             append_log(app, "The proposed step was not applied.");
         } else if (outcome == 4) {
-            gtk_label_set_text(app->activity, "Operation incomplete");
+            app->result_heading = "Operation incomplete";
             append_log(app, "Earlier steps may still be in effect. Review their results before retrying or restoring.");
         } else if (outcome == 5) {
-            gtk_label_set_text(app->activity, "Change unverified");
+            app->result_heading = "Change unverified";
             append_log(app, "Check the current settings and recovery record before retrying.");
         } else if (outcome == 6) {
-            gtk_label_set_text(app->activity, "Operation failed before changes");
+            app->result_heading = "Operation failed before changes";
             append_log(app, "No protection changes were started. Review the details above before retrying.");
         } else if (operation->done_seen && !operation->reported_success &&
             !operation->protocol_failed && operation->change_started_known &&
             !operation->change_started) {
-            gtk_label_set_text(app->activity, "Operation did not start — review the details");
+            app->result_heading = "Operation did not start — review the details";
             append_log(app, "No protection changes were started. Review the details above before retrying.");
         } else {
-            gtk_label_set_text(app->activity, "Operation declined or failed — review the details");
+            app->result_heading = "Operation declined or failed — review the details";
             append_log(app, "Operation declined or failed. Earlier confirmed changes may still be in effect; consult Recovery before retrying.");
         }
         if (outcome == 3) toast(app, "Review declined");
@@ -1298,8 +1297,9 @@ static void launch_request(Request *request)
         append_log(app, request->title);
         if (request->impact != NULL) append_log(app, request->impact);
         if (!request->changes) append_log(app, "Read-only inspection.");
-        app->progress_timer = g_timeout_add(400, show_progress, app);
     }
+    if (!operation->automatic || operation->status_refresh)
+        app->progress_timer = g_timeout_add(140, show_progress, app);
     update_actions(app);
     if (session_operation) {
         operation->request_id = ++app->session->next_request;
@@ -1669,7 +1669,7 @@ static void session_unlock(App *app)
     session->output = g_subprocess_get_stdout_pipe(process);
     session->line = g_byte_array_new();
     app->session = session;
-    gtk_label_set_text(app->access_status, "Waiting for system authentication. Choose an administrator account in the Ubuntu dialog.");
+    gtk_label_set_text(app->access_status, "Waiting for administrator authorization…");
     session_read_next(session);
     g_subprocess_wait_async(process, NULL, session_waited, session);
     update_actions(app);
@@ -1711,7 +1711,7 @@ static void login_changed(GDBusProxy *proxy, GVariant *changed, const gchar *con
         (g_str_equal(g_variant_get_string(type, NULL), "wayland") || g_str_equal(g_variant_get_string(type, NULL), "x11"));
     if (!app->local_session_ready) session_revoke(app, "Your desktop session is inactive or locked. Unlock OctoShield after returning.");
     else if (!was_ready) {
-        gtk_label_set_text(app->access_status, "Unlock once with an administrator account to manage protection in this window.");
+        gtk_label_set_text(app->access_status, "Unlock to manage protection.");
         update_actions(app);
         maybe_prompt_usb(app);
     }
@@ -2034,7 +2034,7 @@ static void update_actions(App *app)
             (authenticating || (app->session == NULL && app->operation == NULL));
         gtk_button_set_label(app->unlock_primary, authenticating ? "Cancel" :
                              app->checking_login ? "Checking session…" :
-                             app->local_session_ready ? "Unlock" : "Check again");
+                             app->local_session_ready ? "Unlock OctoShield" : "Check again");
         gtk_widget_set_sensitive(GTK_WIDGET(app->unlock_primary), available && !app->smoke_test);
     }
     if (enabled && app->private_refresh == 0 && app->review_focus != NULL) focus_reviewed_row(app);
@@ -5701,7 +5701,7 @@ static GtkWidget *build_sidebar(App *app)
     gtk_widget_set_valign(about, GTK_ALIGN_END);
     gtk_box_append(GTK_BOX(box), about);
     gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
-    app->unlock = GTK_BUTTON(sidebar_action("Lock", "changes-prevent-symbolic", G_CALLBACK(unlock_clicked), app));
+    app->unlock = GTK_BUTTON(sidebar_action("Lock application", "changes-prevent-symbolic", G_CALLBACK(unlock_clicked), app));
     gtk_widget_set_tooltip_text(GTK_WIDGET(app->unlock), "End administrator access (Ctrl+L)");
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->unlock));
     select_page(app, "overview");
@@ -5783,7 +5783,7 @@ static void result_clicked(GtkButton *button, gpointer data)
     g_autofree gchar *text = gtk_text_buffer_get_text(app->log, &start, &end, FALSE);
     GtkWidget *details = plain_text_scroller(text);
     if (app->result_failed) {
-        GtkWidget *heading = text_label(gtk_label_get_text(app->activity), "title-3");
+        GtkWidget *heading = text_label(app->result_heading, "title-3");
         gtk_box_append(GTK_BOX(body), heading);
         gtk_box_append(GTK_BOX(body), text_label(app->result_summary, NULL));
         GtkWidget *expander = gtk_expander_new("Technical details");
@@ -5808,7 +5808,7 @@ static void end_progress(App *app)
 {
     g_clear_handle_id(&app->progress_timer, g_source_remove);
     if (app->progress == NULL) return;
-    gtk_spinner_stop(app->spinner);
+    gtk_progress_bar_set_text(GTK_PROGRESS_BAR(app->progress), NULL);
     gtk_widget_set_visible(app->progress, FALSE);
 }
 
@@ -5818,7 +5818,7 @@ static void clear_activity(App *app)
     close_result(app);
     if (app->activity_button != NULL) gtk_widget_set_visible(app->activity_button, FALSE);
     if (app->log != NULL) gtk_text_buffer_set_text(app->log, "", 0);
-    if (app->activity != NULL) gtk_label_set_text(app->activity, "");
+    app->result_heading = NULL;
     g_clear_pointer(&app->result_title, g_free);
     g_clear_pointer(&app->result_summary, g_free);
     g_clear_pointer(&app->diagnostic, g_free);
@@ -5828,29 +5828,26 @@ static void clear_activity(App *app)
 static gboolean show_progress(gpointer data)
 {
     App *app = data;
-    app->progress_timer = 0;
     Operation *op = app->operation;
-    if (op == NULL || op->revoked || op->automatic || op->waiting_confirmation || app->shutting_down)
+    if (!op || op->revoked || (op->automatic && !op->status_refresh) || op->waiting_confirmation || app->shutting_down) {
+        app->progress_timer = 0;
         return G_SOURCE_REMOVE;
-    g_autofree gchar *name = g_strdup_printf("%s…", op->title);
-    gtk_label_set_text(app->activity, name);
-    gtk_spinner_start(app->spinner);
-    gtk_widget_set_visible(app->progress, TRUE);
-    return G_SOURCE_REMOVE;
+    }
+    GtkProgressBar *bar = GTK_PROGRESS_BAR(app->progress);
+    if (!gtk_widget_get_visible(app->progress)) {
+        gtk_progress_bar_set_text(bar, op->title);
+        gtk_widget_set_visible(app->progress, TRUE);
+    }
+    gtk_progress_bar_pulse(bar);
+    return G_SOURCE_CONTINUE;
 }
 
 static GtkWidget *build_activity(App *app)
 {
-    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *row = gtk_progress_bar_new();
     app->progress = row;
+    gtk_progress_bar_set_show_text(GTK_PROGRESS_BAR(row), TRUE);
     gtk_widget_add_css_class(row, "shield-progress");
-    gtk_widget_set_halign(row, GTK_ALIGN_CENTER);
-    gtk_widget_set_valign(row, GTK_ALIGN_END);
-    gtk_widget_set_margin_bottom(row, 18);
-    app->spinner = GTK_SPINNER(gtk_spinner_new());
-    app->activity = GTK_LABEL(text_label("", "heading"));
-    gtk_box_append(GTK_BOX(row), GTK_WIDGET(app->spinner));
-    gtk_box_append(GTK_BOX(row), GTK_WIDGET(app->activity));
     app->log = gtk_text_buffer_new(NULL);
     gtk_text_buffer_set_enable_undo(app->log, FALSE);
     g_object_set_data_full(G_OBJECT(row), "activity-log", app->log, g_object_unref);
@@ -5961,11 +5958,9 @@ static void activate(GApplication *application, gpointer data)
     gtk_widget_set_visible(app->activity_button, FALSE);
     adw_header_bar_pack_end(ADW_HEADER_BAR(header), app->activity_button);
     gtk_box_append(GTK_BOX(main), header);
-    GtkWidget *overlay = gtk_overlay_new();
-    gtk_widget_set_vexpand(overlay, TRUE);
-    gtk_overlay_set_child(GTK_OVERLAY(overlay), GTK_WIDGET(app->pages));
-    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), build_activity(app));
-    gtk_box_append(GTK_BOX(main), overlay);
+    gtk_widget_set_vexpand(GTK_WIDGET(app->pages), TRUE);
+    gtk_box_append(GTK_BOX(main), GTK_WIDGET(app->pages));
+    gtk_box_append(GTK_BOX(main), build_activity(app));
     build_overview(app);
     build_protections(app);
     build_usb(app);
@@ -5996,23 +5991,19 @@ static void activate(GApplication *application, gpointer data)
     gtk_widget_set_margin_start(locked, 24);
     gtk_widget_set_margin_end(locked, 24);
     gtk_box_append(GTK_BOX(locked), brand_widget(app, 166));
-    GtkWidget *heading = text_label("Unlock OctoShield", "title-1");
+    GtkWidget *heading = text_label("OctoShield is locked", "title-1");
     gtk_widget_set_halign(heading, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(locked), heading);
-    app->access_status = GTK_LABEL(text_label("Use your administrator account to manage protection in this window.", NULL));
+    app->access_status = GTK_LABEL(text_label("Unlock to manage protection.", NULL));
     gtk_label_set_max_width_chars(app->access_status, 50);
     gtk_label_set_justify(app->access_status, GTK_JUSTIFY_CENTER);
     gtk_label_set_xalign(app->access_status, .5);
     gtk_box_append(GTK_BOX(locked), GTK_WIDGET(app->access_status));
-    app->unlock_primary = GTK_BUTTON(gtk_button_new_with_label("Unlock"));
+    app->unlock_primary = GTK_BUTTON(gtk_button_new_with_label("Unlock OctoShield"));
     gtk_widget_set_halign(GTK_WIDGET(app->unlock_primary), GTK_ALIGN_CENTER);
     gtk_widget_add_css_class(GTK_WIDGET(app->unlock_primary), "suggested-action");
     g_signal_connect(app->unlock_primary, "clicked", G_CALLBACK(unlock_clicked), app);
     gtk_box_append(GTK_BOX(locked), GTK_WIDGET(app->unlock_primary));
-    GtkWidget *hint = text_label("Locking or closing the app keeps your protections in place.", "dim-label");
-    gtk_label_set_justify(GTK_LABEL(hint), GTK_JUSTIFY_CENTER);
-    gtk_label_set_xalign(GTK_LABEL(hint), .5);
-    gtk_box_append(GTK_BOX(locked), hint);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(viewport), locked);
     gtk_box_append(GTK_BOX(gate), viewport);
     gtk_stack_add_named(app->access_pages, gate, "locked");
