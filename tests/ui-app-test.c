@@ -68,7 +68,12 @@ static void save_widget_png(GtkWidget *widget, const char *path)
 {
     if (g_getenv("OCTOSHIELD_TEST_SCREENSHOTS") == NULL)
         return;
-    gint64 deadline = g_get_monotonic_time() + 250 * G_TIME_SPAN_MILLISECOND;
+    gint64 deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+    while (test_app.pages && gtk_stack_get_transition_running(test_app.pages) && g_get_monotonic_time() < deadline) {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    deadline = g_get_monotonic_time() + 250 * G_TIME_SPAN_MILLISECOND;
     while (g_get_monotonic_time() < deadline) {
         while (g_main_context_iteration(NULL, FALSE))
             ;
@@ -519,6 +524,9 @@ static void test_recovery_activity(void)
     g_assert_nonnull(strstr(adw_action_row_get_subtitle(ADW_ACTION_ROW(row)), "2026-10-12  12:00:00 UTC · Partial"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.history_note), "verified"));
     g_assert_false(adw_preferences_row_get_use_markup(ADW_PREFERENCES_ROW(row)));
+    select_page(&test_app, "recovery");
+    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-private-activity.png");
+    select_page(&test_app, "overview");
     json_object_set_string_member(json_array_get_object_element(array_member(root, "records"), 0), "id", "../../etc/passwd");
     g_assert_false(show_activity(&test_app, root));
     g_assert_null(gtk_list_box_get_row_at_index(test_app.history, 0));
@@ -593,15 +601,14 @@ static void test_repair_status_and_removed_control(void)
 
 static void test_data_models(void)
 {
-    Operation operation = {.app = &test_app, .title = "Refresh device list"};
+    Operation operation = {.app = &test_app, .inspection = USB_DEVICES_INSPECTION, .title = "Translated inspection"};
     test_app.operation = &operation;
     handle_data_log(&test_app, "[{\"id\":22,\"state\":\"blocked\",\"name\":\"<b>untrusted keyboard</b>\"},{\"id\":0,\"name\":\"invalid\"}]");
     g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 1);
     UsbDevice *device = g_ptr_array_index(test_app.usb_inventory_rows, 0);
     g_assert_cmpstr(device->id, ==, "22");
     g_assert_cmpstr(device->name, ==, "<b>untrusted keyboard</b>");
-    operation.title = "Check for OctoShield updates";
-    operation.checking_release = TRUE;
+    operation.inspection = RELEASE_INSPECTION;
     handle_data_log(&test_app, "{\"current\":\"1.1.0\",\"latest\":\"1.2.0\",\"message\":\"Update available\",\"download_url\":\"https://evil.invalid/package.deb\"}");
     g_assert_cmpstr(gtk_link_button_get_uri(test_app.update_link), ==, "https://github.com/octoleo/octoshield/releases/latest");
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.update_status), "1.2.0"));
@@ -613,7 +620,7 @@ static void test_data_models(void)
     handle_data_log(&test_app, "{\"status\":\"error\",\"message\":\"Offline\"}");
     g_assert_cmpstr(gtk_label_get_text(test_app.update_status), ==, "Offline");
     g_assert_cmpstr(gtk_link_button_get_uri(test_app.update_link), ==, "https://github.com/octoleo/octoshield/releases/latest");
-    operation.checking_release = FALSE;
+    operation.inspection = NO_INSPECTION;
     /* Unrelated device/log output must never alter update controls. */
     operation.title = "Apply profile";
     handle_data_log(&test_app, "{\"current\":\"fake\",\"latest\":\"fake\",\"message\":\"fake\"}");
@@ -630,7 +637,7 @@ static void test_profile_choice_freshness(void)
         if (g_str_equal(g_ptr_array_index(test_app.profile_ids, i), "home")) gtk_drop_down_set_selected(test_app.edit_profile, i);
     GtkDropDown *automatic = g_hash_table_lookup(test_app.setting_choices, "network.autoconnect");
     GtkDropDown *ssh = g_hash_table_lookup(test_app.setting_choices, "services.ssh");
-    Operation operation = {.app = &test_app, .title = "Inspect profile configuration",
+    Operation operation = {.app = &test_app, .inspection = PROFILE_INSPECTION, .title = "Translated inspection",
                            .profile_target = "home", .editor_revision = test_app.editor_revision};
     test_app.operation = &operation;
     const char *known = "{\"id\":\"home\",\"network\":{\"autoconnect\":true},\"services\":{\"ssh\":\"enabled\"}}";
@@ -688,7 +695,7 @@ static void test_large_data_records(void)
     guint office;
     g_assert_true(g_ptr_array_find_with_equal_func(test_app.profile_ids, "office", g_str_equal, &office));
     gtk_drop_down_set_selected(test_app.edit_profile, office);
-    Operation operation = {.app = &test_app, .title = "Inspect profile configuration", .review = g_string_new(NULL),
+    Operation operation = {.app = &test_app, .inspection = PROFILE_INSPECTION, .title = "Translated inspection", .review = g_string_new(NULL),
                            .data_output = g_string_new(NULL), .profile_target = "office", .editor_revision = test_app.editor_revision};
     test_app.operation = &operation;
     GString *profile = g_string_new("{\"id\":\"office\",\"name\":\"Office\",\"firewall\":{\"rules\":[");
@@ -700,7 +707,7 @@ static void test_large_data_records(void)
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.profile_details), "Saved firewall exceptions: 80"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.profile_details), "r1791830500-123-79"));
     g_string_free(profile, TRUE);
-    operation.title = "Refresh device list";
+    operation.inspection = USB_DEVICES_INSPECTION;
     operation.data_seen = FALSE;
     g_string_truncate(operation.data_output, 0);
     GString *devices = g_string_new("[");
@@ -782,6 +789,9 @@ static void test_monitor_and_review(void)
     g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(app->notify_toggle)), ==, "Enable…");
     desktop_preference(app, "enabled");
     g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(app->notify_toggle)), ==, "Disable…");
+    select_page(app, "monitoring");
+    save_widget_png(GTK_WIDGET(app->window), "build/ui-monitoring-counts.png");
+    select_page(app, "overview");
     show_monitoring(app, NULL);
     desktop_preference(app, "");
     g_assert_false(gtk_widget_get_visible(app->collector_toggle));
@@ -820,6 +830,7 @@ static void test_about_identity(void)
     g_assert_true(about_link(ADW_ABOUT_WINDOW(about), "octoshield:updates", &test_app));
     g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.updates_window)));
     g_assert_true(gtk_widget_is_ancestor(test_app.update_check, GTK_WIDGET(test_app.updates_window)));
+    save_widget_png(GTK_WIDGET(test_app.updates_window), "build/ui-application-updates.png");
     gtk_window_close(test_app.updates_window);
     select_page(&test_app, "overview");
 }
@@ -838,17 +849,19 @@ static void test_page_screenshots(void)
     static const char *const labels[] = {"light", "dark"};
     if (g_getenv("OCTOSHIELD_TEST_SCREENSHOTS") != NULL)
         g_assert_cmpint(g_mkdir_with_parents("build/screenshots", 0755), ==, 0);
+    GtkStackTransitionType previous = gtk_stack_get_transition_type(test_app.pages);
+    gtk_stack_set_transition_type(test_app.pages, GTK_STACK_TRANSITION_TYPE_NONE);
     for (gsize theme = 0; theme < G_N_ELEMENTS(schemes); theme++) {
         adw_style_manager_set_color_scheme(test_app.style_manager, schemes[theme]);
         for (gsize i = 0; i < G_N_ELEMENTS(pages); i++) {
-            GtkListBoxRow *row = gtk_list_box_get_row_at_index(test_app.navigation, (int)i);
-            gtk_list_box_select_row(test_app.navigation, row);
+            select_page(&test_app, pages[i]);
             g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, pages[i]);
             g_autofree gchar *path = g_strdup_printf("build/screenshots/OctoShield-%s-%s.png", pages[i], labels[theme]);
             save_widget_png(GTK_WIDGET(test_app.window), path);
         }
     }
-    gtk_list_box_select_row(test_app.navigation, gtk_list_box_get_row_at_index(test_app.navigation, 0));
+    select_page(&test_app, "overview");
+    gtk_stack_set_transition_type(test_app.pages, previous);
     adw_style_manager_set_color_scheme(test_app.style_manager, ADW_COLOR_SCHEME_DEFAULT);
 }
 
@@ -1815,14 +1828,14 @@ static void test_access_profile_freshness(void)
 
 static void test_private_data_rejection_and_queue(void)
 {
-    Operation operation = {.app = &test_app, .title = "Refresh access permissions"};
+    Operation operation = {.app = &test_app, .inspection = ACCESS_INSPECTION, .title = "Translated inspection"};
     test_app.operation = &operation;
     handle_data_log(&test_app, "{\"kind\":\"access\"}");
     g_assert_false(operation.data_seen);
-    operation.title = "Refresh connections";
+    operation.inspection = CONNECTIONS_INSPECTION;
     handle_data_log(&test_app, "{\"kind\":\"connections\",\"connections\":\"not-an-array\"}");
     g_assert_false(operation.data_seen);
-    operation.title = "Review container local access";
+    operation.inspection = CONTAINER_PLAN_INSPECTION;
     handle_data_log(&test_app, "{\"kind\":\"container-plan\",\"id\":\"invalid\",\"token\":\"invalid\"}");
     g_assert_false(operation.data_seen);
     test_app.operation = NULL;
@@ -2359,7 +2372,6 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/status/device-and-update-models", test_data_models);
     g_test_add_func("/ui/status/profile-choice-freshness", test_profile_choice_freshness);
     g_test_add_func("/ui/status/large-profile-and-device-records", test_large_data_records);
-    g_test_add_func("/ui/status/profile-copy-target", test_profile_copy_target);
     g_test_add_func("/ui/status/overview-requests-new-evidence", test_overview_requests_new_evidence);
     g_test_add_func("/ui/privacy/offline-drift-preserved-draft", test_offline_privacy_draft);
     g_test_add_func("/ui/access/guided-web-and-physical-networks", test_guided_access_and_connections);
@@ -2381,6 +2393,8 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/session/local-unlocked-graphical-owner", test_login_requires_local_unlocked_graphical_owner);
     g_test_add_func("/ui/session/reuses-authenticated-transport", test_session_reuses_authenticated_transport);
     g_test_add_func("/ui/session/firewall-recovery-reuses-session-and-retains-failure", test_access_recovery_uses_session_and_retains_failure);
+    /* Keep mutation toasts out of the synthetic inspection screenshots. */
+    g_test_add_func("/ui/profiles/profile-copy-target", test_profile_copy_target);
     g_test_add_func("/ui/process/success-drains-both-streams", test_success);
     g_test_add_func("/ui/process/exit-without-done-fails", test_missing_done);
     g_test_add_func("/ui/process/done-with-bad-exit-fails", test_exit_mismatch);

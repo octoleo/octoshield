@@ -34,8 +34,20 @@
 #define MAX_LOG_CHARACTERS 180000
 #define MAX_REVIEW_BYTES (256U * 1024U)
 #define PRIVATE_INSPECTION_MAX_AGE (30 * G_TIME_SPAN_SECOND)
-#define USB_SAVED_INSPECTION 16U
-#define ACTIVITY_INSPECTION 32U
+/* Inspection identifiers double as bits in the existing refresh queue.
+ * Display labels may change without affecting dispatch or reply handling. */
+typedef enum {
+    NO_INSPECTION = 0,
+    ACCESS_INSPECTION = 1U,
+    CONNECTIONS_INSPECTION = 2U,
+    DIAGNOSTICS_INSPECTION = 4U,
+    PROFILE_INSPECTION = 8U,
+    USB_SAVED_INSPECTION = 16U,
+    ACTIVITY_INSPECTION = 32U,
+    USB_DEVICES_INSPECTION = 64U,
+    RELEASE_INSPECTION = 128U,
+    CONTAINER_PLAN_INSPECTION = 256U
+} Inspection;
 #define OCTOSHIELD_APPLICATION_ID "io.vdm.OctoShield"
 #define BRAND_RESOURCE_DARK "/io/vdm/OctoShield/branding/OctoShield-dark.png"
 #define BRAND_RESOURCE_LIGHT "/io/vdm/OctoShield/branding/OctoShield-light.png"
@@ -241,7 +253,8 @@ struct Operation {
     gboolean answer_pending;
     gboolean input_closed;
     gboolean review_truncated;
-    gboolean checking_release;
+    gboolean container_change;
+    gboolean status_refresh;
     gboolean data_seen;
     gboolean data_truncated;
     gboolean structured_data;
@@ -256,7 +269,7 @@ struct Operation {
     gboolean access_change;
     gboolean access_withdrawal;
     gboolean automatic;
-    guint inspection;
+    Inspection inspection;
     guint64 request_id;
 };
 
@@ -1035,8 +1048,8 @@ static void remember_result(Operation *op, gboolean success, int outcome)
             untouched ? "No protection changes started." :
             !op->changes ? "This inspection did not verify current protection." :
             outcome == 4 ? "Earlier steps may still be active." : "Some settings may have changed.";
-        const char *next = op->firewall_change || op->inspection == 1 ? "Refresh Access & exceptions and review the live rules." :
-            op->connection_change || op->inspection == 2 ? "Refresh Connection privacy and check the saved and active settings." :
+        const char *next = op->firewall_change || op->inspection == ACCESS_INSPECTION ? "Refresh Access & exceptions and review the live rules." :
+            op->connection_change || op->inspection == CONNECTIONS_INSPECTION ? "Refresh Connection privacy and check the saved and active settings." :
             op->profile_target != NULL ? "Choose the profile again and inspect its saved settings." :
             op->changes ? "Check the last change in Recovery before retrying." :
             "Refresh this view and retry the inspection.";
@@ -1083,12 +1096,12 @@ static void operation_maybe_finish(Operation *operation)
     gboolean changed_firewall = operation->firewall_change;
     gboolean changed_connection = operation->connection_change;
     if (success && operation->privacy_save) privacy_clear_draft(app);
-    gboolean changed_container = g_str_equal(operation->title, "Restrict container to this computer");
+    gboolean changed_container = operation->container_change;
     if (!success) {
         app->private_refresh = 0;
-        if (g_str_equal(operation->title, "Refresh access permissions")) access_invalidate(app, "Firewall inspection failed. Read the operation details and inspect again before making changes.");
-        if (g_str_equal(operation->title, "Refresh connections")) gtk_label_set_text(app->privacy_summary, "Connection inspection failed. Read the operation details and refresh to retry.");
-        if (g_str_equal(operation->title, "Review protection details")) gtk_label_set_text(app->diagnostics_summary, "Inspection failed. Read the operation details; no conclusion was established.");
+        if (operation->inspection == ACCESS_INSPECTION) access_invalidate(app, "Firewall inspection failed. Read the operation details and inspect again before making changes.");
+        if (operation->inspection == CONNECTIONS_INSPECTION) gtk_label_set_text(app->privacy_summary, "Connection inspection failed. Read the operation details and refresh to retry.");
+        if (operation->inspection == DIAGNOSTICS_INSPECTION) gtk_label_set_text(app->diagnostics_summary, "Inspection failed. Read the operation details; no conclusion was established.");
     }
     if (success && operation->data_output != NULL && !operation->data_truncated)
         handle_data_log(app, operation->data_output->str);
@@ -1097,7 +1110,7 @@ static void operation_maybe_finish(Operation *operation)
         success = FALSE;
         app->private_refresh = 0;
     }
-    if (!success && operation->checking_release)
+    if (!success && operation->inspection == RELEASE_INSPECTION)
         release_reset(app, "Unable to check releases. Check your connection and try again.");
     if (!success) {
         if (operation->inspection == ACTIVITY_INSPECTION)
@@ -1105,13 +1118,13 @@ static void operation_maybe_finish(Operation *operation)
         if (operation->inspection == USB_SAVED_INSPECTION)
             gtk_label_set_text(app->usb_saved_summary, "Remembered approvals could not be verified. Refresh to try again.");
         app->private_refresh_manual = 0;
-        if (!operation->checking_release) operation_present_details(operation);
+        if (operation->inspection != RELEASE_INSPECTION) operation_present_details(operation);
     } else {
         /* A successful exit alone is not a valid inspection: data_seen above
          * is set only after structured result validation and rendering. */
-        if (operation->inspection == 1U && app->access_loaded)
+        if (operation->inspection == ACCESS_INSPECTION && app->access_loaded)
             app->access_checked_at = g_get_monotonic_time();
-        if (operation->inspection == 2U && app->connections_loaded)
+        if (operation->inspection == CONNECTIONS_INSPECTION && app->connections_loaded)
             app->connections_checked_at = g_get_monotonic_time();
     }
     operation->waiting_confirmation = FALSE;
@@ -1128,8 +1141,9 @@ static void operation_maybe_finish(Operation *operation)
             gtk_label_set_text(app->activity, "Operation completed");
             append_log(app, "Operation completed successfully.");
             if (operation->changes) {
-                g_autofree gchar *message = g_strdup_printf("%s completed", operation->title);
-                toast(app, message);
+                if (operation->profile_create) toast(app, "Profile created");
+                else if (operation->profile_save) toast(app, "Profile saved");
+                else toast(app, "Change completed");
             }
         }
     } else {
@@ -1165,16 +1179,16 @@ static void operation_maybe_finish(Operation *operation)
             created = g_steal_pointer(&operation->profile_target);
         } else if (success && operation->profile_delete) {
             gtk_drop_down_set_selected(app->edit_profile, GTK_INVALID_LIST_POSITION);
-        } else if (!success && operation->inspection == 8U) {
+        } else if (!success && operation->inspection == PROFILE_INSPECTION) {
             gtk_label_set_text(app->editor_scope, "Could not load this profile. Go back and choose Edit to retry.");
         } else if (operation->profile_save && (success || operation->preferences_saved)) {
             profile_saved(app);
             if (success) leave = operation->leave_after_save;
         }
     }
-    gboolean reload_usb = operation->changes || g_str_equal(operation->title, "Check protections");
+    gboolean reload_usb = operation->changes || operation->status_refresh;
     remember_result(operation, success, outcome);
-    if (!g_str_equal(operation->title, "Refresh device list")) app->usb_inventory = FALSE;
+    if (operation->inspection != USB_DEVICES_INSPECTION) app->usb_inventory = FALSE;
     release_operation(operation);
     refresh_status(app);
     if (reload_usb) request_usb_saved(app);
@@ -1190,12 +1204,12 @@ static void operation_maybe_finish(Operation *operation)
     if (changed_firewall) {
         if (changed_access && success) access_cancel_edit(NULL, app);
         access_invalidate(app, "Inspecting the current firewall after this operation. Your permission draft is retained; recovery never submits it.");
-        app->private_refresh |= 1U;
+        app->private_refresh |= ACCESS_INSPECTION;
     }
     if (changed_connection) {
         app->connections_loaded = FALSE;
         app->connections_checked_at = 0;
-        app->private_refresh |= 2U;
+        app->private_refresh |= CONNECTIONS_INSPECTION;
     }
     if (changed_container && success) {
         gtk_label_set_text(app->diagnostics_summary, "The reviewed host ports are now bound to localhost. Keep the generated override in future deployments. See Applied configuration below. Custom routes and firewall paths remain unverified.");
@@ -1225,23 +1239,23 @@ static void request_free(Request *request)
 static guint changed_private_resources(gsize count, const gchar *const *args)
 {
     if (count < 2) return 0;
-    if (g_str_equal(args[0], "access")) return 1U;
-    if (g_str_equal(args[0], "connections")) return 2U;
+    if (g_str_equal(args[0], "access")) return ACCESS_INSPECTION;
+    if (g_str_equal(args[0], "connections")) return CONNECTIONS_INSPECTION;
     if (g_str_equal(args[0], "apply") || g_str_equal(args[0], "office")) {
-        if (g_str_equal(args[1], "firewall")) return 1U;
-        if (g_str_equal(args[1], "network")) return 2U;
+        if (g_str_equal(args[1], "firewall")) return ACCESS_INSPECTION;
+        if (g_str_equal(args[1], "network")) return CONNECTIONS_INSPECTION;
     }
     if (!g_str_equal(args[0], "profile")) return 0;
     if (g_str_equal(args[1], "apply") || g_str_equal(args[1], "restore")) {
         gsize control = g_str_equal(args[1], "apply") ? 3 : 2;
-        if (count == control) return 3U;
-        if (count > control && g_str_equal(args[control], "firewall")) return 1U;
-        if (count > control && g_str_equal(args[control], "network")) return 2U;
+        if (count == control) return ACCESS_INSPECTION | CONNECTIONS_INSPECTION;
+        if (count > control && g_str_equal(args[control], "firewall")) return ACCESS_INSPECTION;
+        if (count > control && g_str_equal(args[control], "network")) return CONNECTIONS_INSPECTION;
     }
-    if (g_str_equal(args[1], "rule-add") || g_str_equal(args[1], "rule-remove")) return 1U;
-    if (g_str_equal(args[1], "save")) return 2U;
-    if (g_str_equal(args[1], "set") && count >= 4 && g_str_has_prefix(args[3], "network.")) return 2U;
-    if (g_str_equal(args[1], "create") || g_str_equal(args[1], "delete")) return 3U;
+    if (g_str_equal(args[1], "rule-add") || g_str_equal(args[1], "rule-remove")) return ACCESS_INSPECTION;
+    if (g_str_equal(args[1], "save")) return CONNECTIONS_INSPECTION;
+    if (g_str_equal(args[1], "set") && count >= 4 && g_str_has_prefix(args[3], "network.")) return CONNECTIONS_INSPECTION;
+    if (g_str_equal(args[1], "create") || g_str_equal(args[1], "delete")) return ACCESS_INSPECTION | CONNECTIONS_INSPECTION;
     return 0;
 }
 
@@ -1283,22 +1297,27 @@ static void launch_request(Request *request)
     operation->app = app;
     operation->process = process;
     operation->session_operation = session_operation;
-    operation->checking_release = !privileged && g_str_equal(request->argv[2], "updates");
+    const gchar *const *args = (const gchar *const *)&request->argv[2];
+    gsize count = g_strv_length(request->argv) - 2;
+    if (!privileged && g_str_equal(args[0], "updates")) operation->inspection = RELEASE_INSPECTION;
+    if (!privileged && g_str_equal(args[0], "containers")) {
+        if (g_str_equal(args[1], "plan")) operation->inspection = CONTAINER_PLAN_INSPECTION;
+        else operation->container_change = g_str_equal(args[1], "localize");
+    }
     if (editor_request) {
         operation->profile_target = g_strdup(request->argv[4]);
         operation->editor_revision = app->editor_revision;
         operation->profile_create = g_str_equal(request->argv[3], "create");
         operation->profile_delete = g_str_equal(request->argv[3], "delete");
-        if (g_str_equal(request->argv[3], "show")) operation->inspection = 8U;
+        if (g_str_equal(request->argv[3], "show")) operation->inspection = PROFILE_INSPECTION;
         operation->profile_save = g_str_equal(request->argv[3], "save");
     }
     if (privileged) {
-        const gchar *const *args = (const gchar *const *)&request->argv[2];
-        gsize count = g_strv_length(request->argv) - 2;
+        operation->status_refresh = g_str_equal(args[0], "inspect");
         if (request->changes) {
             guint changed = changed_private_resources(count, args);
-            operation->firewall_change = (changed & 1U) != 0;
-            operation->connection_change = (changed & 2U) != 0;
+            operation->firewall_change = (changed & ACCESS_INSPECTION) != 0;
+            operation->connection_change = (changed & CONNECTIONS_INSPECTION) != 0;
             operation->privacy_save = count == 7 && g_str_equal(args[0], "connections") && g_str_equal(args[1], "save");
             operation->access_withdrawal = count == 4 && g_str_equal(args[0], "access") && g_str_equal(args[1], "revoke");
             operation->access_change = count >= 2 && g_str_equal(args[0], "access") &&
@@ -1309,18 +1328,20 @@ static void launch_request(Request *request)
                 app->connections_checked_at = 0;
             }
         } else if (count >= 2 && g_str_equal(args[1], "list")) {
-            if (g_str_equal(args[0], "access")) operation->inspection = 1U;
-            if (g_str_equal(args[0], "connections")) operation->inspection = 2U;
+            if (g_str_equal(args[0], "access")) operation->inspection = ACCESS_INSPECTION;
+            if (g_str_equal(args[0], "connections")) operation->inspection = CONNECTIONS_INSPECTION;
         } else if (count == 1 && g_str_equal(args[0], "backups")) {
             operation->inspection = ACTIVITY_INSPECTION;
             clear_list(app->history);
             gtk_label_set_text(app->history_note, "Reading private records…");
+        } else if (count == 2 && g_str_equal(args[0], "usb") && g_str_equal(args[1], "devices")) {
+            operation->inspection = USB_DEVICES_INSPECTION;
         } else if (count == 2 && g_str_equal(args[0], "usb") && g_str_equal(args[1], "saved")) {
             operation->inspection = USB_SAVED_INSPECTION;
             clear_list(app->usb_saved);
             gtk_label_set_text(app->usb_saved_summary, "Checking remembered approvals…");
         } else if (count >= 3 && g_str_equal(args[0], "diagnostics") && g_str_equal(args[1], "show")) {
-            operation->inspection = 4U;
+            operation->inspection = DIAGNOSTICS_INSPECTION;
         }
     }
     operation->changes = request->changes;
@@ -1329,30 +1350,25 @@ static void launch_request(Request *request)
     operation->answers = session_operation ? app->session->input : g_subprocess_get_stdin_pipe(process);
     operation->title = g_strdup(request->title);
     operation->review = g_string_new(NULL);
-    if (operation->inspection == ACTIVITY_INSPECTION || operation->inspection == USB_SAVED_INSPECTION || g_str_equal(request->title, "Inspect profile configuration") ||
-        g_str_equal(request->title, "Refresh device list") ||
-        operation->checking_release ||
-        g_str_equal(request->title, "Refresh access permissions") ||
-        g_str_equal(request->title, "Refresh connections") ||
-        g_str_equal(request->title, "Review protection details") ||
-        g_str_equal(request->title, "Review container local access"))
+    if (operation->inspection != NO_INSPECTION) {
         operation->data_output = g_string_new(NULL);
-    operation->structured_data = operation->inspection == ACTIVITY_INSPECTION || operation->inspection == USB_SAVED_INSPECTION || g_str_equal(request->title, "Refresh access permissions") ||
-        g_str_equal(request->title, "Refresh connections") || g_str_equal(request->title, "Review protection details") ||
-        g_str_equal(request->title, "Review container local access");
-    if (g_str_equal(request->title, "Refresh access permissions")) {
+        /* Three older commands return JSON as a sequence of log records. */
+        operation->structured_data = operation->inspection != PROFILE_INSPECTION &&
+            operation->inspection != USB_DEVICES_INSPECTION && operation->inspection != RELEASE_INSPECTION;
+    }
+    if (operation->inspection == ACCESS_INSPECTION) {
         access_invalidate(app, "Inspecting the recorded assignment, current firewall and recovery options…");
         access_clear_rules(app);
         gtk_label_set_text(app->access_summary, "Inspecting saved and active permissions…");
     }
-    if (g_str_equal(request->title, "Refresh connections")) {
+    if (operation->inspection == CONNECTIONS_INSPECTION) {
         app->connections_loaded = FALSE;
         gtk_label_set_text(app->privacy_summary, "Inspecting saved and active connection settings…");
     }
     operation->out = (Reader){operation, session_operation ? NULL : g_subprocess_get_stdout_pipe(process), g_byte_array_new(), TRUE, FALSE, FALSE};
     operation->err = (Reader){operation, session_operation ? NULL : g_subprocess_get_stderr_pipe(process), g_byte_array_new(), FALSE, FALSE, FALSE};
     app->operation = operation;
-    if (request->changes && g_str_equal(request->argv[0], "/usr/bin/pkexec")) {
+    if (request->changes && privileged) {
         gint64 now = g_get_real_time() / G_USEC_PER_SEC;
         if (g_str_equal(request->argv[2], "usb")) app->usb_status_not_before = now;
         else {
@@ -1361,7 +1377,7 @@ static void launch_request(Request *request)
                 app->usb_status_not_before = now;
         }
     }
-    if (g_str_equal(request->title, "Inspect profile configuration")) {
+    if (operation->inspection == PROFILE_INSPECTION) {
         gtk_label_set_text(app->editor_scope, "Loading saved preferences…");
         gtk_widget_set_visible(app->profile_fields, FALSE);
         gtk_label_set_text(app->profile_details, "");
@@ -1611,8 +1627,8 @@ static void session_event(Session *session)
         if (app->login_session != NULL) refresh_status(app);
         if (app->access_status != NULL) gtk_label_set_text(app->access_status, "Administrator session unlocked. Lock or close OctoShield to end it.");
         const char *page = gtk_stack_get_visible_child_name(app->pages);
-        if (g_strcmp0(page, "office") == 0) app->private_refresh |= 3U;
-        if (g_strcmp0(page, "privacy") == 0) app->private_refresh |= 2U;
+        if (g_strcmp0(page, "office") == 0) app->private_refresh |= ACCESS_INSPECTION | CONNECTIONS_INSPECTION;
+        if (g_strcmp0(page, "privacy") == 0) app->private_refresh |= CONNECTIONS_INSPECTION;
         if (g_strcmp0(page, "recovery") == 0) app->private_refresh |= ACTIVITY_INSPECTION;
         update_actions(app);
         if (app->pending_request != NULL) {
@@ -3495,12 +3511,12 @@ static void refresh_clicked(GtkButton *button, gpointer data)
 
 static void handle_data_log(App *app, const char *text)
 {
-    if (app->operation == NULL || app->update_status == NULL) return;
+    if (app->operation == NULL) return;
     g_autoptr(JsonParser) parser = json_parser_new();
     if (!json_parser_load_from_data(parser, text, -1, NULL)) return;
     JsonNode *node = json_parser_get_root(parser);
     if (node == NULL) return;
-    if (g_str_equal(app->operation->title, "Refresh device list")) {
+    if (app->operation->inspection == USB_DEVICES_INSPECTION) {
         if (JSON_NODE_HOLDS_ARRAY(node)) show_usb_devices(app, json_node_get_array(node));
         else if (JSON_NODE_HOLDS_OBJECT(node)) show_usb_devices(app, array_member(json_node_get_object(node), "devices"));
         app->usb_inventory = TRUE;
@@ -3516,19 +3532,19 @@ static void handle_data_log(App *app, const char *text)
     if (app->operation->inspection == USB_SAVED_INSPECTION && g_str_equal(kind, "usb")) {
         app->operation->data_seen = show_usb_saved(app, root); return;
     }
-    if (g_str_equal(app->operation->title, "Refresh access permissions") && g_str_equal(kind, "access")) {
+    if (app->operation->inspection == ACCESS_INSPECTION && g_str_equal(kind, "access")) {
         app->operation->data_seen = show_access(app, root); return;
     }
-    if (g_str_equal(app->operation->title, "Refresh connections") && g_str_equal(kind, "connections")) {
+    if (app->operation->inspection == CONNECTIONS_INSPECTION && g_str_equal(kind, "connections")) {
         app->operation->data_seen = show_connections(app, root); return;
     }
-    if (g_str_equal(app->operation->title, "Review protection details") && g_str_equal(kind, "diagnostics")) {
+    if (app->operation->inspection == DIAGNOSTICS_INSPECTION && g_str_equal(kind, "diagnostics")) {
         app->operation->data_seen = show_diagnostics(app, root); return;
     }
-    if (g_str_equal(app->operation->title, "Review container local access") && g_str_equal(kind, "container-plan")) {
+    if (app->operation->inspection == CONTAINER_PLAN_INSPECTION && g_str_equal(kind, "container-plan")) {
         app->operation->data_seen = show_container_plan(app, root); return;
     }
-    if (app->operation->checking_release) {
+    if (app->operation->inspection == RELEASE_INSPECTION) {
         const char *latest = string_member(root, "latest", "");
         const char *platform = string_member(root, "platform", "");
         const char *message = string_member(root, "message", "Unable to determine the latest package.");
@@ -3545,7 +3561,7 @@ static void handle_data_log(App *app, const char *text)
             }
         }
         app->operation->data_seen = TRUE;
-    } else if (g_str_equal(app->operation->title, "Inspect profile configuration")) {
+    } else if (app->operation->inspection == PROFILE_INSPECTION) {
         const char *id = string_member(root, "id", NULL);
         if (id == NULL || g_strcmp0(id, app->operation->profile_target) != 0) return;
         if (app->operation->editor_revision != app->editor_revision || g_strcmp0(id, selected_profile(app, app->edit_profile)) != 0) {
@@ -4225,8 +4241,8 @@ static void select_page(App *app, const char *name)
  * helper's fresh locked assessment; this is never authority to change policy. */
 static gboolean private_inspection_current(App *app, guint resource)
 {
-    gint64 checked = resource == 1U ? app->access_checked_at : app->connections_checked_at;
-    gboolean loaded = resource == 1U ? access_current(app) : app->connections_loaded;
+    gint64 checked = resource == ACCESS_INSPECTION ? app->access_checked_at : app->connections_checked_at;
+    gboolean loaded = resource == ACCESS_INSPECTION ? access_current(app) : app->connections_loaded;
     gint64 age = g_get_monotonic_time() - checked;
     return checked > 0 && loaded && age >= 0 && age < PRIVATE_INSPECTION_MAX_AGE;
 }
@@ -4243,7 +4259,7 @@ static gboolean refresh_private(gpointer data)
     if (app->operation != NULL || app->preview != NULL || app->usb_prompt != NULL) return G_SOURCE_REMOVE;
     /* Recheck automatic requests at dispatch: a preceding operation may have
      * already supplied the result while this request was queued. */
-    for (guint resource = 1U; resource <= 2U; resource <<= 1)
+    for (guint resource = ACCESS_INSPECTION; resource <= CONNECTIONS_INSPECTION; resource <<= 1)
         if (!(app->private_refresh_manual & resource) && private_inspection_current(app, resource))
             app->private_refresh &= ~resource;
     /* Dispatch one queued inspection, lowest set bit first. */
@@ -4252,11 +4268,11 @@ static gboolean refresh_private(gpointer data)
     gboolean automatic = !(app->private_refresh_manual & resource);
     app->private_refresh &= ~resource;
     app->private_refresh_manual &= ~resource;
-    if (resource == 1U) {
+    if (resource == ACCESS_INSPECTION) {
         const char *profile = app->access_profile_initialized ? selected_profile(app, app->access_profile) : NULL;
         const char *args[] = {"access", "list", profile};
         start_action_full(app, "Refresh access permissions", NULL, TRUE, FALSE, profile != NULL ? 3 : 2, args, automatic);
-    } else if (resource == 2U) {
+    } else if (resource == CONNECTIONS_INSPECTION) {
         const char *args[] = {"connections", "list"};
         start_action_full(app, "Refresh connections", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, automatic);
     } else if (resource == ACTIVITY_INSPECTION) {
@@ -4282,7 +4298,7 @@ static void queue_private_refresh(App *app, guint flags)
 static void ensure_private_refresh(App *app, guint flags)
 {
     if (app->shutting_down || app->smoke_test || !administrator_ready(app)) return;
-    for (guint resource = 1U; resource <= 2U; resource <<= 1) {
+    for (guint resource = ACCESS_INSPECTION; resource <= CONNECTIONS_INSPECTION; resource <<= 1) {
         if (!(flags & resource) || private_inspection_current(app, resource)) continue;
         if (app->operation != NULL && app->operation->inspection == resource) continue;
         app->private_refresh |= resource;
@@ -4295,14 +4311,14 @@ static void access_refresh_clicked(GtkButton *button, gpointer data)
 {
     (void)button;
     App *app = data;
-    queue_private_refresh(app, 1U);
-    ensure_private_refresh(app, 2U);
+    queue_private_refresh(app, ACCESS_INSPECTION);
+    ensure_private_refresh(app, CONNECTIONS_INSPECTION);
 }
 
 static void connections_refresh_clicked(GtkButton *button, gpointer data)
 {
     (void)button;
-    queue_private_refresh(data, 2U);
+    queue_private_refresh(data, CONNECTIONS_INSPECTION);
 }
 
 /* Follow the user's navigation once, after any queued inspection has populated
@@ -5028,14 +5044,13 @@ static void privacy_save_clicked(GtkButton *button, gpointer data)
     start_action(app, "Review connection changes", NULL, TRUE, TRUE, 7, (const char *const *)args);
 }
 
-static GtkWidget *privacy_resolution(App *app, const char *uuid, int field, const char *value, const char *label)
+static GtkWidget *privacy_resolution(App *app, const char *uuid, int field, guint value, const char *label)
 {
-    gboolean first = g_str_equal(value, field == 2 ? "Stable" : "On");
-    if (!first && !g_str_equal(value, field == 2 ? "Permanent" : "Off")) return NULL;
+    if (value > 1) return NULL;
     GtkWidget *button = gtk_button_new_with_label(label);
     g_object_set_data_full(G_OBJECT(button), "target-uuid", g_strdup(uuid), g_free);
     g_object_set_data(G_OBJECT(button), "field", GINT_TO_POINTER(field));
-    g_object_set_data(G_OBJECT(button), "value", GUINT_TO_POINTER(first ? 0 : 1));
+    g_object_set_data(G_OBJECT(button), "value", GUINT_TO_POINTER(value));
     g_signal_connect(button, "clicked", G_CALLBACK(privacy_save_clicked), app);
     return button;
 }
@@ -5044,7 +5059,8 @@ static void privacy_findings(App *app, JsonObject *root)
 {
     clear_list(app->privacy_findings);
     JsonArray *findings = array_member(root, "findings");
-    g_autofree gchar *profile = g_strdup(string_member(root, "profile", "unmanaged"));
+    const char *id = string_member(root, "profile", "unmanaged");
+    g_autofree gchar *profile = g_strdup(id);
     if (*profile) profile[0] = g_ascii_toupper(profile[0]);
     for (guint i = 0; findings && i < MIN(256U, json_array_get_length(findings)); i++) {
         JsonNode *node = json_array_get_element(findings, i);
@@ -5072,12 +5088,14 @@ static void privacy_findings(App *app, JsonObject *root)
             g_strdup_printf("Recorded %s. %s expects %s. Ubuntu has %s.", recorded, profile, expected, saved) :
             g_strdup_printf("%s expects %s. Ubuntu has %s.", profile, expected, saved);
         GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-        gboolean actionable = key >= 0 && item && string_member(item, "token", NULL) && !g_str_equal(profile, "Unmanaged");
+        gboolean actionable = key >= 0 && item && string_member(item, "token", NULL) && !g_str_equal(id, "unmanaged");
         if (actionable) {
             g_autofree gchar *restore = g_strdup_printf("Restore %s", expected);
             g_autofree gchar *keep = g_strdup_printf("Keep %s in %s", saved, profile);
-            GtkWidget *first = g_str_equal(expected, saved) ? NULL : privacy_resolution(app, uuid, key, expected, restore);
-            GtkWidget *second = privacy_resolution(app, uuid, key, saved, keep);
+            guint wanted = privacy_value(object_member(item, "expected"), key);
+            guint actual = privacy_value(item, key);
+            GtkWidget *first = wanted == actual ? NULL : privacy_resolution(app, uuid, key, wanted, restore);
+            GtkWidget *second = privacy_resolution(app, uuid, key, actual, keep);
             if (first) gtk_box_append(GTK_BOX(buttons), first);
             if (second) gtk_box_append(GTK_BOX(buttons), second);
         }
@@ -5342,7 +5360,7 @@ static void access_profile_changed(GObject *object, GParamSpec *property, gpoint
     access_clear_rules(app);
     access_invalidate(app, "Inspect this selected profile's current firewall state before changing permissions. Your draft values are retained.");
     gtk_label_set_text(app->access_summary, "Refresh to inspect this profile's saved permissions and active state.");
-    if (app->auth_required && administrator_ready(app)) queue_private_refresh(app, 1U);
+    if (app->auth_required && administrator_ready(app)) queue_private_refresh(app, ACCESS_INSPECTION);
 }
 
 static void build_office(App *app)
@@ -5617,8 +5635,8 @@ static void navigation_selected(GtkListBox *list, GtkListBoxRow *row, gpointer d
     if (changed) navigation_activated(list, row, app);
     if (g_str_equal(page, "monitoring")) read_desktop_preference(app);
     if (app->auth_required && administrator_ready(app)) {
-        if (g_str_equal(page, "office")) ensure_private_refresh(app, 3U);
-        else if (g_str_equal(page, "privacy")) ensure_private_refresh(app, 2U);
+        if (g_str_equal(page, "office")) ensure_private_refresh(app, ACCESS_INSPECTION | CONNECTIONS_INSPECTION);
+        else if (g_str_equal(page, "privacy")) ensure_private_refresh(app, CONNECTIONS_INSPECTION);
         else if (changed && g_str_equal(page, "usb")) request_usb_saved(app);
         else if (changed && g_str_equal(page, "recovery")) {
             app->private_refresh |= ACTIVITY_INSPECTION;
@@ -5726,7 +5744,7 @@ static GtkWidget *build_sidebar(App *app)
     app->unlock = GTK_BUTTON(sidebar_action("Lock", "changes-prevent-symbolic", G_CALLBACK(unlock_clicked), app));
     gtk_widget_set_tooltip_text(GTK_WIDGET(app->unlock), "End administrator access (Ctrl+L)");
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->unlock));
-    gtk_list_box_select_row(app->navigation, gtk_list_box_get_row_at_index(app->navigation, 0));
+    select_page(app, "overview");
     return scroll;
 }
 
@@ -5734,10 +5752,10 @@ static GtkWidget *build_sidebar(App *app)
  * is built from fixed categories, never from a command, label or log. */
 static gchar *diagnostic_report(Operation *operation, int outcome)
 {
-    const char *area = operation->firewall_change || operation->inspection == 1 ? "Firewall" :
-                       operation->connection_change || operation->inspection == 2 ? "Connections" :
+    const char *area = operation->firewall_change || operation->inspection == ACCESS_INSPECTION ? "Firewall" :
+                       operation->connection_change || operation->inspection == CONNECTIONS_INSPECTION ? "Connections" :
                        operation->profile_target != NULL ? "Profile" :
-                       operation->inspection == 4 ? "Diagnostics" :
+                       operation->inspection == DIAGNOSTICS_INSPECTION ? "Diagnostics" :
                        operation->session_operation ? "System" : "Desktop";
     const char *state = operation->protocol_failed ? "Invalid helper response" :
                         !operation->done_seen ? "No completion record" :
