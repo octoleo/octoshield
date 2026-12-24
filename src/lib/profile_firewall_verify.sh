@@ -60,34 +60,33 @@ profile_firewall::_network() {
     profiles::network "$source" "$family"
 }
 
+# Both input policies accept only complete option/value pairs after -A CHAIN.
+# Keep separate allowlists for user permissions and system traffic.
+profile_firewall::_options() {
+    local -n options=$2
+    IFS=' ' read -r -a options <<<"$1" || return 1
+    ((${#options[@]} >= 4 && ${#options[@]} % 2 == 0)) && [[ ${options[0]} == -A ]]
+}
+
 profile_firewall::_rule() {
-    local family=$1 line=$2 protocol='' port='' source=any interface=any module='' jump='' destination=''
-    local now=${3:-0} key value index=2 source_seen=0 interface_seen=0 destination_seen=0 canonical any time_module=0 stop='' expires=0
+    local family=$1 line=$2 protocol='' port='' source='' interface='' module='' jump='' destination=''
+    local now=${3:-0} value index canonical any time_module=0 stop='' expires=0
     local -a words=()
-    IFS=' ' read -r -a words <<<"$line"
-    # All accepted operands are single lexical tokens. Quoting, negation,
-    # selectors, multiports, extra matches and additional targets fail closed.
-    while ((index < ${#words[@]})); do
-        key=${words[index]}
-        index=$((index + 1))
-        ((index < ${#words[@]})) || return 1
-        value=${words[index]}
-        index=$((index + 1))
-        case "$key" in
+    profile_firewall::_options "$line" words || return 1
+    for ((index = 2; index < ${#words[@]}; index += 2)); do
+        value=${words[index + 1]}
+        case "${words[index]}" in
             -s)
-                ((source_seen == 0)) || return 1
+                [[ -z $source ]] || return 1
                 source=$value
-                source_seen=1
                 ;;
             -i)
-                ((interface_seen == 0)) || return 1
+                [[ -z $interface ]] || return 1
                 interface=$value
-                interface_seen=1
                 ;;
             -d)
-                ((destination_seen == 0)) || return 1
+                [[ -z $destination ]] || return 1
                 destination=$value
-                destination_seen=1
                 ;;
             -p)
                 [[ -z $protocol && ($value == tcp || $value == udp) ]] || return 1
@@ -118,8 +117,9 @@ profile_firewall::_rule() {
         esac
     done
     [[ -n $protocol && -n $port && $jump == ACCEPT && (-z $module || $module == "$protocol") ]] || return 1
+    interface=${interface:-any}
     profiles::valid_interface "$interface" || return 1
-    canonical=$(profile_firewall::_network "$family" "$source") || return 1
+    canonical=$(profile_firewall::_network "$family" "${source:-any}") || return 1
     if [[ -n $destination ]]; then
         any=$(profile_firewall::_network "$family" any) || return 1
         [[ $(profile_firewall::_network "$family" "$destination") == "$any" ]] || return 1
@@ -138,7 +138,7 @@ profile_firewall::_rule() {
 }
 
 profile_firewall::_essential_input() {
-    local family=$1 line=$2 mode=${3:-profile} prefix=ufw protocol='' source=any destination=any sport='' dport='' key value index=2
+    local family=$1 line=$2 mode=${3:-profile} prefix=ufw protocol='' source=any destination=any sport='' dport='' value index
     local -a words=()
     [[ $family == 4 ]] || prefix=ufw6
     case "$line" in
@@ -154,14 +154,10 @@ profile_firewall::_essential_input() {
                 '-A ufw6-before-input -d ff02::f/128 -p udp -m udp --dport 1900 -j ACCEPT') return 0 ;;
         esac
     fi
-    IFS=' ' read -r -a words <<<"$line"
-    while ((index < ${#words[@]})); do
-        key=${words[index]}
-        index=$((index + 1))
-        ((index < ${#words[@]})) || return 1
-        value=${words[index]}
-        index=$((index + 1))
-        case "$key" in
+    profile_firewall::_options "$line" words || return 1
+    for ((index = 2; index < ${#words[@]}; index += 2)); do
+        value=${words[index + 1]}
+        case "${words[index]}" in
             -p)
                 [[ -z $protocol ]] || return 1
                 protocol=$value
