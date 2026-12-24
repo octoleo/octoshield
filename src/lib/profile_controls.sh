@@ -285,7 +285,7 @@ profile_controls::conflict() {
         if [[ $control == firewall ]] && profile_controls::_runtime_narrowed "$saved"; then return 0; fi
         if [[ $control == network ]]; then
             profile_controls::_network_changes "$(jq -c '.observed//.before' <<<"$saved")" "$snapshot" || return 1
-            core::die 'Saved network settings differ from the recorded state. Use Connection privacy > Review external changes, or octoshield connections reconcile. No native settings were overwritten.'
+            core::die 'Saved network settings differ from the recorded state. Use Connections > Review all saved networks, or octoshield connections reconcile. No native settings were overwritten.'
             return 1
         fi
         if [[ $control == monitor ]]; then
@@ -498,7 +498,7 @@ CONFIG
         nmcli connection modify uuid "$uuid" "${args[@]}" || return 1
     done < <(jq -r 'to_entries[] | [.key,.value.llmnr,(.value.autoconnect//"-"),(.value.mac//"-")]|@tsv' <<<"$policy")
     nmcli general reload conf || return 1
-    core::log 'Saved network settings changed. Check Connection privacy for any active discovery or address changes awaiting activation.'
+    core::log 'Saved network settings changed. Check Connections for any active discovery or address changes awaiting activation.'
 }
 profile_controls::_unit_restore() {
     local unit=$1 enabled=$2 active=$3
