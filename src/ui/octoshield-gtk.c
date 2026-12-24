@@ -1088,7 +1088,7 @@ static void operation_maybe_finish(Operation *operation)
             append_log(app, "No protection changes were started. Review the details above before retrying.");
         } else {
             app->result_heading = "Operation declined or failed — review the details";
-            append_log(app, "Earlier confirmed changes may still be in effect. Check Activity before retrying.");
+            append_log(app, "Operation declined or failed. Earlier confirmed changes may still be in effect. Check Activity before retrying.");
         }
         if (outcome == 3) toast(app, "Review declined");
         else if (operation->background) toast(app, "Inspection failed. Review the latest result.");
