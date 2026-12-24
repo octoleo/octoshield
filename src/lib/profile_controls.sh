@@ -725,7 +725,7 @@ profile_controls::restore() {
     return "$result"
 }
 profile_controls::verify() {
-    local control=$1 profile saved current expected desired state summary document result
+    local control=$1 profile saved current expected desired state summary document result disabled=false
     profile=$(profiles::active "$control") || return 1
     if [[ $control == firewall && $profile != unmanaged ]]; then
         profile_controls::firewall_observe "$profile"
@@ -758,7 +758,16 @@ profile_controls::verify() {
             summary='Native settings do not satisfy the selected profile.'
         elif [[ $control == monitor && $(profiles::get "$profile" monitor.enabled) == false ]]; then
             state=inactive
+            disabled=true
             summary="Monitoring is disabled as configured in $profile."
+        elif [[ $control == services ]]; then
+            state=active
+            if jq -e --arg p "$profile" 'all(.profiles[$p].services[]; .=="disabled")' <<<"$document" >/dev/null; then
+                disabled=true
+                summary="Known system sharing services are stopped or absent as configured in $profile."
+            else
+                summary="Sharing services match $profile. Services set to disabled are stopped or absent."
+            fi
         elif [[ $control == network && ${2-} != saved ]]; then
             if declare -F connections::verify_runtime >/dev/null; then
                 connections::verify_runtime "$current"
@@ -771,7 +780,8 @@ profile_controls::verify() {
             summary="Verified native policy matches $profile."
         fi
     fi
-    jq -cn --arg state "$state" --arg summary "$summary" '{state:$state,summary:$summary}'
+    jq -cn --arg state "$state" --arg summary "$summary" --argjson disabled "$disabled" \
+        '{state:$state,summary:$summary} + (if $disabled then {disabled_by_profile:true} else {} end)'
 }
 
 # A successful command is not proof of the requested state. Compare observed

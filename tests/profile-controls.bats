@@ -224,6 +224,16 @@ setup() {
     profile_controls::apply services office
     jq -e '."cups.service".enabled=="enabled" and ."cups.service".active=="active" and ."cups.socket".enabled=="enabled"' "$UNITS"
 }
+@test 'deliberate service shutdown is distinguished only while the native policy verifies' {
+    printf '{"cups.service":{"enabled":"enabled","active":"active"}}' >"$UNITS"
+    profile_controls::apply services conference
+    profiles::_result services applied verified conference
+    result=$(profile_controls::verify services)
+    jq -e '.state=="active" and .disabled_by_profile and (.summary|contains("stopped"))' <<<"$result"
+    printf '{"cups.service":{"enabled":"enabled","active":"active"}}' >"$UNITS"
+    result=$(profile_controls::verify services)
+    jq -e '.state=="partial" and (.disabled_by_profile|not)' <<<"$result"
+}
 @test 'successful service command with unchanged unsafe native state fails verification' {
     printf '{"cups.service":{"enabled":"enabled","active":"active"}}' >"$UNITS"
     FAIL=false-success
@@ -244,6 +254,7 @@ setup() {
     profiles::_result monitor applied verified home
     result=$(profile_controls::verify monitor)
     [ "$(jq -r .state <<<"$result")" = inactive ]
+    jq -e '.disabled_by_profile' <<<"$result"
 }
 @test 'expiry uses last applied rules and never activates pending edited exceptions' {
     profiles::dispatch rule-add conference 443 tcp any any 0 >/dev/null

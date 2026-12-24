@@ -147,6 +147,17 @@ fixture() {
     jq -e '.catalog[0].name == "Home" and .results.firewall.status == "failed" and .results.firewall.message == null and .private == null and .catalog[0].secret == null' <<<"$output"
 }
 
+@test 'status publishes verified shutdown separately from unavailable and partial results' {
+    status::control() {
+        printf '%s\n' '{"state":"active","summary":"Verified","disabled_by_profile":true,"private":"not-for-publication"}'
+    }
+    run status::collect
+    [ "$status" -eq 0 ]
+    jq -e '.controls.services.disabled_by_profile and (.controls.usb.disabled_by_profile|not) and
+        (.controls.network.disabled_by_profile|not)' <<<"$output"
+    [[ $output != *not-for-publication* ]]
+}
+
 @test 'failed and pending profile transitions never report green controls' {
     profiles::public_status() {
         printf '%s\n' '{"global":"conference","active":{},"overrides":{},"catalog":[],"results":{"firewall":{"status":"failed","message":"details"},"usb":{"status":"pending","message":"details"}}}'

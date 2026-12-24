@@ -71,7 +71,13 @@ status_daemon::once() (
         if ((result == 75)) && [[ $mode != inspect ]]; then return 0; fi
         return "$result"
     fi
-    if [[ $mode == usb ]]; then status::refresh_usb; else status::refresh; fi
+    case "$mode" in
+        usb) status::refresh_usb ;;
+        # The desktop uses a separate short-lived inventory for USB actions.
+        # Rebuild both observations before reporting a manual refresh complete.
+        inspect) status::refresh && status::refresh_usb ;;
+        *) status::refresh ;;
+    esac
 )
 
 case "${1:-}" in

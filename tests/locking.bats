@@ -571,6 +571,25 @@ status::refresh_usb() { status::_fixture_observe usb; }
 STATUS
 }
 
+@test 'explicit inspection refreshes the system and USB observations under one shared lock' {
+    ((EUID == 0)) || skip 'the production status daemon requires administrator identity'
+    locking::stage_after_change_collector
+    cat >"$OCTOSHIELD_ROOT/src/lib/status.sh" <<'STATUS'
+status::refresh() {
+    ! flock --exclusive --nonblock "$CORE_STATE/lock" true || return 99
+    printf 'full\n' >>"$CORE_STATE/observations"
+}
+status::refresh_usb() {
+    ! flock --exclusive --nonblock "$CORE_STATE/lock" true || return 99
+    printf 'usb\n' >>"$CORE_STATE/observations"
+}
+STATUS
+    run /bin/bash -p "$OCTOSHIELD_ROOT/src/status-daemon" --inspect
+    [[ $status -eq 0 ]]
+    [[ $(cat "$CORE_STATE/observations") == $'full\nusb' ]]
+    command flock -n "$CORE_STATE/lock" true
+}
+
 @test 'after-change full and USB workers validate inherited locks without releasing the parent transaction' {
     ((EUID == 0)) || skip 'the production status daemon requires administrator identity'
     locking::stage_after_change_collector
