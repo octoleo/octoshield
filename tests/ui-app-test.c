@@ -409,7 +409,6 @@ static void drain_operation(gboolean approve)
                 g_autofree gchar *review = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
                 g_assert_nonnull(strstr(review, "allow id 1234:5678 name <untrusted device>"));
                 g_assert_nonnull(strstr(review, "block all other devices"));
-                save_widget_png(GTK_WIDGET(test_app.confirmation), "build/ui-confirmation.png");
             }
             decisions++;
             answer_dialog(test_app.confirmation, "accept");
@@ -428,7 +427,6 @@ static void test_window(void)
     g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(pages)), ==, 8);
     g_object_unref(pages);
     g_assert_cmpuint(test_app.operation_widgets->len, >, 25);
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-overview.png");
 }
 
 static GtkWidget *widget_find_label(GtkWidget *widget, const char *text)
@@ -613,7 +611,6 @@ static void test_recovery_activity(void)
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.history_note), "verified"));
     g_assert_false(adw_preferences_row_get_use_markup(ADW_PREFERENCES_ROW(row)));
     select_page(&test_app, "recovery");
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-private-activity.png");
     select_page(&test_app, "overview");
     json_object_set_string_member(json_array_get_object_element(array_member(root, "records"), 0), "id", "../../etc/passwd");
     g_assert_false(show_activity(&test_app, root));
@@ -919,7 +916,6 @@ static void test_monitor_and_review(void)
     desktop_preference(app, "enabled");
     g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(app->notify_toggle)), ==, "Disable…");
     select_page(app, "monitoring");
-    save_widget_png(GTK_WIDGET(app->window), "build/ui-monitoring-counts.png");
     select_page(app, "overview");
     show_monitoring(app, NULL);
     desktop_preference(app, "");
@@ -959,7 +955,6 @@ static void test_about_identity(void)
     g_assert_true(about_link(ADW_ABOUT_WINDOW(about), "octoshield:updates", &test_app));
     g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.updates_window)));
     g_assert_true(gtk_widget_is_ancestor(test_app.update_check, GTK_WIDGET(test_app.updates_window)));
-    save_widget_png(GTK_WIDGET(test_app.updates_window), "build/ui-application-updates.png");
     gtk_window_close(test_app.updates_window);
     select_page(&test_app, "overview");
 }
@@ -1185,7 +1180,6 @@ static void test_usb_prompt_deduplication_and_cancel(void)
     g_assert_cmpstr(adw_message_dialog_get_default_response(test_app.usb_prompt), ==, "block");
     g_assert_cmpstr(adw_message_dialog_get_close_response(test_app.usb_prompt), ==, "block");
     g_assert_nonnull(strstr(adw_message_dialog_get_body(test_app.usb_prompt), "office"));
-    save_widget_png(GTK_WIDGET(test_app.usb_prompt), "build/ui-usb-approval.png");
     gtk_window_close(GTK_WINDOW(test_app.usb_prompt));
     g_assert_null(test_app.operation);
     g_assert_null(test_app.pending_request);
@@ -1594,10 +1588,8 @@ static void test_guided_access_and_connections(void)
     g_signal_emit_by_name(test_app.access_toggle, "clicked");
     g_assert_true(gtk_toggle_button_get_active(test_app.access_toggle));
     g_assert_cmpstr(gtk_button_get_label(test_app.access_submit), ==, "Allow access…");
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-guided-access.png");
     gtk_toggle_button_set_active(test_app.access_toggle, FALSE);
     select_page(&test_app, "privacy");
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-connection-privacy.png");
 }
 
 static void test_ambiguous_network_and_privacy(void)
@@ -1899,7 +1891,6 @@ static void test_independent_encryption_and_details(void)
     g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.diagnostics_findings), "No change is required for this filesystem."));
     update_actions(&test_app);
     select_page(&test_app, "diagnostics");
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-storage-details.png");
 }
 
 static void test_access_recovery_readiness_and_draft(void)
@@ -1940,7 +1931,6 @@ static void test_access_recovery_readiness_and_draft(void)
     g_auto(GStrv) blocked = access_arguments(&test_app, &error);
     g_assert_null(blocked); g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT); g_clear_error(&error);
     select_page(&test_app, "office");
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-firewall-recovery.png");
 
     access_fixture_recovery(root, "ready", TRUE);
     g_assert_true(show_access(&test_app, root));
@@ -2189,7 +2179,6 @@ static void test_cancel_authentication_and_retry(void)
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.unlock_primary)));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.access_status), "cancelled"));
     g_assert_false(gtk_widget_get_mapped(GTK_WIDGET(test_app.toasts)));
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-locked.png");
     test_app.auth_required = FALSE;
     test_app.local_session_ready = FALSE;
     update_actions(&test_app);
@@ -2227,7 +2216,6 @@ static void test_overview_service_warning(void)
     render_status(&test_app, root, NULL);
     g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Needs attention");
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-overview-warning.png");
     refresh_test_open();
     review_status_clicked(services->review, &test_app);
     refresh_test_drain();
@@ -2244,7 +2232,6 @@ static void test_overview_service_warning(void)
     g_assert_nonnull(focus);
     g_assert_true(focus == row || gtk_widget_is_ancestor(focus, row));
 
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-service-warning.png");
     GtkWidget *recheck = widget_find_label(row, "Recheck this service");
     g_assert_nonnull(recheck);
     g_signal_emit_by_name(gtk_widget_get_ancestor(recheck, GTK_TYPE_BUTTON), "clicked");
@@ -2375,7 +2362,6 @@ static void test_transient_progress_and_private_result(void)
     g_assert_true(gtk_widget_get_visible(test_app.progress));
     g_assert_true(GTK_IS_PROGRESS_BAR(test_app.progress));
     g_assert_cmpstr(gtk_progress_bar_get_text(GTK_PROGRESS_BAR(test_app.progress)), ==, op.title);
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-progress.png");
     g_assert_cmpint(gtk_widget_get_height(GTK_WIDGET(test_app.window)), ==, height);
     end_progress(&test_app);
     test_app.operation = NULL;
@@ -2438,7 +2424,6 @@ static void test_privacy_review_pages(void)
     g_assert_nonnull(decision);
     g_assert_true(gtk_widget_get_visible(test_app.privacy_first));
     g_assert_false(gtk_widget_get_visible(test_app.privacy_next));
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-privacy-warning.png");
     g_signal_emit_by_name(decision, "clicked");
     refresh_test_drain();
     g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, OFFLINE_UUID);
@@ -2496,7 +2481,6 @@ static void test_offline_privacy_draft(void)
     g_signal_emit_by_name(test_app.privacy_edit, "clicked");
     gtk_drop_down_set_selected(test_app.privacy_discovery, 1);
     g_assert_true(gtk_widget_get_sensitive(test_app.privacy_save));
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-edit-connection.png");
     g_auto(GStrv) connected = privacy_request(&test_app, selected_connection(&test_app), -1, NULL);
     g_assert_nonnull(connected);
     g_assert_cmpstr(connected[2], ==, "11111111-1111-1111-1111-111111111111");
@@ -2514,7 +2498,6 @@ static void test_offline_privacy_draft(void)
     g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.privacy_findings), "Restore Off"));
     g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.privacy_findings), "Keep On in Office"));
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 2);
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-offline-privacy.png");
     g_auto(GStrv) restore = privacy_request(&test_app, selected_connection(&test_app), 0, "restore");
     g_assert_nonnull(restore);
     g_assert_cmpstr(restore[2], ==, offline);
@@ -2606,8 +2589,6 @@ static void test_adaptive_window(void)
     g_assert_false(adw_overlay_split_view_get_show_sidebar(test_app.split));
     select_page(&test_app, "overview");
     settle_window();
-    if (g_getenv("OCTOSHIELD_TEST_SCREENSHOTS"))
-        save_widget_png(GTK_WIDGET(test_app.window), "build/ui-compact-large-text.png");
     g_object_set(settings, "gtk-font-name", font, NULL);
     gtk_window_set_default_size(test_app.window, 1100, 736);
     settle_window();
