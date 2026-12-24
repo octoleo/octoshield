@@ -101,7 +101,7 @@ fixture() {
     [ "$status" -eq 0 ]
     jq -e '(.controls | has("sudo") | not) and .recovery.repairs == {state:"partial",summary:"A retired setting can be repaired."}' <<<"$output"
     [[ $output != *'PRIVATE RECOVERY DATA'* ]]
-    status::validate_document <<<"$output"
+    status::_validate_cache status <<<"$output"
 }
 
 @test 'missing or failed repair inspection leaves other observations usable' {
@@ -109,12 +109,12 @@ fixture() {
     run status::collect
     [ "$status" -eq 0 ]
     jq -e '.recovery.repairs.state == "unknown" and .controls.firewall.state == "active"' <<<"$output"
-    status::validate_document <<<"$output"
+    status::_validate_cache status <<<"$output"
     repair::status() { return 1; }
     run status::collect
     [ "$status" -eq 0 ]
     jq -e '.recovery.repairs.state == "unknown" and .controls.firewall.state == "active"' <<<"$output"
-    status::validate_document <<<"$output"
+    status::_validate_cache status <<<"$output"
 }
 
 @test 'invalid repair output falls back to unknown instead of claiming a completed repair' {
@@ -124,7 +124,7 @@ fixture() {
         run status::collect
         [ "$status" -eq 0 ]
         jq -e '.recovery.repairs.state == "unknown" and .controls.firewall.state == "active"' <<<"$output"
-        status::validate_document <<<"$output"
+        status::_validate_cache status <<<"$output"
     done
 }
 
@@ -137,14 +137,14 @@ fixture() {
     run status::read
     [ "$status" -eq 0 ]
     jq -e '(has("recovery") | not) and .controls.firewall.state == "active"' <<<"$output"
-    status::validate_document <<<"$(jq '.recovery = {}' <<<"$document")"
+    status::_validate_cache status <<<"$(jq '.recovery = {}' <<<"$document")"
 }
 
 @test 'optional repair observations are validated when present' {
     local document alteration
     document=$(status::collect)
     for alteration in '.recovery = null' '.recovery = []' '.recovery.repairs = null' '.recovery.repairs = []' '.recovery.repairs.state = "complete"' '.recovery.repairs.summary = 10' '.recovery.repairs.summary = ("x" * 1025)'; do
-        run status::validate_document <<<"$(jq "$alteration" <<<"$document")"
+        run status::_validate_cache status <<<"$(jq "$alteration" <<<"$document")"
         [ "$status" -ne 0 ]
     done
 }
@@ -212,7 +212,7 @@ fixture() {
     jq -e '.usb.pending == 2 and (.usb.devices | length == 3 and .[0].label == "Office USB disk" and
         .[1].state == "allowed" and .[1].remembered and .[2].label == "USB device" and
         all(.[]; .hash == null and .serial == null))' <<<"$output"
-    status::validate_document <<<"$output"
+    status::_validate_cache status <<<"$output"
 }
 
 @test 'cache validation refuses unsafe USB labels and invalid attachment tokens' {
@@ -220,10 +220,10 @@ fixture() {
     document=$(status::collect)
     row=$(jq -cn --arg token "$(printf '%064d' 1)" '{id:2,token:$token,state:"blocked",category:"storage",profile:"office",vendor_product:"1234:abcd",port:"1-2",remembered:false,name:"USB disk",label:"USB disk"}')
     document=$(jq -c --argjson row "$row" '.usb.devices = [$row]' <<<"$document")
-    status::validate_document <<<"$document"
-    run status::validate_document <<<"$(jq '.usb.devices[0].token = "unbound"' <<<"$document")"
+    status::_validate_cache status <<<"$document"
+    run status::_validate_cache status <<<"$(jq '.usb.devices[0].token = "unbound"' <<<"$document")"
     [ "$status" -ne 0 ]
-    run status::validate_document <<<"$(jq '.usb.devices[0].label = "USB\u202e disk"' <<<"$document")"
+    run status::_validate_cache status <<<"$(jq '.usb.devices[0].label = "USB\u202e disk"' <<<"$document")"
     [ "$status" -ne 0 ]
 }
 
@@ -464,12 +464,12 @@ usb_fixture() {
     usb::devices_json() { touch "$BATS_TEST_TMPDIR/duplicate"; }
     run status::collect_usb
     [ "$status" -eq 0 ]
-    status::validate_usb_document <<<"$output"
+    status::_validate_cache usb <<<"$output"
     jq -e '.usb.available and .usb.state == "active" and .usb.pending == 1' <<<"$output"
     [ "$(cat "$BATS_TEST_TMPDIR/snapshot-calls")" = snapshot ]
     run status::collect
     [ "$status" -eq 0 ]
-    status::validate_document <<<"$output"
+    status::_validate_cache status <<<"$output"
     jq -e '.controls.usb.state == "active" and .usb.profile == "office" and .usb.pending == 1 and .usb.devices[0].name == "USB disk"' <<<"$output"
     [ "$(cat "$BATS_TEST_TMPDIR/snapshot-calls")" = $'snapshot\nsnapshot' ]
     [ ! -e "$BATS_TEST_TMPDIR/duplicate" ]
@@ -483,11 +483,11 @@ usb_fixture() {
         if [[ $source == missing ]]; then unset -f usb::profile_snapshot; fi
         run status::collect_usb
         [ "$status" -eq 0 ]
-        status::validate_usb_document <<<"$output"
+        status::_validate_cache usb <<<"$output"
         jq -e '(.usb.available | not) and .usb.state == "unknown" and .usb.devices == []' <<<"$output"
         run status::collect
         [ "$status" -eq 0 ]
-        status::validate_document <<<"$output"
+        status::_validate_cache status <<<"$output"
         jq -e '(.usb.available | not) and .controls.usb.state == "unknown" and .usb.devices == []' <<<"$output"
     done
     [ ! -e "$BATS_TEST_TMPDIR/duplicate" ]
@@ -513,7 +513,7 @@ usb_fixture() {
     USB_SNAPSHOT=$(jq '.available=false' <<<"$USB_SNAPSHOT")
     run status::collect_usb
     [ "$status" -eq 0 ]
-    status::validate_usb_document <<<"$output"
+    status::_validate_cache usb <<<"$output"
     jq -e '.usb.available == false and .usb.state == "unknown" and .usb.pending == null and (.usb.devices | length == 0)' <<<"$output"
     USB_SNAPSHOT=$(jq '.available=true | .devices=[]' <<<"$USB_SNAPSHOT")
     run status::collect_usb
@@ -580,11 +580,11 @@ usb_fixture() {
     usb_fixture
     local document
     document=$(cat "$STATUS_DIRECTORY/usb.json")
-    run status::validate_usb_document <<<"$(jq '.usb.devices += .usb.devices | .usb.pending = 2' <<<"$document")"
+    run status::_validate_cache usb <<<"$(jq '.usb.devices += .usb.devices | .usb.pending = 2' <<<"$document")"
     [ "$status" -ne 0 ]
-    run status::validate_usb_document <<<"$(jq '.usb.pending = 0' <<<"$document")"
+    run status::_validate_cache usb <<<"$(jq '.usb.pending = 0' <<<"$document")"
     [ "$status" -ne 0 ]
-    run status::validate_usb_document <<<"$(jq '.usb.available = false' <<<"$document")"
+    run status::_validate_cache usb <<<"$(jq '.usb.available = false' <<<"$document")"
     [ "$status" -ne 0 ]
 }
 
@@ -594,11 +594,11 @@ usb_fixture() {
     }
     run status::collect_usb
     [ "$status" -eq 0 ]
-    status::validate_usb_document <<<"$output"
+    status::_validate_cache usb <<<"$output"
     jq -e '.usb.action == "resume" and .usb.pending == null and (.usb.available | not)' <<<"$output"
     run status::collect
     [ "$status" -eq 0 ]
-    status::validate_document <<<"$output"
+    status::_validate_cache status <<<"$output"
     jq -e '.usb.pending == null and .controls.usb.pending == null and (.usb.available | not)' <<<"$output"
 }
 

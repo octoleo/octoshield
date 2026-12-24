@@ -51,19 +51,6 @@ notify::changes() {
 
 # Only an unlocked, active, local session may offer a path to approval. The
 # notification never contains an approve action and never invokes pkexec.
-notify::unlocked() {
-    local session=${XDG_SESSION_ID:-} report key value user='' active='' remote='' locked=''
-    if [[ -z $session ]]; then
-        session=$(timeout 3s loginctl show-user "$UID" --property=Display --value 2>/dev/null) || return 1
-    fi
-    [[ $session =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || return 1
-    report=$(timeout 3s loginctl show-session "$session" --property=User --property=Active --property=Remote --property=LockedHint 2>/dev/null) || return 1
-    while IFS='=' read -r key value; do
-        case "$key" in User) user=$value ;; Active) active=$value ;; Remote) remote=$value ;; LockedHint) locked=$value ;; esac
-    done <<<"$report"
-    [[ $user == "$UID" && $active == yes && $remote == no && $locked == no ]]
-}
-
 notify::open_message() (
     local action
     if [[ ! -x /usr/bin/octoshield-gtk ]]; then
@@ -72,7 +59,7 @@ notify::open_message() (
     fi
     action=$(timeout --kill-after=1s 20s notify-send --app-name=OctoShield --icon=security-high --urgency=normal \
         --expire-time=15000 --action='open=Open OctoShield' --wait "OctoShield: $1" "$2") || return 0
-    if [[ $action == open ]] && notify::unlocked; then
+    if [[ $action == open ]] && status::unlocked; then
         /usr/bin/octoshield-gtk --review "${3:-usb}" ${4:+"$4"} >/dev/null 2>&1 &
     fi
 )
@@ -180,7 +167,7 @@ notify::status_changes() {
 notify::poll_status() {
     local status_current
     if status_current=$(status::read 2>/dev/null); then
-        if notify::unlocked; then
+        if status::unlocked; then
             if ((status_unavailable)); then
                 notify::message 'Live status resumed' 'OctoShield can verify protection status again.' || :
             fi
@@ -191,7 +178,7 @@ notify::poll_status() {
             fi
             status_unavailable=0
         fi
-    elif ((status_unavailable == 0)) && notify::unlocked; then
+    elif ((status_unavailable == 0)) && status::unlocked; then
         notify::message 'Live status unavailable' 'OctoShield cannot verify current protection. Existing firewall and USB enforcement are independent of the status collector.' || :
         status_unavailable=1
     fi
