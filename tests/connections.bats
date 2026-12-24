@@ -86,7 +86,10 @@ setup() {
                     shift 2
                 done
                 ;;
-            '--wait 30 connection up uuid '*) printf 'reconnect %s\n' "$*" >>"$CALLS" ;;
+            '--wait 30 connection up uuid '*)
+                printf 'reconnect %s\n' "$*" >>"$CALLS"
+                if [[ ${ACTIVATE:-no} == yes ]]; then jq '.[0].interface="wlan0"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"; fi
+                ;;
             'general reload conf') : ;;
             *)
                 printf 'Unexpected nmcli: %s\n' "$*" >&2
@@ -379,4 +382,138 @@ setup() {
     [ "$(cat "$NET")" = "$current" ]
     [ -e "$CORE_STATE/profiles/controls/network.json" ]
     run ! grep -q '^nmcli ' "$CALLS"
+}
+
+privacy_fixture() {
+    local document
+    document=$(profiles::_read)
+    profiles::_save "$(jq '.active.network="office" | .results.network={status:"applied",message:"test"}' <<<"$document")"
+    jq '.[1].interface="" | .[1].name="Offline cable"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    connections::set "$SECOND" autoconnect false
+    jq '.[1].autoconnect="yes"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+}
+
+@test 'offline autoconnect drift remains actionable when active resolver evidence is unavailable' {
+    privacy_fixture
+    RESOLVED_LLMNR=unknown
+    local details token
+    details=$(connections::list)
+    jq -e --arg id "$SECOND" '.profile=="office" and .connections[0].runtime.state=="unknown"
+        and .connections[0].runtime.llmnr=="0" and (.connections[0].runtime.reconnect|not)
+        and .connections[1].expected.autoconnect=="no" and .connections[1].active==false
+        and any(.findings[]; .uuid==$id and .field=="autoconnect" and .expected=="Off" and .saved=="On")' <<<"$details"
+    token=$(jq -er '.connections[1].token' <<<"$details")
+    : >"$CALLS"
+    connections::dispatch save "$SECOND" "$token" true keep keep
+    jq -e --arg id "$SECOND" '.profiles.office.network.connections[$id].autoconnect==true' "$CORE_STATE/profiles/state.json"
+    connections::list | jq -e '.findings==[] and .connections[0].runtime.state=="unknown"'
+    run ! grep -qE '^(nmcli|reconnect) ' "$CALLS"
+    profile_controls::conflict network
+}
+
+@test 'one review changes two fields and restores only the selected difference' {
+    privacy_fixture
+    jq '.[0].mdns="2"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    local token
+    token=$(connections::list | jq -er '.connections[1].token')
+    core::confirm() { printf 'confirm\n' >>"$CALLS"; }
+    : >"$CALLS"
+    connections::dispatch save "$SECOND" "$token" false true keep
+    [ "$(grep -c '^confirm' "$CALLS")" -eq 1 ]
+    [ "$(grep -c '^nmcli ' "$CALLS")" -eq 1 ]
+    jq -e '.[1].autoconnect=="no" and .[1].mdns=="2" and .[1].llmnr=="2" and .[0].mdns=="2" and .[0].llmnr=="0"' "$NET"
+    connections::list | jq -e --arg id "$UUID" '(.findings|length)==1 and .findings[0].uuid==$id and .findings[0].field=="discovery"'
+    run ! profile_controls::conflict network
+    run ! grep -q '^reconnect ' "$CALLS"
+}
+
+@test 'removed added and shared changes are distinct and never expose configuration contents' {
+    connections::set "$UUID" autoconnect false
+    jq '.[1].uuid="33333333-3333-3333-3333-333333333333"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    mkdir -p "$PROFILE_ETC/NetworkManager/conf.d"
+    printf 'PRIVATE_CONTENT\n' >"$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf"
+    run connections::list
+    [ "$status" -eq 0 ]
+    jq -e --arg id "$SECOND" 'any(.findings[]; .uuid==$id and .field=="removed") and any(.findings[]; .field=="added") and any(.findings[]; .field=="shared")' <<<"$output"
+    [[ $output != *PRIVATE_CONTENT* ]]
+}
+
+@test 'identity and active connection are checked before and after a batch review' {
+    local token
+    token=$(connections::list | jq -er '.connections[0].token')
+    run ! connections::dispatch save "$SECOND" "$token" false keep keep
+    run ! connections::validate save "$UUID" "$token" keep keep keep
+    run ! connections::validate save "$UUID" "$token" no true stable
+    run ! connections::validate save "$UUID" "$token" true false 'stable;id'
+    run ! connections::validate save "$UUID" bad true false keep
+    core::confirm() { jq '.[0].interface=""' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"; }
+    run connections::dispatch save "$UUID" "$token" false true keep
+    [ "$status" -ne 0 ]
+    [[ $output == *'changed during review'* ]]
+    [ ! -s "$CALLS" ]
+    run ! connections::dispatch save "$UUID" "$token" false true keep
+    [ ! -s "$CALLS" ]
+}
+
+@test 'reconnect only activates a verified pending change and connect requires an offline entry' {
+    local token
+    token=$(connections::list | jq -er '.connections[0].token')
+    run ! connections::dispatch connect "$UUID" "$token"
+    run ! connections::dispatch reconnect "$UUID" "$token"
+    APPLIED_LLMNR=2
+    token=$(connections::list | jq -er '.connections[0]|select(.runtime.reconnect==true)|.token')
+    connections::dispatch reconnect "$UUID" "$token"
+    grep -q 'ifname wlan0' "$CALLS"
+    jq '.[0].interface=""' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    token=$(connections::list | jq -er '.connections[0].token')
+    run ! connections::dispatch reconnect "$UUID" "$token"
+    ACTIVATE=yes connections::dispatch connect "$UUID" "$token"
+    jq -e '.[0].interface=="wlan0"' "$NET"
+}
+
+@test 'stale profile and removed targets cannot retarget a reviewed edit' {
+    local token document
+    token=$(connections::list | jq -er '.connections[0].token')
+    document=$(profiles::_read)
+    profiles::_save "$(jq '.active.network="office"' <<<"$document")"
+    run ! connections::dispatch save "$UUID" "$token" false keep keep
+    token=$(connections::list | jq -er '.connections[0].token')
+    core::confirm() { jq 'del(.[0])' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"; }
+    run ! connections::dispatch save "$UUID" "$token" false keep keep
+    run ! connections::dispatch save "$UUID" "$token" false keep keep
+    [ ! -s "$CALLS" ]
+    jq -e --arg id "$SECOND" 'length==1 and .[0].uuid==$id and .[0].autoconnect=="yes"' "$NET"
+}
+
+@test 'mixed and inherited discovery are preserved by unrelated Wi-Fi address edits' {
+    local token
+    jq '.[0].llmnr="-1" | .[0].mdns="0"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    token=$(connections::list | jq -er '.connections[0]|select(.runtime.state=="unknown" and (.runtime.reconnect|not))|.token')
+    connections::dispatch save "$UUID" "$token" keep keep permanent
+    jq -e '.[0].llmnr=="-1" and .[0].mdns=="0" and .[0].mac=="permanent"' "$NET"
+    run ! grep -qE '^nmcli .*connection\.(llmnr|mdns)' "$CALLS"
+    token=$(connections::list | jq -er '.connections[1].token')
+    run ! connections::dispatch save "$SECOND" "$token" keep keep permanent
+    run ! grep -q '^reconnect ' "$CALLS"
+}
+
+@test 'a failed restore leaves the original external difference outstanding' {
+    privacy_fixture
+    local token
+    token=$(connections::list | jq -er '.connections[1].token')
+    FAIL=ignored
+    run ! connections::dispatch save "$SECOND" "$token" false keep keep
+    run ! profile_controls::conflict network
+    connections::list | jq -e --arg id "$SECOND" 'any(.findings[]; .uuid==$id and .field=="autoconnect" and .expected=="Off" and .saved=="On")'
+}
+
+@test 'acknowledging a managed difference does not save a new preference' {
+    privacy_fixture
+    local token
+    token=$(connections::list | jq -er '.connections[1].token')
+    connections::reconcile
+    profile_controls::conflict network
+    run ! connections::dispatch save "$SECOND" "$token" true keep keep
+    connections::list | jq -e --arg id "$SECOND" 'any(.findings[]; .uuid==$id and .field=="autoconnect" and .expected=="Off" and .saved=="On" and .recorded=="On")'
+    jq -e --arg id "$SECOND" '.profiles.office.network.connections[$id].autoconnect==false' "$CORE_STATE/profiles/state.json"
 }

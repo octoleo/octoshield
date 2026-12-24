@@ -15,7 +15,10 @@ access::valid_ports() {
 }
 access::_valid_permission() {
     [[ $# -eq 6 ]] && access::valid_ports "$1" && [[ $2 == tcp || $2 == udp ]] &&
-        profiles::valid_source "$3" && profiles::valid_interface "$4" || return 1
+        profiles::valid_source "$3" && profiles::valid_interface "${4%%@*}" || return 1
+    if [[ $4 == *@* ]]; then
+        [[ ${4%%@*} != any && $3 != any ]] && office::valid_uuid "${4#*@}" || return 1
+    fi
     if [[ $5 == keep ]]; then [[ $6 == update ]]; else [[ $5 =~ ^(0|[1-9][0-9]{0,4})$ ]] && ((10#$5 <= 10080)); fi
 }
 access::validate() {
@@ -30,6 +33,22 @@ access::validate() {
     esac
 }
 access::mutates() { [[ ${1-} != list ]]; }
+
+# The UUID protects selection during review. UFW enforces only the stored
+# subnet and interface, which can recur on another network after approval.
+access::_selected_network() {
+    local uuid=$1 interface=$2 source=$3 active row
+    [[ -n $uuid ]] || return 0
+    if active=$(connections::_active) && row=$(connections::_connection "$uuid" "$active") &&
+        jq -e --arg uuid "$uuid" --arg interface "$interface" --arg source "$source" '
+          .active_known and .active and .lan_candidate and .uuid==$uuid and .interface==$interface
+          and (.subnets|index($source)!=null)' <<<"$row" >/dev/null &&
+        active=$(connections::_active) && grep -Fxq "$uuid:$interface" <<<"$active"; then
+        return 0
+    fi
+    core::die 'The selected connection, interface or subnet changed or could not be verified. Refresh and select the network again.'
+    return 1
+}
 
 access::default_profile() {
     profiles::state | jq -er 'if .active.firewall!="unmanaged" then .active.firewall
@@ -87,7 +106,10 @@ access::_assessment() {
                 elif [[ $result == failed || $result == applying || $active == unmanaged ]]; then
                     reason=incomplete
                     summary='The previous firewall change did not complete. Review and apply the selected firewall profile here, or restore the original firewall settings. This is a saved result, not a running operation.'
-                elif [[ $result == pending || $narrowed == true || $(jq -r .desired <<<"$saved") != "$desired" ]]; then
+                elif [[ $narrowed == true ]]; then
+                    reason=pending
+                    summary='Temporary access ended early. A reload or reboot can remove temporary rules. Review and apply the saved profile only to reactivate unexpired permissions at their original deadlines.'
+                elif [[ $result == pending || $(jq -r .desired <<<"$saved") != "$desired" ]]; then
                     reason=pending
                     summary='This firewall profile has saved changes awaiting Apply, or needs reapplication after reviewed recovery. Apply it before adding or editing permissions. You can revoke verified active permissions separately.'
                 elif [[ $(jq -r .state <<<"$observed") != active ]]; then
@@ -118,7 +140,7 @@ access::_assessment() {
 # families independently, without changing the profile or accepting drift.
 access::_live_policy() {
     local profile=$1 document=$2 saved=$3 current=$4 policy
-    jq -e --arg p "$profile" '.active.firewall==$p and .results.firewall.status=="applied"' <<<"$document" >/dev/null || return 1
+    jq -e --arg p "$profile" '.active.firewall==$p and (.results.firewall.status|IN("applied","pending"))' <<<"$document" >/dev/null || return 1
     policy=$(jq -ce '.policy' <<<"$saved") || return 1
     [[ $(profile_controls::_hash <<<"$policy") == "$(jq -er .desired <<<"$saved")" ]] || return 1
     jq -c --arg p "$profile" --argjson policy "$policy" '.profiles[$p].firewall=$policy' <<<"$document" | profiles::_validate_document || return 1
@@ -160,7 +182,7 @@ access::list() {
        elif $assessment.recovery.reason|IN("pending","unmanaged","different-profile") then "pending" else "unknown" end) as $state |
       ($live.rules | permissions("active")) as $verified |
       ($doc.profiles[$p].firewall.rules | permissions($state)) as $saved |
-      {kind:"access",profile:$p,assigned_profile:$active,managed:($active!="unmanaged"),state:$state,
+      {kind:"access",profile:$p,assigned_profile:$active,managed:($active!="unmanaged"),state:$state,checked_at:$now,
        ready:$assessment.ready,summary:$assessment.summary,recovery:$assessment.recovery,
        rules:($verified + ($saved | map(. as $row | select(all($verified[];del(.state)!=($row|del(.state)))))))}'
 }
@@ -231,7 +253,14 @@ access::_withdraw() {
         profile_firewall::temporary_apply "$selected" delete || return 1
     fi
     current=$(profile_controls::snapshot firewall) || return 5
-    profile_controls::_firewall_verified "$remaining" || return 5
+    if ! profile_controls::_firewall_verified "$remaining" 2>/dev/null; then
+        # UFW may reload while deleting a persistent grant. Accept only a
+        # verified permanent-only result. Leave timed drafts for explicit Apply.
+        jq -e '.rules[0].expires_at==0' <<<"$selected" >/dev/null || return 5
+        remaining=$(jq -ce 'select(any(.rules[];.expires_at>0))|.rules|=map(select(.expires_at==0))' <<<"$remaining") || return 5
+        profile_controls::_firewall_verified "$remaining" || return 5
+        core::log 'Temporary permissions ended early. Review and apply the saved profile to reactivate unexpired permissions at their original deadlines.'
+    fi
     [[ $(profile_controls::snapshot firewall) == "$current" && $(profile_controls::_read firewall) == "$saved" ]] || return 5
     expected=$(profile_controls::_hash <<<"$current") || return 1
     desired=$(profile_controls::_hash <<<"$remaining") || return 1
@@ -242,7 +271,7 @@ access::_withdraw() {
 
 access::revoke() {
     CORE_PARTIAL=false
-    local profile=$1 identifier=$2 before saved current policy selected remaining draft directory now result
+    local profile=$1 identifier=$2 before saved current policy selected remaining draft directory now result previous
     controls::local_console || return 1
     before=$(profiles::state) || return 1
     if ! saved=$(profile_controls::_read firewall) || ! current=$(profile_controls::snapshot firewall) ||
@@ -253,25 +282,26 @@ access::revoke() {
     now=$(date +%s) || return 1
     selected=$(jq -ce --arg id "$identifier" --argjson now "$now" '.rules|=map(select((.group//.id)==$id)) |
         select((.rules|length)>0 and (.rules[0].expires_at==0 or .rules[0].expires_at>$now))' <<<"$policy") || {
-        core::die 'This permission is no longer active. Inspect the firewall before choosing another permission.'
+        core::die 'Closure unconfirmed. This permission is no longer active. Inspect the firewall before choosing another permission.'
         return 1
     }
     remaining=$(jq -c --arg id "$identifier" '.rules|=map(select((.group//.id)!=$id))' <<<"$policy") || return 1
     draft=$(jq -c --arg p "$profile" --argjson selected "$selected" '.profiles[$p].firewall.rules -= $selected.rules' <<<"$before") || return 1
-    core::log "Revoke in the $profile firewall profile. Pending edits will not be applied. Established connections may continue."
+    core::log "Revoke in the $profile firewall profile. Pending edits will not be applied. This removes only the listed permissions for new connections. Other grants and established sessions may continue."
     jq -r '.rules[]|"  Remove \(.protocol)/\(.port) from \(.source) on \(.interface), " +
         (if .expires_at==0 then "permanent" else "expires "+(.expires_at|todateiso8601) end)' <<<"$selected" || return 1
     core::confirm 'Remove only these firewall permissions now?' || return 1
     directory=$(profile_controls::_directory) || return 1
     core::backup "$directory/firewall.json" && core::backup "$CORE_STATE/profiles/state.json" || return 1
     if [[ $(profiles::state) != "$before" || $(profile_controls::_read firewall) != "$saved" || $(profile_controls::snapshot firewall) != "$current" ]]; then
-        core::die 'The firewall or profile changed during review. No permission was removed. Inspect the firewall again.'
+        core::die 'Closure unconfirmed. The firewall or profile changed during review. No permission was removed. Inspect the firewall again.'
         return 1
     fi
+    previous=$(jq -er .results.firewall.status <<<"$before") || return 1
     profiles::_result firewall applying 'Withdrawing the reviewed firewall permission and verifying remaining access.' || return 1
     CORE_PARTIAL=true
     if access::_withdraw "$profile" "$selected" "$remaining" "$saved" &&
-        profiles::_save "$draft" && profiles::_result firewall applied 'The selected permission was removed. Remaining live rules were verified.' "$profile"; then
+        profiles::_save "$draft" && profiles::_result firewall "$previous" 'The selected permission was removed. Remaining live rules were verified.' "$profile"; then
         core::record "ACCESS revoke $profile $identifier" || return 1
         access::list "$profile"
     else
@@ -285,7 +315,7 @@ access::revoke() {
 access::change() {
     CORE_PARTIAL=false
     local operation=$1 profile=$2 identifier='' ports='' protocol='' source='' interface='' minutes=0
-    local before active candidate snapshot current now expiry=0 observation native remove_id=''
+    local before active candidate snapshot current now expiry=0 observation uuid='' remove_id=''
     shift 2
     case "$operation" in
         allow) ports=$1 protocol=$2 source=$3 interface=$4 minutes=$5 ;;
@@ -293,6 +323,11 @@ access::change() {
         *) return 1 ;;
     esac
     controls::local_console || return 1
+    if [[ $interface == *@* ]]; then
+        uuid=${interface#*@}
+        interface=${interface%%@*}
+        access::_selected_network "$uuid" "$interface" "$source" || return 1
+    fi
     before=$(profiles::state) || return 1
     active=$(jq -r .active.firewall <<<"$before") || return 1
     access::_ready "$profile" "$active" "$before" || return 1
@@ -302,6 +337,8 @@ access::change() {
             return 1
         }
         remove_id=$identifier
+        core::log "Replace this permission in the $profile firewall profile:"
+        profiles::_review_rules "$(jq -c --arg p "$profile" --arg id "$remove_id" '.profiles[$p].firewall|.rules|=map(select((.group//.id)==$id))' <<<"$before")" || return 1
         # Old standalone rules gain a group when edited to several ports.
         [[ $identifier != r* ]] || identifier=''
         if [[ $minutes == keep ]]; then
@@ -319,27 +356,26 @@ access::change() {
     candidate=$(access::_candidate "$before" "$profile" "$identifier" "$ports" "$protocol" "$source" "$interface" "$expiry" "$now" "${remove_id:-$identifier}") || return 1
     profile_controls::_expiry_ready "$(jq -c --arg p "$profile" '.profiles[$p].firewall' <<<"$candidate")" || return 1
     snapshot=$(profile_controls::snapshot firewall) || return 1
-    if [[ $active == unmanaged ]]; then
-        native=$(LC_ALL=C ufw status numbered) || return 1
-        [[ ${#native} -le 262144 ]] || return 1
-        core::log 'Adopting this firewall replaces its current UFW exceptions with the reviewed profile. A private baseline is retained for Restore. Current native rules:'
-        printf '%s\n' "$native"
-    fi
     core::log "Review $operation in firewall profile $profile. The following complete permission set will be applied; unrelated profile settings are unchanged."
-    jq -r --arg p "$profile" '.profiles[$p].firewall.rules[]|"  \(.protocol)/\(.port) from \(.source), interface \(.interface), " + (if .expires_at==0 then "permanent" else "temporary" end)' <<<"$candidate"
+    profiles::_review_rules "$(jq -c --arg p "$profile" --arg id "$identifier" '.profiles[$p].firewall|.rules|=map(select((.group//.id)!=$id))' <<<"$candidate")" || return 1
     if [[ $minutes == keep ]]; then
         if ((expiry > 0)); then
             core::log "Keep the existing expiry at $(date -u --date="@$expiry" +%FT%TZ)."
         else
             core::log 'Keep this permission permanent.'
         fi
+    elif ((minutes > 0)); then
+        core::log "Allow for $minutes minutes from approval. Reload or reboot can end access early."
     else
-        core::log "Duration: $minutes minutes (0 means permanent)."
+        core::log 'Keep this permission in the profile until removed.'
     fi
     core::log "Selected permission: $protocol ports $ports from $source on $interface. This scopes host UFW input. Docker published ports need their own review."
+    [[ -z $uuid ]] || core::log "Selected connection $uuid will be checked again. Disconnecting does not end this permission."
     [[ $source != any ]] || core::log 'Any source allows incoming connections from every network that can reach this host.'
     core::log 'A subnet and interface do not authenticate a network. Another network can reuse the same subnet. Revoke the permission before changing networks.'
     core::confirm "Apply this reviewed firewall permission change now? Existing connections are not forcibly disconnected. On failure OctoShield will attempt to restore the previous policy." || return 1
+    # A slow backup or NetworkManager check must not extend the grant.
+    now=$(date +%s) || return 1
     core::backup "$CORE_STATE/profiles/state.json" || return 1
     core::backup "$(profile_controls::_directory)/firewall.json" || return 1
     current=$(profiles::state) || return 1
@@ -347,8 +383,7 @@ access::change() {
         core::die 'The firewall or profile changed during review. Nothing was applied; refresh and review again.'
         return 1
     fi
-    # Start the grant at activation, after the user has completed review.
-    now=$(date +%s) || return 1
+    access::_selected_network "$uuid" "$interface" "$source" || return 1
     if [[ $minutes == keep ]]; then
         ((expiry == 0 || expiry > now)) || {
             core::die 'The permission expired during review. Choose a new duration to reactivate it.'
@@ -366,7 +401,7 @@ access::change() {
     fi
     if profile_controls::apply firewall "$profile" && profiles::_result firewall applied 'Reviewed firewall permissions applied.' "$profile"; then
         observation=$(profile_controls::verify firewall) || observation='{}'
-        if jq -e '.state=="active"' <<<"$observation" >/dev/null; then
+        if jq -e '.state=="active"' <<<"$observation" >/dev/null && access::_selected_network "$uuid" "$interface" "$source"; then
             core::record "ACCESS $operation $profile $identifier" || return 1
             access::list "$profile"
             return

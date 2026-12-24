@@ -141,8 +141,20 @@ profile_controls::_network_read() {
         connections::_run nmcli "$@"
     else nmcli "$@"; fi
 }
+profile_controls::_network_config() {
+    local config content mode
+    config='{"exists":false,"content":"","mode":"644"}'
+    if [[ -e $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf || -L $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf ]]; then
+        [[ -f $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf && ! -L $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf ]] || return 1
+        [[ $(stat -c %s "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf") -le 65536 ]] || return 1
+        content=$(cat "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf") || return 1
+        mode=$(stat -c %a "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf") || return 1
+        config=$(jq -cn --arg content "$content" --arg mode "$mode" '{exists:true,content:$content,mode:$mode}') || return 1
+    fi
+    printf '%s\n' "$config"
+}
 profile_controls::_network_snapshot() {
-    local listing uuid type autoconnect llmnr mdns mac object config content mode result='[]'
+    local listing uuid type autoconnect llmnr mdns mac object config result='[]'
     local CONNECTIONS_DEADLINE=${CONNECTIONS_DEADLINE:-0}
     ((CONNECTIONS_DEADLINE > 0)) || CONNECTIONS_DEADLINE=$((SECONDS + 30))
     listing=$(profile_controls::_network_read --terse --fields UUID,TYPE connection show) || return 1
@@ -162,14 +174,7 @@ profile_controls::_network_snapshot() {
         object=$(jq -cn --arg uuid "$uuid" --arg type "$type" --arg autoconnect "$autoconnect" --arg llmnr "$llmnr" --arg mdns "$mdns" --arg mac "$mac" '{uuid:$uuid,type:$type,autoconnect:$autoconnect,llmnr:$llmnr,mdns:$mdns,mac:$mac}') || return 1
         result=$(jq -c --argjson item "$object" '.+[$item]|sort_by(.uuid)' <<<"$result") || return 1
     done <<<"$listing"
-    config='{"exists":false,"content":"","mode":"644"}'
-    if [[ -e $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf || -L $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf ]]; then
-        [[ -f $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf && ! -L $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf ]] || return 1
-        [[ $(stat -c %s "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf") -le 65536 ]] || return 1
-        content=$(cat "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf") || return 1
-        mode=$(stat -c %a "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf") || return 1
-        config=$(jq -cn --arg content "$content" --arg mode "$mode" '{exists:true,content:$content,mode:$mode}') || return 1
-    fi
+    config=$(profile_controls::_network_config) || return 1
     jq -cn --argjson connections "$result" --argjson config "$config" '{connections:$connections,config:$config}'
 }
 profile_controls::_units() {
@@ -201,21 +206,56 @@ profile_controls::snapshot() {
         *) return 1 ;;
     esac
 }
+# The editor and verifier use the same effective choices. A profile's general
+# automatic connection switch applies only to Wi-Fi. Preserve explicit false.
+profile_controls::_network_expected() {
+    jq -ce --argjson config "$2" --argjson baseline "$3" '
+      .connections | map(. as $c | ($config.connections[.uuid]//{}) as $override |
+        (if $override|has("discovery") then $override.discovery else $config.discovery end) as $discovery |
+        (.type=="wifi" or .type=="802-11-wireless") as $wireless |
+        {key:.uuid, value:(
+          {llmnr:(if $discovery then "2" else "0" end)} | .mdns=.llmnr |
+          if $wireless then .mac=($override.mac//"stable") else . end |
+          if $override|has("autoconnect") then .autoconnect=(if $override.autoconnect then "yes" else "no" end)
+          elif $wireless then .autoconnect=(if $config.autoconnect then
+              ([$baseline.before.connections[]|select(.uuid==$c.uuid)|.autoconnect][0]//"no") else "no" end)
+          else . end
+        )}) | from_entries' <<<"$1"
+}
+
+# Return only supported comparison fields. The shared file can contain private
+# information, so record whether it changed without returning its contents.
+profile_controls::_network_differences() {
+    jq -cn --argjson previous "$1" --argjson current "$2" --argjson policy "${3:-null}" '
+        def display($key):
+          if $key=="discovery" then
+            if .llmnr=="0" and .mdns=="0" then "Off" elif .llmnr=="2" and .mdns=="2" then "On"
+            else "mDNS \(.mdns), LLMNR \(.llmnr)" end
+          elif $key=="autoconnect" then (if .autoconnect=="yes" then "On" elif .autoconnect=="no" then "Off" else "Unknown" end)
+          elif $key=="mac" then (if .mac=="stable" then "Stable" elif .mac=="permanent" then "Permanent" else (.mac//"") end)
+          else .type end;
+        ($previous.connections|INDEX(.uuid)) as $old |
+        ($current.connections|INDEX(.uuid)) as $new |
+        [ (($old+$new)|keys[]) as $uuid |
+          if $old[$uuid]==null then {uuid:$uuid,field:"added",expected:"Absent",saved:"Present"}
+          elif $new[$uuid]==null then (select($current.incomplete!=true)|{uuid:$uuid,field:"removed",expected:"Present",saved:"Absent"})
+          else ["type","autoconnect","discovery","mac"][] as $field |
+            ($old[$uuid]|display($field)) as $recorded |
+            ($old[$uuid]+$policy[$uuid]|display($field)) as $expected |
+            ($new[$uuid]|display($field)) as $saved |
+            select($recorded!=$saved or $expected!=$saved) |
+            {uuid:$uuid,field:$field,expected:$expected,saved:$saved,recorded:$recorded} end
+        ] + (if $previous.config!=$current.config then
+            [{uuid:"",field:"shared",expected:"Recorded configuration",saved:"Changed configuration"}] else [] end)'
+}
+
 profile_controls::_network_changes() {
-    local previous=$1 current=$2 line changes
-    changes=$(jq -nr --argjson previous "$previous" --argjson current "$current" '
-        ($previous.connections|map({key:.uuid,value:.})|from_entries) as $old |
-        ($current.connections|map({key:.uuid,value:.})|from_entries) as $new |
-        (($old+$new)|keys[]) as $uuid |
-        if $old[$uuid]==null then "Connection \($uuid): added"
-        elif $new[$uuid]==null then "Connection \($uuid): removed"
-        else ["type","autoconnect","llmnr","mdns","mac"][] as $key |
-            select($old[$uuid][$key]!=$new[$uuid][$key]) |
-            "Connection \($uuid): \($key) \($old[$uuid][$key]|tojson) -> \($new[$uuid][$key]|tojson)" end') || return 1
+    local line changes differences
+    differences=$(profile_controls::_network_differences "$1" "$2") || return 1
+    changes=$(jq -r '.[] |
+      if .field=="shared" then "NetworkManager global OctoShield configuration changed (content, presence or permissions). Inspect /etc/NetworkManager/conf.d/90-octoshield.conf before accepting."
+      else "Connection \(.uuid): \(.field) \(.expected|tojson) -> \(.saved|tojson)" end' <<<"$differences") || return 1
     while IFS= read -r line; do [[ -z $line ]] || core::log "$line" || return 1; done <<<"$changes"
-    if [[ $(jq -c .config <<<"$previous") != "$(jq -c .config <<<"$current")" ]]; then
-        core::log 'NetworkManager global OctoShield configuration changed (content, presence or permissions). Inspect /etc/NetworkManager/conf.d/90-octoshield.conf before accepting.' || return 1
-    fi
 }
 profile_controls::conflict() {
     local control=$1 saved current expected file snapshot
@@ -268,6 +308,45 @@ profile_controls::_record_actual() {
     saved=$(jq -c --arg expected "$(profile_controls::_hash <<<"$current")" --argjson observed "$current" '.expected=$expected|.observed=$observed' <<<"$saved") || return 1
     profile_controls::_write "$control" "$saved"
 }
+# Inactive UFW hides saved rules. Inspect its files and both live families
+# before offering a replacement, then repeat the guard before mutation.
+profile_controls::_firewall_replacement() {
+    local defaults="$PROFILE_ETC/default/ufw" file snapshot rules blocked preview
+    local -a files=()
+    profile_controls::_firewall_trusted_path "$defaults" && profile_firewall::defaults "$defaults" review || return 1
+    for file in "$PROFILE_ETC/ufw/user.rules" "$PROFILE_ETC/ufw/user6.rules"; do
+        [[ -e $file || -L $file ]] || continue
+        profile_controls::_firewall_trusted_path "$file" || return 1
+        files+=("$file")
+    done
+    snapshot=$(profile_controls::_firewall_snapshot) || return 1
+    rules=$(jq -er '.ipv4,.ipv6' <<<"$snapshot") || return 1
+    # Only incoming grants may be replaced. UFW also ships dormant helper
+    # chains for rate limits. A jump to one is a restriction, its mere
+    # definition is not.
+    blocked=$(awk '
+        $1==":OUTPUT" && $2!="ACCEPT" {print; exit}
+        $1=="###" && $2=="tuple" && $3=="###" && $4!="allow" {print; exit}
+        $1~/^-(A|I)$/ && $2~/^ufw6?-user-(input|output|forward)$/ {
+          if ($2!~/^ufw6?-user-input$/ || $(NF-1)!="-j" || $NF!="ACCEPT") {print; exit}
+        }' - "${files[@]}" <<<"$rules") || return 1
+    if [[ -n $blocked ]]; then
+        blocked=$(LC_ALL=C sed -n l <<<"${blocked:0:512}") || return 1
+        core::die "Review this administrator restriction or unsupported rule in UFW. OctoShield cannot safely replace it: $blocked"
+        return 1
+    fi
+    [[ ${1-} == review ]] || return 0
+    preview=$(awk '/^[[:space:]]*(IPV6|DEFAULT_(INPUT|OUTPUT|FORWARD)_POLICY)[[:space:]]*=/ ||
+      $2~/^ufw6?-user-input$/ {print}' "$defaults" "${files[@]}") || return 1
+    preview=$(printf '%s\n%s\n' "$(jq -r .status <<<"$snapshot")" "$preview" | LC_ALL=C sed -n l) || return 1
+    if ((${#preview} > 65536)); then
+        core::die 'The current UFW rules exceed the safe review limit. Inspect the firewall manually before switching.'
+        return 1
+    fi
+    core::log 'Current UFW status, defaults and saved input grants to replace:'
+    printf '%s\n' "$preview" >&2
+}
+
 profile_controls::preflight() {
     local control=$1 profile=$2 config=${3-} command value
     [[ -n $config ]] || config=$(profiles::get "$profile" "$control") || return 1
@@ -282,9 +361,10 @@ profile_controls::preflight() {
             for command in ufw iptables ip6tables iptables-save ip6tables-save; do command -v "$command" >/dev/null 2>&1 || return 1; done
             [[ -f $PROFILE_ETC/default/ufw && -d $PROFILE_ETC/ufw ]] || return 1
             profile_controls::_standard_ufw_hooks || return 1
+            profile_controls::_firewall_replacement review || return 1
             profile_controls::_expiry_ready "$config" || return 1
             core::log 'Multicast discovery (mDNS/SSDP) requires explicit firewall exceptions in every profile; essential DHCP, ICMP and established connections remain available.'
-            core::log 'Firewall: replace UFW exceptions with this profile, deny unsolicited incoming/forwarded traffic and allow outgoing IPv4/IPv6. The pre-profile UFW policy is saved for explicit restoration. Existing established connections are not terminated.'
+            core::log 'Replace UFW exceptions with this profile, deny unsolicited incoming and forwarded traffic and allow outgoing IPv4/IPv6. The original UFW policy is retained for restoration. Established connections may continue. Review Docker forwarding separately.'
             [[ -n ${3-} ]] || profiles::_review_rules "$config" || return 1
             ;;
         network)
@@ -368,12 +448,12 @@ profile_controls::_firewall_apply() {
     fi
 }
 profile_controls::_network_apply() {
-    local profile=$1 config before snapshot uuid type original_autoconnect autoconnect discovery override mac
+    local profile=$1 config before snapshot policy uuid discovery autoconnect mac
+    local -a args
     config=$(profiles::get "$profile" network) || return 1
     before=$(profile_controls::_read network) || return 1
     snapshot=$(profile_controls::_network_snapshot) || return 1
-    autoconnect=$(jq -r .autoconnect <<<"$config") || return 1
-    discovery=$(jq -r 'if .discovery then "2" else "0" end' <<<"$config") || return 1
+    policy=$(profile_controls::_network_expected "$snapshot" "$config" "$before") || return 1
     core::backup "$PROFILE_ETC/NetworkManager/system-connections" || return 1
     core::backup "$PROFILE_RUN/NetworkManager/system-connections" || return 1
     core::write_file "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" 0644 <<'CONFIG' || return 1
@@ -386,30 +466,15 @@ wifi.cloned-mac-address=stable
 connection.llmnr=0
 connection.mdns=0
 CONFIG
-    while IFS=$'\t' read -r uuid type; do
+    while IFS=$'\t' read -r uuid discovery autoconnect mac; do
         [[ -n $uuid ]] || continue
-        override=$(jq -c --arg uuid "$uuid" '.connections[$uuid]//{}' <<<"$config") || return 1
-        # jq's // treats false as absent; explicit false must override true.
-        discovery=$(jq -r --argjson config "$config" 'if (if has("discovery") then .discovery else $config.discovery end) then "2" else "0" end' <<<"$override") || return 1
-        nmcli connection modify uuid "$uuid" connection.llmnr "$discovery" connection.mdns "$discovery" || return 1
-        case "$type" in
-            wifi | 802-11-wireless)
-                original_autoconnect=$(jq -r --arg uuid "$uuid" '[.before.connections[]|select(.uuid==$uuid)|.autoconnect][0]//"no"' <<<"$before") || return 1
-                [[ $autoconnect == true ]] || original_autoconnect=no
-                original_autoconnect=$(jq -r --arg original "$original_autoconnect" 'if has("autoconnect") then (if .autoconnect then "yes" else "no" end) else $original end' <<<"$override") || return 1
-                mac=$(jq -r '.mac//"stable"' <<<"$override") || return 1
-                nmcli connection modify uuid "$uuid" connection.autoconnect "$original_autoconnect" 802-11-wireless.cloned-mac-address "$mac" || return 1
-                ;;
-            *)
-                if jq -e 'has("autoconnect")' <<<"$override" >/dev/null; then
-                    original_autoconnect=$(jq -r 'if .autoconnect then "yes" else "no" end' <<<"$override") || return 1
-                    nmcli connection modify uuid "$uuid" connection.autoconnect "$original_autoconnect" || return 1
-                fi
-                ;;
-        esac
-    done < <(jq -r '.connections[]|[.uuid,.type]|@tsv' <<<"$snapshot")
+        args=(connection.llmnr "$discovery" connection.mdns "$discovery")
+        [[ $autoconnect == - ]] || args+=(connection.autoconnect "$autoconnect")
+        [[ $mac == - ]] || args+=(802-11-wireless.cloned-mac-address "$mac")
+        nmcli connection modify uuid "$uuid" "${args[@]}" || return 1
+    done < <(jq -r 'to_entries[] | [.key,.value.llmnr,(.value.autoconnect//"-"),(.value.mac//"-")]|@tsv' <<<"$policy")
     nmcli general reload conf || return 1
-    core::log 'Saved network settings changed. Reconnect manually to apply discovery/MAC settings to active connections.'
+    core::log 'Saved network settings changed. Check Connection privacy for any active discovery or address changes awaiting activation.'
 }
 profile_controls::_unit_restore() {
     local unit=$1 enabled=$2 active=$3
@@ -478,6 +543,7 @@ profile_controls::_services_apply() {
 profile_controls::apply() {
     local control=$1 profile=$2 success=0 value current
     profile_controls::conflict "$control" || return 1
+    [[ $control != firewall ]] || profile_controls::_firewall_replacement || return 1
     profile_controls::_capture "$control" || return 1
     case "$control" in
         firewall) profile_controls::_firewall_apply "$profile" && success=1 ;;
@@ -556,7 +622,10 @@ profile_controls::_restore_native() {
             }
             core::log 'Review the original firewall state, recorded input rules and retained configuration below. Non-printing characters are escaped.' || return 1
             printf '%s\n' "$preview" || return 1
-            core::log 'Restore reinstates these saved UFW settings and exceptions. If the original state was inactive, UFW will be disabled. Other protection areas and unrelated container forwarding rules are not restored.' || return 1
+            core::log 'Restore reinstates these saved UFW settings and exceptions. Other protection areas and unrelated container forwarding rules are not restored.' || return 1
+            if [[ $(jq -r .status <<<"$before") == 'Status: inactive' ]]; then
+                core::log 'Warning: UFW will be disabled because the original firewall was inactive. Services may become reachable from other devices.'
+            fi
             # A declined review is distinct from a failed native restoration;
             # callers preserve the existing result for this no-change outcome.
             core::confirm 'Restore this displayed original firewall state and saved exceptions?' || return 3
@@ -805,14 +874,8 @@ profile_controls::_satisfies() {
             else jq -e 'all(.units[]; .enabled!="enabled" and .enabled!="enabled-runtime" and .active!="active")' <<<"$current" >/dev/null; fi
             ;;
         network)
-            jq -e --argjson config "$config" --argjson baseline "$baseline" '
-              all(.connections[]; . as $connection|($config.connections[.uuid]//{}) as $override|
-                (if $override|has("discovery") then $override.discovery else $config.discovery end) as $discovery|
-                .llmnr==(if $discovery then "2" else "0" end) and .mdns==(if $discovery then "2" else "0" end)
-                and (if .type=="wifi" or .type=="802-11-wireless" then
-                  .mac==($override.mac//"stable") and .autoconnect==(if $override|has("autoconnect") then (if $override.autoconnect then "yes" else "no" end) elif $config.autoconnect then ([$baseline.before.connections[]|select(.uuid==$connection.uuid)|.autoconnect][0]//"no") else "no" end)
-                elif $override|has("autoconnect") then .autoconnect==(if $override.autoconnect then "yes" else "no" end)
-                else true end))' <<<"$current" >/dev/null
+            policy=$(profile_controls::_network_expected "$current" "$config" "$baseline") || return 1
+            jq -e --argjson policy "$policy" 'all(.connections[]; .==(.+$policy[.uuid]))' <<<"$current" >/dev/null
             ;;
         services)
             profile_controls::_required_services "$config" "$current" || return 1

@@ -869,3 +869,42 @@ RULES
     jq -e '."cups.service".enabled=="masked" and ."cups.service".active=="inactive"' "$UNITS"
     profiles::dispatch show office | jq -e '.original.services.printing=="enabled, active" and .services.printing=="disabled"'
 }
+
+@test 'adoption refuses restrictive defaults and administrator rules even when UFW is inactive' {
+    sed -i 's/DEFAULT_OUTPUT_POLICY="ACCEPT"/DEFAULT_OUTPUT_POLICY="DROP"/' "$PROFILE_ETC/default/ufw"
+    run profile_controls::apply firewall conference
+    [ "$status" -ne 0 ]
+    [[ $output == *'outgoing'* ]]
+    grep -qx 'DEFAULT_OUTPUT_POLICY="DROP"' "$PROFILE_ETC/default/ufw"
+    sed -i 's/DEFAULT_OUTPUT_POLICY="DROP"/DEFAULT_OUTPUT_POLICY="ACCEPT"/' "$PROFILE_ETC/default/ufw"
+    for rule in '### tuple ### deny tcp 23 ::/0 any ::/0 in' \
+        '-A ufw-user-input -p tcp --dport 23 -j DROP' '-A ufw6-user-input -p tcp --dport 23 -j REJECT' \
+        '-A ufw-user-input -p tcp --dport 22 -j ufw-user-limit' '-A ufw-user-output -p udp -j DROP' '-A ufw6-user-forward -j ACCEPT'; do
+        printf '%s\n' "$rule" >"$PROFILE_ETC/ufw/user6.rules"
+        run profile_controls::apply firewall conference
+        [ "$status" -ne 0 ]
+        [[ $output == *'administrator'* ]]
+        grep -qxF -- "$rule" "$PROFILE_ETC/ufw/user6.rules"
+    done
+    run grep -E '^ufw (default|--force|reload)' "$CALLS"
+    [ "$status" -eq 1 ]
+    [ ! -e "$(profile_controls::_directory)/firewall.json" ]
+}
+
+@test 'preflight reviews existing defaults and grants but stops on live restrictions' {
+    make_vendor_hooks
+    iptables() { :; }
+    ip6tables() { :; }
+    printf '%s\n' '### tuple ### allow tcp 9000 0.0.0.0/0 any 0.0.0.0/0 in' \
+        '-A ufw-user-input -p tcp --dport 9000 -j ACCEPT' '-A ufw-user-limit -j REJECT' >"$PROFILE_ETC/ufw/user.rules"
+    iptables-save() { fixture_native_policy 4 | sed '/COMMIT/i -A FORWARD -j DOCKER-USER'; }
+    run profile_controls::preflight firewall conference
+    [ "$status" -eq 0 ]
+    [[ $output == *'DEFAULT_OUTPUT_POLICY'* && $output == *'--dport 9000'* ]]
+    ip6tables-save() { fixture_native_policy 6 | sed '/COMMIT/i -A ufw6-user-input -p tcp --dport 23 -j DROP'; }
+    run profile_controls::preflight firewall conference
+    [ "$status" -ne 0 ]
+    [[ $output == *'administrator'* && $output == *'--dport 23 -j DROP'* ]]
+    run grep -E '^ufw (default|--force|reload)' "$CALLS"
+    [ "$status" -eq 1 ]
+}
