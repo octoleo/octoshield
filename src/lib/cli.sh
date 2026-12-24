@@ -20,10 +20,10 @@ Usage: octoshield [COMMAND]
   status --json             Read the verified, freshness-checked status snapshot
   inspect                   Refresh the verified status with administrator access
   profile                   Open the guided profile manager (Whiptail)
-  profile list|show NAME    List profiles or inspect one profile
-  profile create NAME BASE [preferences] Copy with review, or preferences only
+  profile list | profile show NAME  List profiles or inspect one profile
+  profile create NAME BASE [preferences] Copy with permissions or use preferences only
   profile save NAME OLD NEW Review and save a complete preference edit
-  profile delete NAME      Delete an unused custom profile
+  profile delete NAME       Delete an unused custom profile
   profile apply NAME [CONTROL] Switch all protections, or override one
   profile restore [CONTROL] Restore saved original settings
   profile set NAME KEY VALUE Change a profile setting
@@ -55,9 +55,14 @@ Usage: octoshield [COMMAND]
   containers plan ID        Inspect a localhost binding plan as JSON
   containers localize ID TOKEN Apply a reviewed plan as your normal user
   updates check             Check official releases and show upgrade instructions
-  apply CONTROL             firewall|network|services|updates|apparmor|usb|monitor
-  desktop apply|restore     Configure or restore this user's GNOME settings
+  apply CONTROL             firewall|network|services use the Conference preset
+                            updates|apparmor|usb|monitor use their own controls
+  desktop apply|restore|status  Configure, restore or inspect GNOME settings
+  usb                       Review connected and remembered devices
   usb list                  List USB devices and authorization state
+  usb devices               Read the current attachment tokens as JSON
+  usb approve ID TOKEN PROFILE once|profile
+  usb revoke ID TOKEN PROFILE block|forget
   usb allow ID [--permanent] Allow once, or remember for the current USB profile
   usb block ID              Block a device
   usb forget ID             Forget this device in the current USB profile and block it
@@ -71,9 +76,9 @@ Usage: octoshield [COMMAND]
   office                    Guided, narrowly scoped office access changes
   office firewall PORT CIDR Allow one TCP port from a trusted IPv4 subnet
   office network UUID       Enable autoconnect for one saved network
-  office service UNIT       Restore one supported service
+  office service UNIT       Enable and start one supported service
   password                  Change your password using the system passwd tool
-  backups                   List private system configuration snapshots
+  backups [--json]          List private snapshots or recent Activity records
   backup-show ID            Read a private transaction's action history
   repair                    Review and repair known retired OctoShield settings
   recovery                  Show recovery instructions
@@ -97,7 +102,14 @@ cli::installed_command() {
 }
 
 cli::system() {
-    core::require_local || return 1
+    # Command substitution captures a menu inventory on stdout. Require the
+    # same local terminal on stdin and stderr for these read-only calls.
+    case "$1 ${2-}" in
+        'profile list' | 'profile show' | 'access list' | 'connections list' | 'diagnostics show' | 'usb devices' | 'usb saved' | 'backups --json')
+            if [[ -t 1 ]]; then core::require_local || return 1; else core::require_local >&2 || return 1; fi
+            ;;
+        *) core::require_local || return 1 ;;
+    esac
     # Compatibility route: menus choose actions before acquiring their locks.
     if [[ $1 == office-system ]]; then
         cli::office_system
@@ -111,7 +123,7 @@ cli::system() {
             return 1
         }
         # Expire the caller's cached timestamp for device authorization.
-        if [[ ${1:-} == usb && ${2:-} == allow ]]; then
+        if [[ $1 == usb && (${2:-} == allow || ${2:-} == approve) ]]; then
             sudo -k -- "$launcher" "$@"
         else
             sudo -- "$launcher" "$@"
@@ -119,22 +131,22 @@ cli::system() {
         return $?
     fi
     core::supported_os || return 1
-    if [[ $1 != office-system ]]; then api::validate "$@" || return 2; fi
-    if [[ $1 == office-system ]] || api::mutates "$@"; then
-        core::timeout_program >/dev/null || return 1
-        core::begin "$*" || return 1
+    if [[ $# == 2 && $1 == backups && $2 == --json ]]; then
+        api::activity
+        return
     fi
+    api::validate "$@" || return 2
+    if ! api::mutates "$@"; then
+        api::dispatch "$@"
+        return
+    fi
+    core::timeout_program >/dev/null || return 1
+    core::begin "$*" || return 1
     local result=0
-    case "$1" in
-        office-system) cli::office_system || result=$? ;;
-        *) api::dispatch "$@" || result=$? ;;
-    esac
-    if [[ $1 == office-system ]] || api::mutates "$@"; then
-        if declare -F status::refresh >/dev/null; then
-            core::refresh_status full >/dev/null 2>&1 || core::log 'Live status refresh failed or timed out; the background collector will retry.'
-        fi
+    api::dispatch "$@" || result=$?
+    if declare -F status::refresh >/dev/null; then
+        core::refresh_status full >/dev/null 2>&1 || core::log 'Live status refresh failed or timed out; the background collector will retry.'
     fi
-    if [[ $1 != office-system ]] && ! api::mutates "$@"; then return "$result"; fi
     core::finish_change "$result"
 }
 
@@ -200,16 +212,16 @@ cli::setup() {
             choice=$(whiptail --title 'OctoShield — laptop security' --menu \
                 'Select a protection or adjustment. Each system change is reviewed before applying.' 24 88 15 \
                 status 'Inspect current security and listening ports' \
-                profiles 'Switch and configure Conference, Office, Home or custom profiles' \
+                profiles 'Switch and edit presets or custom profiles' \
                 access 'Allow web/SSH access, edit or revoke permissions' \
                 connections 'Manage named network connections and privacy' \
                 diagnostics 'Explain findings and show their configuration sources' \
                 containers 'Bind Docker Compose service ports to localhost' \
                 updates-check 'Check for a new OctoShield release' \
-                firewall 'Block unsolicited inbound Wi-Fi/Ethernet traffic' \
+                firewall 'Apply Conference to the firewall only' \
                 usb 'Enroll trusted USB devices and block unknown devices' \
-                network 'Limit automatic connections and network discovery' \
-                services 'Disable selected listening and Bluetooth services' \
+                network 'Apply Conference to network privacy only' \
+                services 'Apply Conference to services only' \
                 desktop 'Lock GNOME promptly and disable media automount' \
                 desktop-restore 'Restore your saved GNOME settings' \
                 updates 'Enable automatic security updates' \
@@ -220,14 +232,14 @@ cli::setup() {
                 monitor-status 'Inspect monitoring and notifications' \
                 monitor-logs 'Read the collector log' \
                 monitor-off 'Disable the system event collector' \
-                devices 'Review/authorize a blocked USB device' \
-                backups 'List saved transactions and read action history' \
+                devices 'Review connected and remembered USB devices' \
+                backups 'Review recent private Activity records' \
                 repair 'Review and repair known retired OctoShield settings' \
                 office 'Allow selected office access without a global reset' \
                 password 'Change your user password' \
                 recovery 'Read recovery and backup instructions' 3>&1 1>&2 2>&3) || return 0
         else
-            printf '\nChoices: status profiles access connections diagnostics containers updates-check firewall usb network services desktop desktop-restore updates apparmor\nmonitor monitor-status monitor-logs monitor-off notifications notifications-off devices backups repair office password recovery quit\n> '
+            printf '\nFirewall, network and services shortcuts apply Conference to that control only.\nChoices: status profiles access connections diagnostics containers updates-check firewall usb network services desktop desktop-restore updates apparmor\nmonitor monitor-status monitor-logs monitor-off notifications notifications-off devices backups repair office password recovery quit\n> '
             IFS= read -r choice || return 0
         fi
         result=0
@@ -266,32 +278,55 @@ cli::setup() {
 }
 
 cli::devices() {
-    cli::system usb list || return 1
-    local id action
-    printf '\nReview the device above. Enter its numeric ID (empty cancels): '
-    IFS= read -r id || return 1
-    [[ -n $id ]] || return 0
-    [[ $id =~ ^[0-9]+$ ]] || {
-        core::die 'Use a numeric device ID.'
-        return 1
-    }
-    printf 'Action: 1) Allow until unplug/restart/profile switch  2) Remember for current USB profile  3) Block  4) Forget and block\n> '
+    local inventory choices device action profile token id
+    core::require_local || return 1
+    printf '\n1) Connected devices\n2) Remembered approvals, including unplugged devices\n3) Set up or resume USB protection\nChoice (empty returns): '
     IFS= read -r action || return 1
     case "$action" in
-        1) cli::system usb allow "$id" ;;
-        2) cli::system usb allow "$id" --permanent ;;
-        3) cli::system usb block "$id" ;;
-        4) cli::system usb forget "$id" ;;
-        *) return 1 ;;
+        '') return 0 ;;
+        1)
+            inventory=$(cli::system usb devices) || {
+                core::die 'Cannot inspect connected devices. Check USB protection or resume setup.'
+                return 1
+            }
+            choices=$(jq -c 'map(.label += " · \(.functions) · port \(.port) · \(.state) · \(.profile)" +
+                (if .remembered then " (remembered)" elif .state=="allowed" then " (temporary)" else "" end))' <<<"$inventory") || return 1
+            device=$(cli::select_item 'Connected device' "$choices") || return 0
+            id=$(jq -er .id <<<"$device") || return 1
+            token=$(jq -er .token <<<"$device") || return 1
+            profile=$(jq -er .profile <<<"$device") || return 1
+            printf '1) Allow until unplug, restart or profile switch\n2) Remember in %s\n3) Block now, retain saved approval\n4) Forget and block\nEnter leaves the device unchanged. Choice: ' "$profile"
+            IFS= read -r action || return 1
+            case "$action" in
+                '') return 0 ;;
+                1) cli::system usb approve "$id" "$token" "$profile" once ;;
+                2) cli::system usb approve "$id" "$token" "$profile" profile ;;
+                3) cli::system usb revoke "$id" "$token" "$profile" block ;;
+                4) cli::system usb revoke "$id" "$token" "$profile" forget ;;
+                *) return 2 ;;
+            esac
+            ;;
+        2)
+            inventory=$(cli::system usb saved) || return 1
+            profile=$(jq -er .profile <<<"$inventory") || return 1
+            choices=$(jq -c '.saved|map(.label=(if .label=="" then .vendor_product else .label end)
+                +" · "+.functions+" · port "+.port+(if .connected then " · connected" else " · unplugged" end))' <<<"$inventory") || return 1
+            device=$(cli::select_item "Forget approval in $profile" "$choices") || return 0
+            token=$(jq -er .token <<<"$device") || return 1
+            cli::system usb forget-saved "$token" "$profile"
+            ;;
+        3) cli::system apply usb ;;
+        *) return 2 ;;
     esac
 }
 
 cli::backup_menu() {
-    local identifier
-    cli::system backups || return 1
-    printf '\nTransaction ID to inspect (empty returns): '
-    IFS= read -r identifier || return 1
-    [[ -n $identifier ]] || return 0
+    local document choices selected identifier
+    document=$(cli::system backups --json) || return 1
+    if jq -e .incomplete <<<"$document" >/dev/null; then core::log 'Only recent verified records are shown.'; fi
+    choices=$(jq -c '.records|map({id,label:(.id[:8]+" "+.id[9:15]+" UTC · "+.action+" · "+.outcome)})' <<<"$document") || return 1
+    selected=$(cli::select_item 'Activity record (a log alone cannot restore settings)' "$choices") || return 0
+    identifier=$(jq -er .id <<<"$selected") || return 1
     api::valid_backup_id "$identifier" || return 2
     cli::system backup-show "$identifier"
 }
@@ -307,14 +342,21 @@ cli::password() {
 
 cli::office_system() {
     local choice
-    printf '\n1) Manage firewall access\n2) Manage connection privacy\n3) Restore selected disabled service\nChoice: '
+    printf '\n1) Manage firewall access\n2) Manage connection privacy\n3) Enable and start a service (firewall access is separate)\nChoice: '
     IFS= read -r choice || return 1
     case "$choice" in
         1) cli::access_menu ;;
         2) cli::connections_menu ;;
         3)
-            printf 'Service (ssh.service, avahi-daemon.service, bluetooth.service, cups.service): '
+            printf '1) SSH   2) Local discovery   3) Bluetooth   4) Printing\nChoice or unit name (empty returns): '
             IFS= read -r choice || return 1
+            case "$choice" in
+                '') return 0 ;;
+                1) choice=ssh.service ;;
+                2) choice=avahi-daemon.service ;;
+                3) choice=bluetooth.service ;;
+                4) choice=cups.service ;;
+            esac
             office::valid_service "$choice" || return 2
             cli::system office service "$choice"
             ;;
@@ -354,8 +396,10 @@ cli::access_menu() {
     jq '.summary' <<<"$document" | cli::safe_text || return 1
     jq '.recovery.observed.summary//"Native inspection unavailable."' <<<"$document" | cli::safe_text || return 1
     jq '.recovery.message//"No earlier operation details are available."' <<<"$document" | cli::safe_text || return 1
-    jq -r '.rules[]|"  \(.label) — \(.state), from \(.source), interface \(.interface)"' <<<"$document"
-    printf '\n1) Allow a service\n2) Edit a permission\n3) Revoke a permission\n4) Inspect current firewall\n5) Review and apply selected firewall profile\n6) Restore original firewall settings\n7) Review external firewall changes\n8) Inspect last firewall change\nChoice (empty returns): '
+    document=$(jq -c '.rules |= map(.label += (" · "+(.protocol//"")+" "+(.ports//"")+" · "+.state+", from "+.source+" on "+.interface+" · "+
+        (if .expires_at == 0 then "until revoked" else try (.expires_at|todateiso8601) catch "expiry unavailable" end)))' <<<"$document") || return 1
+    jq -c '.rules[].label' <<<"$document" | cli::safe_text || return 1
+    printf '\n1) Allow a service\n2) Edit a permission\n3) Stop sharing (new connections only)\n4) Inspect current firewall\n5) Review and apply selected firewall profile\n6) Restore original firewall settings\n7) Review external firewall changes\n8) Inspect last firewall change\nChoice (empty returns): '
     IFS= read -r action || return 1
     [[ -n $action ]] || return 0
     case "$action" in
@@ -394,8 +438,7 @@ cli::access_menu() {
     case "$action" in
         1) action=allow ;;
         2 | 3)
-            choices=$(jq -c --arg action "$action" '[.rules[] | select($action!="3" or .state=="active") |
-              .label += (" — "+.state+", "+.source+", "+.interface)]' <<<"$document") || return 1
+            choices=$(jq -c --arg action "$action" '[.rules[] | select($action!="3" or .state=="active")]' <<<"$document") || return 1
             jq -e 'length>0' <<<"$choices" >/dev/null || {
                 core::die 'No matching permission is available. Inspect the firewall before retrying.'
                 return 1
@@ -413,6 +456,7 @@ cli::access_menu() {
     printf '\n1) Web server — HTTP + HTTPS (TCP 80,443)\n2) Incoming SSH (TCP 22)\n3) Custom ports\nService: '
     IFS= read -r selected || return 1
     case "$selected" in
+        '') return 0 ;;
         1) ports=80,443 ;;
         2) ports=22 ;;
         3)
@@ -426,7 +470,9 @@ cli::access_menu() {
     printf '\nWho may connect?\n1) Devices on a selected local network\n2) A specific address or subnet\n3) Any source (all reachable networks)\nScope: '
     IFS= read -r scope || return 1
     case "$scope" in
+        '') return 0 ;;
         1)
+            printf 'The subnet and interface may recur elsewhere. Stop sharing before switching networks.\n'
             networks=$(cli::system connections list) || return 1
             choices=$(jq -c '[.connections[]|select(.active and .lan_candidate and .uuid) as $c|.subnets[]|{source:.,interface:($c.interface+"@"+$c.uuid),label:($c.name+" · "+$c.interface+" · "+.)}]' <<<"$networks") || return 1
             selected=$(cli::select_item 'Network and address family' "$choices") || return 0
@@ -435,6 +481,7 @@ cli::access_menu() {
         2)
             printf 'Source IPv4/IPv6 address or CIDR: '
             IFS= read -r source || return 1
+            [[ $source != any ]] || return 2
             printf 'Incoming interface (or any): '
             IFS= read -r interface || return 1
             ;;
@@ -457,34 +504,60 @@ cli::access_menu() {
 }
 
 cli::connections_menu() {
-    local document choices selected uuid action value
+    local document choices selected uuid action token field value activation
+    local -a edits=() fields=('Automatic connection (1 on, 2 off)' 'Local discovery (1 on, 2 off)')
     core::require_local || return 1
     document=$(cli::system connections list) || return 1
-    choices=$(jq -c '[.connections[]|. + {label:(.name+" · "+.type+" · "+(if .active then .interface else "disconnected" end))}]' <<<"$document") || return 1
-    selected=$(cli::select_item 'Connection' "$choices") || return 0
+    jq -c '"Network profile: "+.profile,
+        (if .incomplete then "Some connections or active settings could not be inspected." else empty end),
+        (.connections as $rows | .findings[]? as $f |
+          (if $f.uuid=="" then "Shared NetworkManager settings" else (first($rows[]|select(.uuid==$f.uuid)|.name)//$f.uuid) end)
+          +" · "+$f.field+" · expected "+$f.expected+", saved "+$f.saved)' <<<"$document" | cli::safe_text || return 1
+    choices=$(jq -c '(.findings//[]|map(.uuid)) as $affected |
+        (.connections|sort_by(.uuid as $id|($affected|index($id))==null)|map(.label=(.name+" · "+.type+" · "+
+            (if .active then .interface elif .active_known then "offline" else "active status unknown" end)))) +
+        [{label:"Review external changes to tracking only"}]' <<<"$document") || return 1
+    selected=$(cli::select_item 'Network or review action' "$choices") || return 0
+    if ! jq -e 'has("uuid")' <<<"$selected" >/dev/null; then
+        cli::system connections reconcile
+        return
+    fi
     uuid=$(jq -er .uuid <<<"$selected") || return 1
-    jq -r '["Automatic connection: "+.autoconnect,"Discovery: mDNS "+.mdns+", LLMNR "+.llmnr,"MAC choice: "+.mac,.runtime.summary][]|gsub("[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f]";" ")' <<<"$selected" || return 1
-    printf '\n1) Automatic connection\n2) Local discovery\n3) Wi-Fi MAC choice\n4) Reconnect now\n5) Review external network changes\nChoice (empty returns): '
+    token=$(jq -er .token <<<"$selected") || return 1
+    jq -c '"Automatic connection: "+.autoconnect,"Discovery: mDNS "+.mdns+", LLMNR "+.llmnr,
+        (if .type=="wifi" or .type=="802-11-wireless" then "MAC choice: "+.mac else empty end),
+        .runtime.summary' <<<"$selected" | cli::safe_text || return 1
+    activation=$(jq -r 'if .active_known and .active==false then "connect" elif .active and .runtime.reconnect then "reconnect" else "" end' <<<"$selected") || return 1
+    printf '\n1) Edit saved choices together\n'
+    if [[ -n $activation ]]; then printf '2) %s now\n' "${activation^}"; fi
+    printf 'Choice (empty returns): '
     IFS= read -r action || return 1
     case "$action" in
         '') return 0 ;;
-        1 | 2)
-            printf '1) Enabled\n2) Disabled\nChoice: '
-            IFS= read -r value || return 1
-            case "$value" in 1) value=true ;; 2) value=false ;; *) return 2 ;; esac
-            if [[ $action == 1 ]]; then action=autoconnect; else action=discovery; fi
-            cli::system connections set "$uuid" "$action" "$value"
+        1) ;;
+        2)
+            [[ -n $activation ]] || return 2
+            cli::system connections "$activation" "$uuid" "$token"
+            return
             ;;
-        3)
-            printf '1) Stable private address\n2) Hardware address (registered networks)\nChoice: '
-            IFS= read -r value || return 1
-            case "$value" in 1) value=stable ;; 2) value=permanent ;; *) return 2 ;; esac
-            cli::system connections set "$uuid" mac "$value"
-            ;;
-        4) cli::system connections reconnect "$uuid" ;;
-        5) cli::system connections reconcile ;;
         *) return 2 ;;
     esac
+    if jq -e '.type=="wifi" or .type=="802-11-wireless"' <<<"$selected" >/dev/null; then fields+=('Wi-Fi MAC (1 stable, 2 hardware)'); fi
+    printf 'Choose a value to save it. Enter leaves a field unchanged. Type q to cancel.\n'
+    for field in "${fields[@]}"; do
+        printf '%s: ' "$field"
+        IFS= read -r value || return 1
+        case "$value" in
+            q) return 0 ;;
+            '') edits+=(keep) ;;
+            1) edits+=(true) ;;
+            2) edits+=(false) ;;
+            *) return 2 ;;
+        esac
+    done
+    case ${edits[2]-} in true) edits[2]=stable ;; false) edits[2]=permanent ;; esac
+    [[ ${edits[0]}${edits[1]}${edits[2]:-keep} != keepkeepkeep ]] || return 0
+    cli::system connections save "$uuid" "$token" "${edits[0]}" "${edits[1]}" "${edits[2]:-keep}"
 }
 
 cli::diagnostics_menu() {
@@ -608,15 +681,12 @@ cli::main() {
             "desktop::$1"
             ;;
         usb)
-            case "${1:-}" in
-                list | devices | saved) [[ $# -eq 1 ]] || return 2 ;;
-                forget-saved) [[ $# -eq 3 && $2 =~ ^[a-f0-9]{64}$ ]] && profiles::valid_name "$3" || return 2 ;;
-                enroll) [[ $# -eq 2 ]] && profiles::valid_name "$2" || return 2 ;;
-                allow) [[ ($# -eq 2 || ($# -eq 3 && $3 == --permanent)) && $2 =~ ^[0-9]+$ ]] || return 2 ;;
-                block | forget) [[ $# -eq 2 && $2 =~ ^[0-9]+$ ]] || return 2 ;;
-                *) return 2 ;;
-            esac
-            cli::system usb "$@"
+            if (($# == 0)); then
+                cli::devices
+            else
+                api::validate usb "$@" || return 2
+                cli::system usb "$@"
+            fi
             ;;
         monitor)
             [[ $# -eq 1 ]] || return 2
@@ -645,7 +715,7 @@ cli::main() {
             cli::office_system
             ;;
         backups | backup-show)
-            api::validate "$command" "$@" || return 2
+            if [[ $command != backups || $# != 1 || $1 != --json ]]; then api::validate "$command" "$@" || return 2; fi
             cli::system "$command" "$@"
             ;;
         user-api) user_api::main "$@" ;;
