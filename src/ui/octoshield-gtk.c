@@ -291,13 +291,12 @@ struct App {
     GtkListBox *access_saved;
     GtkWidget *access_pending;
     GtkWidget *access_recovery;
-    GtkExpander *access_form;
+    GtkToggleButton *access_toggle;
     GtkLabel *access_stamp;
     gint64 access_observed_at;
     GtkLabel *access_summary;
     GtkLabel *access_editing;
     GtkButton *access_submit;
-    GtkLabel *access_recovery_summary;
     GtkLabel *access_recovery_detail;
     GtkButton *access_inspect;
     GtkButton *access_apply;
@@ -1013,7 +1012,7 @@ static void operation_maybe_finish(Operation *operation)
     gboolean changed_container = operation->container_change;
     if (!success) {
         app->private_refresh = 0;
-        if (operation->inspection == ACCESS_INSPECTION) access_invalidate(app, "Firewall inspection failed. Read the operation details and inspect again before making changes.");
+        if (operation->inspection == ACCESS_INSPECTION) access_invalidate(app, "Could not check the firewall. Refresh to retry.");
         if (operation->inspection == CONNECTIONS_INSPECTION) gtk_label_set_text(app->privacy_summary, "Connection inspection failed. Read the operation details and refresh to retry.");
         if (operation->inspection == DIAGNOSTICS_INSPECTION) gtk_label_set_text(app->diagnostics_summary, "Inspection failed. Read the operation details; no conclusion was established.");
     }
@@ -1116,7 +1115,7 @@ static void operation_maybe_finish(Operation *operation)
     maybe_prompt_usb(app);
     if (changed_firewall) {
         if (changed_access && success) access_cancel_edit(NULL, app);
-        access_invalidate(app, "Inspecting the current firewall after this operation. Your permission draft is retained; recovery never submits it.");
+        access_invalidate(app, "Checking the firewall…");
         app->private_refresh |= ACCESS_INSPECTION;
     }
     if (changed_connection) {
@@ -1267,9 +1266,8 @@ static void launch_request(Request *request)
         operation->structured_data = operation->inspection != PROFILE_INSPECTION && operation->inspection != RELEASE_INSPECTION;
     }
     if (operation->inspection == ACCESS_INSPECTION) {
-        access_invalidate(app, "Inspecting the recorded assignment, current firewall and recovery options…");
+        access_invalidate(app, "Checking firewall permissions…");
         access_clear_rules(app);
-        gtk_label_set_text(app->access_summary, "Inspecting saved and active permissions…");
     }
     if (operation->inspection == CONNECTIONS_INSPECTION) {
         app->connections_loaded = FALSE;
@@ -1408,7 +1406,6 @@ static void clear_private_state(App *app)
     access_cancel_edit(NULL, app);
     access_clear_rules(app);
     access_invalidate(app, "Inspect the firewall to see its current state.");
-    gtk_label_set_text(app->access_summary, "Refresh to inspect current permissions.");
     gtk_text_buffer_set_text(app->access_failure_log, "", 0);
     gtk_expander_set_expanded(app->access_failure, FALSE);
     gtk_widget_set_visible(GTK_WIDGET(app->access_failure), FALSE);
@@ -2729,7 +2726,7 @@ static void update_catalog(App *app, JsonArray *catalog)
             gtk_string_list_append(model, "Selected profile is no longer available");
             selected_index = ids->len;
             app->access_profile_invalid = TRUE;
-            access_invalidate(app, "The selected profile is no longer available. Choose a profile and inspect it; your permission draft is retained.");
+            access_invalidate(app, "Profile unavailable. Choose another profile.");
         }
         if (selected_index == GTK_INVALID_LIST_POSITION) {
             gtk_string_list_append(model, "Choose a profile…");
@@ -3229,7 +3226,7 @@ static void render_status(App *app, JsonObject *root)
             app->access_syncing = FALSE;
             app->access_profile_initialized = TRUE;
         }
-        access_invalidate(app, "The recorded firewall assignment changed. Inspect the current firewall before changing permissions; your selected profile and draft are retained.");
+        access_invalidate(app, "Firewall assignment changed. Refresh before editing.");
     }
     /* The selected destination is retained for a scoped retry. Older caches
      * only had "active", which could also name an unfinished destination. */
@@ -3419,8 +3416,7 @@ static void handle_data_log(App *app, const char *text)
     g_autoptr(JsonParser) parser = json_parser_new();
     if (!json_parser_load_from_data(parser, text, -1, NULL)) return;
     JsonNode *node = json_parser_get_root(parser);
-    if (node == NULL) return;
-    if (!JSON_NODE_HOLDS_OBJECT(node)) return;
+    if (node == NULL || !JSON_NODE_HOLDS_OBJECT(node)) return;
     JsonObject *root = json_node_get_object(node);
     const char *kind = string_member(root, "kind", "");
     if (app->operation->inspection == ACTIVITY_INSPECTION && g_str_equal(kind, "activity")) {
@@ -4093,21 +4089,16 @@ static void access_update_actions(App *app, gboolean enabled)
     gtk_widget_set_sensitive(GTK_WIDGET(app->access_rules), enabled && current);
     gtk_widget_set_sensitive(GTK_WIDGET(app->access_saved), enabled && current);
     gboolean ready = current && app->access_ready;
-    gtk_widget_set_visible(app->access_recovery, !ready);
+    gtk_widget_set_visible(app->access_recovery, current && !ready);
     gtk_widget_set_sensitive(GTK_WIDGET(app->access_submit), enabled && ready);
-    if (app->access_apply != NULL) {
-        const char *profile = selected_profile(app, app->access_profile);
-        g_autofree gchar *label = g_strdup_printf("Review and apply %s…", profile != NULL ? profile : "profile");
-        gtk_button_set_label(app->access_apply, label);
-        gtk_widget_set_sensitive(GTK_WIDGET(app->access_apply), enabled && current && app->access_can_apply);
-        gtk_widget_set_sensitive(GTK_WIDGET(app->access_restore), enabled && current && app->access_can_restore);
-        gtk_widget_set_sensitive(GTK_WIDGET(app->access_reconcile), enabled && current && app->access_can_reconcile);
-        gtk_widget_set_visible(GTK_WIDGET(app->access_reconcile), current && app->access_can_reconcile);
-        gtk_widget_set_visible(gtk_widget_get_parent(GTK_WIDGET(app->access_reconcile)), current && app->access_can_reconcile);
-        gboolean transaction = current && app->access_transaction != NULL && *app->access_transaction != '\0';
-        gtk_widget_set_visible(GTK_WIDGET(app->access_last_change), transaction);
-        gtk_widget_set_visible(gtk_widget_get_parent(GTK_WIDGET(app->access_last_change)), transaction);
-        gtk_widget_set_sensitive(GTK_WIDGET(app->access_last_change), enabled && transaction);
+    gboolean transaction = current && app->access_transaction && *app->access_transaction;
+    GtkButton *buttons[] = {app->access_apply, app->access_restore, app->access_reconcile, app->access_last_change};
+    gboolean available[] = {app->access_can_apply, app->access_can_restore, app->access_can_reconcile, transaction};
+    for (guint i = 0; i < G_N_ELEMENTS(buttons); i++) {
+        GtkWidget *button = GTK_WIDGET(buttons[i]);
+        gtk_widget_set_sensitive(button, enabled && current && available[i]);
+        gtk_widget_set_visible(button, current && available[i]);
+        gtk_widget_set_visible(gtk_widget_get_parent(button), current && available[i]);
     }
 }
 
@@ -4153,8 +4144,8 @@ static void access_invalidate(App *app, const char *message)
     g_clear_pointer(&app->access_inspected_profile, g_free);
     g_clear_pointer(&app->access_transaction, g_free);
     access_refresh_stamp(app);
-    if (app->access_recovery_summary != NULL) gtk_label_set_text(app->access_recovery_summary, "Firewall state needs inspection");
-    if (app->access_recovery_detail != NULL) gtk_label_set_text(app->access_recovery_detail, message);
+    if (app->access_summary) gtk_label_set_text(app->access_summary, message);
+    if (app->access_recovery_detail) gtk_label_set_text(app->access_recovery_detail, "");
     update_actions(app);
 }
 
@@ -4510,10 +4501,10 @@ static void access_cancel_edit(GtkButton *button, gpointer data)
     gtk_editable_set_text(app->access_source, "");
     gtk_editable_set_text(app->access_interface, "");
     gtk_label_set_text(app->access_editing, "");
-    gtk_expander_set_label(app->access_form, "Allow service");
-    gtk_expander_set_expanded(app->access_form, FALSE);
+    gtk_button_set_label(GTK_BUTTON(app->access_toggle), "Allow service");
+    gtk_toggle_button_set_active(app->access_toggle, FALSE);
     gtk_widget_set_visible(GTK_WIDGET(app->access_editing), FALSE);
-    gtk_button_set_label(app->access_submit, "Review and allow access");
+    gtk_button_set_label(app->access_submit, "Allow access…");
 }
 
 static GStrv access_arguments(App *app, GError **error)
@@ -4613,15 +4604,15 @@ static void access_edit_clicked(GtkButton *button, gpointer data)
     gtk_drop_down_set_selected(app->access_protocol, g_str_equal(string_member(binding->rule, "protocol", "tcp"), "udp") ? 1 : 0);
     gboolean disconnect = boolean_member(binding->rule, "stop_on_disconnect");
     access_set_duration(app, json_object_get_int_member(binding->rule, "expires_at"), disconnect);
-    gtk_expander_set_label(app->access_form, "Edit permission");
-    gtk_expander_set_expanded(app->access_form, TRUE);
+    gtk_button_set_label(GTK_BUTTON(app->access_toggle), "Edit permission");
+    gtk_toggle_button_set_active(app->access_toggle, TRUE);
     gtk_widget_set_visible(GTK_WIDGET(app->access_editing), TRUE);
     g_autofree gchar *label = octoshield_text_sanitize(string_member(binding->rule, "label", "incoming access"), -1);
     g_autofree gchar *editing = g_strdup_printf("Editing %s in %s. %s", label, app->access_edit_profile, disconnect ?
         "Keep expiry retains disconnect cleanup. For a new timer with cleanup, select a local network again." :
         "Choose a new duration only to change the expiry.");
     gtk_label_set_text(app->access_editing, editing);
-    gtk_button_set_label(app->access_submit, "Review and update access");
+    gtk_button_set_label(app->access_submit, "Save changes…");
     gtk_widget_grab_focus(GTK_WIDGET(app->access_ports));
 }
 
@@ -4629,18 +4620,17 @@ static void access_recovery_clicked(GtkButton *button, gpointer data)
 {
     App *app = data;
     if (!access_current(app)) return;
-    const char *command = g_object_get_data(G_OBJECT(button), "access-recovery");
     const char *profile = selected_profile(app, app->access_profile);
-    if (g_strcmp0(command, "restore") == 0 && app->access_can_restore) {
+    if (button == app->access_restore && app->access_can_restore) {
         const char *args[] = {"access", "restore"};
         start_action(app, "Restore original firewall", "If the original firewall was off, restoring it disables UFW. Review the original settings first. Your permission draft is retained.", TRUE, TRUE, G_N_ELEMENTS(args), args);
-    } else if (g_strcmp0(command, "recover") == 0 && app->access_can_apply) {
+    } else if (button == app->access_apply && app->access_can_apply) {
         const char *args[] = {"access", "recover", profile};
-        start_action(app, "Apply selected firewall profile", "Review the selected profile's exact firewall changes. Applying the profile does not submit the permission draft below.", TRUE, TRUE, G_N_ELEMENTS(args), args);
-    } else if (g_strcmp0(command, "reconcile") == 0 && app->access_can_reconcile) {
+        start_action(app, "Apply selected firewall profile", "Review the selected profile's exact firewall changes. Your unsaved permission stays in the editor.", TRUE, TRUE, G_N_ELEMENTS(args), args);
+    } else if (button == app->access_reconcile && app->access_can_reconcile) {
         const char *args[] = {"access", "reconcile", profile};
         start_action(app, "Review external firewall changes", "Compare external firewall changes with OctoShield's record. Accepting updates tracking only, retains the original recovery baseline, and leaves Apply or Restore as a separate decision.", TRUE, TRUE, G_N_ELEMENTS(args), args);
-    } else if (g_strcmp0(command, "last-change") == 0 && app->access_transaction != NULL && *app->access_transaction != '\0') {
+    } else if (button == app->access_last_change && app->access_transaction != NULL && *app->access_transaction != '\0') {
         const char *args[] = {"backup-show", app->access_transaction};
         start_action(app, "View last firewall change", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args);
     }
@@ -4708,25 +4698,21 @@ static gboolean show_access(App *app, JsonObject *root)
     JsonArray *rules = array_member(root, "rules");
     if (app->access_rules == NULL) return FALSE;
     if (!access_result_valid(root)) {
-        access_invalidate(app, "The firewall inspection result is incomplete or invalid. Inspect again before making changes; your permission draft is retained.");
+        access_invalidate(app, "Could not verify these permissions. Refresh to retry.");
         access_clear_rules(app);
-        gtk_label_set_text(app->access_summary, "No current permissions have been verified.");
         return FALSE;
     }
     const char *profile = string_member(root, "profile", "unmanaged");
-    guint profile_index = GTK_INVALID_LIST_POSITION;
-    for (guint i = 0; i < app->profile_ids->len; i++)
-        if (g_str_equal(g_ptr_array_index(app->profile_ids, i), profile)) profile_index = i;
-    if (profile_index == GTK_INVALID_LIST_POSITION) {
+    guint profile_index;
+    if (!g_ptr_array_find_with_equal_func(app->profile_ids, profile, g_str_equal, &profile_index)) {
         app->access_profile_invalid = TRUE;
         access_clear_rules(app);
         access_invalidate(app, "The inspected profile is missing from the current profile list. Refresh system status and inspect again; your draft is retained.");
-        gtk_label_set_text(app->access_summary, "The inspected firewall profile is missing from the current profile list. Refresh system status and permissions before continuing.");
         return FALSE;
     }
     if (app->access_profile_initialized && !app->access_profile_invalid &&
         g_strcmp0(profile, selected_profile(app, app->access_profile)) != 0) {
-        access_invalidate(app, "The inspection belongs to a different selected profile. Inspect your selected profile before making changes.");
+        access_invalidate(app, "Profile changed. Refresh before editing.");
         access_clear_rules(app);
         return FALSE;
     }
@@ -4743,24 +4729,20 @@ static gboolean show_access(App *app, JsonObject *root)
     app->access_can_restore = boolean_member(recovery, "can_restore");
     app->access_can_reconcile = boolean_member(recovery, "can_reconcile");
     g_free(app->access_transaction); app->access_transaction = g_strdup(string_member(recovery, "transaction", ""));
-    g_autofree gchar *heading = g_strdup_printf("%s · Selected profile: %s", app->access_ready ? "Ready for permissions" : "Firewall needs review", profile);
-    gtk_label_set_text(app->access_recovery_summary, heading);
-    g_autofree gchar *detail = g_strdup_printf("Recorded assignment: %s · Last result: %s\n%s\nLast change: %s\nCurrent observation (%s): %s",
+    g_autofree gchar *detail = g_strdup_printf("Recorded assignment: %s · %s\n%s\n%s",
         string_member(root, "assigned_profile", "unknown"), string_member(recovery, "last_result", "unknown"),
-        string_member(root, "summary", ""), string_member(recovery, "message", ""),
-        string_member(observed, "state", "unknown"), string_member(observed, "summary", ""));
+        string_member(recovery, "message", ""), string_member(observed, "summary", ""));
     g_autofree gchar *safe_detail = octoshield_text_sanitize(detail, -1);
     gtk_label_set_text(app->access_recovery_detail, safe_detail);
-    g_autofree gchar *summary = octoshield_text_sanitize(string_member(root, "summary", "Review the permissions and their observed state below."), -1);
+    const char *guidance = string_member(root, "summary", "");
+    if (app->access_ready && boolean_member(root, "managed"))
+        guidance = app->access_can_restore ? "Firewall verified" : "Firewall verified · Original restore point unavailable";
+    g_autofree gchar *summary = octoshield_text_sanitize(guidance, -1);
     gtk_label_set_text(app->access_summary, summary);
     access_clear_rules(app);
     app->access_observed_at = json_object_get_int_member(root, "checked_at");
     for (guint i = 0; i < json_array_get_length(rules); i++) {
-        JsonNode *node = json_array_get_element(rules, i);
-        if (!JSON_NODE_HOLDS_OBJECT(node)) continue;
-        JsonObject *rule = json_node_get_object(node);
-        const char *id = string_member(rule, "id", "");
-        if (!g_regex_match_simple("^[a-zA-Z0-9-]{1,96}$", id, 0, 0)) continue;
+        JsonObject *rule = json_array_get_object_element(rules, i);
         GtkWidget *row = adw_action_row_new();
         adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
         g_autofree gchar *label = octoshield_text_sanitize(string_member(rule, "label", "Incoming access"), -1);
@@ -5380,54 +5362,56 @@ static void access_profile_changed(GObject *object, GParamSpec *property, gpoint
     app->access_profile_invalid = selected_profile(app, app->access_profile) == NULL;
     if (app->access_edit_id != NULL) access_cancel_edit(NULL, app);
     access_clear_rules(app);
-    access_invalidate(app, "Inspect this selected profile's current firewall state before changing permissions. Your draft values are retained.");
-    gtk_label_set_text(app->access_summary, "Refresh to inspect this profile's saved permissions and active state.");
+    access_invalidate(app, "Refresh to check this profile’s permissions.");
     if (app->auth_required && administrator_ready(app)) queue_private_refresh(app, ACCESS_INSPECTION);
 }
 
 static void build_office(App *app)
 {
     GtkWidget *page = page_new(app, "office", "Firewall");
-    GtkWidget *group = group_new(page, "Active permissions", NULL);
+    GtkWidget *group = group_new(page, "Incoming access", NULL);
+    app->access_toggle = GTK_TOGGLE_BUTTON(gtk_toggle_button_new_with_label("Allow service"));
+    gtk_widget_add_css_class(GTK_WIDGET(app->access_toggle), "suggested-action");
+    adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), GTK_WIDGET(app->access_toggle));
+    g_ptr_array_add(app->operation_widgets, app->access_toggle);
     app->access_profile = GTK_DROP_DOWN(profile_selector(app));
     gtk_drop_down_set_selected(app->access_profile, GTK_INVALID_LIST_POSITION);
     group_add(group, control_row("Firewall profile", NULL, GTK_WIDGET(app->access_profile)));
+    app->access_summary = GTK_LABEL(text_label("Checking firewall permissions…", "dim-label"));
+    group_add(group, GTK_WIDGET(app->access_summary));
+    GtkWidget *form = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_box_append(GTK_BOX(page), form);
+    g_object_bind_property(app->access_toggle, "active", form, "visible", G_BINDING_SYNC_CREATE);
+    g_ptr_array_add(app->operation_widgets, form);
+    group = group_new(page, "Active permissions", NULL);
     app->access_stamp = GTK_LABEL(text_label("", "dim-label"));
     adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), GTK_WIDGET(app->access_stamp));
-    app->access_summary = GTK_LABEL(text_label("Refresh to inspect saved permissions and their observed state.", "dim-label"));
-    gtk_widget_set_margin_top(GTK_WIDGET(app->access_summary), 6);
-    gtk_widget_set_margin_bottom(GTK_WIDGET(app->access_summary), 6);
-    group_add(group, GTK_WIDGET(app->access_summary));
     app->access_rules = boxed_list();
     group_add(group, GTK_WIDGET(app->access_rules));
     app->access_pending = group_new(page, "Saved or unverified permissions", NULL);
     app->access_saved = boxed_list();
     group_add(app->access_pending, GTK_WIDGET(app->access_saved));
     gtk_widget_set_visible(app->access_pending, FALSE);
-    app->access_recovery = group = group_new(page, "Firewall recovery", "These actions leave your unsent permission draft unchanged.");
-    app->access_recovery_summary = GTK_LABEL(text_label("Firewall state needs inspection", "heading"));
-    group_add(group, GTK_WIDGET(app->access_recovery_summary));
-    app->access_recovery_detail = GTK_LABEL(text_label("Inspect to see the recorded assignment, current evidence and available recovery choices.", "dim-label"));
+    app->access_recovery = group = group_new(page, "Firewall recovery", NULL);
+    app->access_recovery_detail = GTK_LABEL(text_label("", "dim-label"));
     gtk_label_set_selectable(app->access_recovery_detail, TRUE);
-    group_add(group, GTK_WIDGET(app->access_recovery_detail));
+    GtkWidget *details = gtk_expander_new("Last change and current settings");
+    gtk_expander_set_child(GTK_EXPANDER(details), GTK_WIDGET(app->access_recovery_detail));
+    group_add(group, details);
     GtkWidget *recovery_buttons = gtk_flow_box_new();
     gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(recovery_buttons), GTK_SELECTION_NONE);
     gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(recovery_buttons), 1);
     gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(recovery_buttons), 2);
     gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(recovery_buttons), 4);
     gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(recovery_buttons), 6);
-    app->access_apply = GTK_BUTTON(managed_button(app, "Review and apply profile…", G_CALLBACK(access_recovery_clicked)));
+    app->access_apply = GTK_BUTTON(managed_button(app, "Apply profile…", G_CALLBACK(access_recovery_clicked)));
     app->access_restore = GTK_BUTTON(managed_button(app, "Restore original firewall…", G_CALLBACK(access_recovery_clicked)));
     app->access_reconcile = GTK_BUTTON(managed_button(app, "Review external changes…", G_CALLBACK(access_recovery_clicked)));
     app->access_last_change = GTK_BUTTON(managed_button(app, "View last change", G_CALLBACK(access_recovery_clicked)));
-    g_object_set_data(G_OBJECT(app->access_apply), "access-recovery", "recover");
-    g_object_set_data(G_OBJECT(app->access_restore), "access-recovery", "restore");
-    g_object_set_data(G_OBJECT(app->access_reconcile), "access-recovery", "reconcile");
-    g_object_set_data(G_OBJECT(app->access_last_change), "access-recovery", "last-change");
     GtkWidget *recovery_actions[] = {GTK_WIDGET(app->access_apply), GTK_WIDGET(app->access_restore), GTK_WIDGET(app->access_reconcile), GTK_WIDGET(app->access_last_change)};
     for (guint i = 0; i < G_N_ELEMENTS(recovery_actions); i++) gtk_flow_box_insert(GTK_FLOW_BOX(recovery_buttons), recovery_actions[i], -1);
     group_add(group, recovery_buttons);
-    app->access_failure = GTK_EXPANDER(gtk_expander_new("Last unsuccessful firewall operation · retained details"));
+    app->access_failure = GTK_EXPANDER(gtk_expander_new("Last firewall error"));
     GtkWidget *failure_scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(failure_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(failure_scroll), 160);
@@ -5441,12 +5425,6 @@ static void build_office(App *app)
     gtk_expander_set_child(app->access_failure, failure_scroll);
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->access_failure));
     gtk_widget_set_visible(GTK_WIDGET(app->access_failure), FALSE);
-    app->access_form = GTK_EXPANDER(gtk_expander_new("Allow service"));
-    gtk_widget_add_css_class(GTK_WIDGET(app->access_form), "shield-card");
-    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->access_form));
-    GtkWidget *form = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_widget_set_margin_top(form, 8);
-    gtk_expander_set_child(app->access_form, form);
     app->access_editing = GTK_LABEL(text_label("", "dim-label"));
     gtk_widget_set_visible(GTK_WIDGET(app->access_editing), FALSE);
     gtk_box_append(GTK_BOX(form), GTK_WIDGET(app->access_editing));
@@ -5462,29 +5440,27 @@ static void build_office(App *app)
     group_add(group, control_row("Who may connect?", NULL, GTK_WIDGET(app->access_scope)));
     app->access_network = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
     bound_dropdown(app->access_network);
-    app->access_network_row = control_row("Selected subnet and interface", "Other networks can reuse these values. Stop sharing before switching networks.", GTK_WIDGET(app->access_network));
+    app->access_network_row = control_row("Network", NULL, GTK_WIDGET(app->access_network));
     group_add(group, app->access_network_row);
-    app->access_address = group_new(form, "Custom scope", "Enter an IPv4 or IPv6 address or subnet and an interface name. Use any to include all interfaces.");
+    app->access_address = group_new(form, "Custom scope", "Use any for all interfaces.");
     app->access_source = GTK_EDITABLE(input_row(app->access_address, "Source address or subnet"));
     app->access_interface = GTK_EDITABLE(input_row(app->access_address, "Incoming interface"));
     group = group_new(form, "", NULL);
     app->access_duration = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"30 minutes", "1 hour", "4 hours", "Until I revoke it", NULL}));
-    group_add(group, control_row("How long?", "Timed access starts on approval. Reloading the firewall or rebooting can end it early.", GTK_WIDGET(app->access_duration)));
+    group_add(group, control_row("How long?", "Restarting the firewall or computer can end timed access early.", GTK_WIDGET(app->access_duration)));
     app->access_disconnect = GTK_CHECK_BUTTON(gtk_check_button_new());
     GtkWidget *disconnect = control_row("Stop sharing when this network disconnects",
-        "Unexpected disconnects can delay cleanup. The timer still limits access.", GTK_WIDGET(app->access_disconnect));
+        "Cleanup may be delayed. The timer still applies.", GTK_WIDGET(app->access_disconnect));
     adw_action_row_set_activatable_widget(ADW_ACTION_ROW(disconnect), GTK_WIDGET(app->access_disconnect));
     group_add(group, disconnect);
     access_set_duration(app, 0, TRUE);
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(buttons, GTK_ALIGN_END);
     gtk_box_append(GTK_BOX(buttons), managed_button(app, "Cancel", G_CALLBACK(access_cancel_edit)));
-    app->access_submit = GTK_BUTTON(managed_button(app, "Review and allow access", G_CALLBACK(access_allow_clicked)));
+    app->access_submit = GTK_BUTTON(managed_button(app, "Allow access…", G_CALLBACK(access_allow_clicked)));
     gtk_widget_add_css_class(GTK_WIDGET(app->access_submit), "suggested-action");
     gtk_box_append(GTK_BOX(buttons), GTK_WIDGET(app->access_submit));
     gtk_box_append(GTK_BOX(form), buttons);
-    GtkWidget *fields[] = {GTK_WIDGET(app->access_preset), GTK_WIDGET(app->access_scope), GTK_WIDGET(app->access_network), GTK_WIDGET(app->access_protocol), GTK_WIDGET(app->access_duration), disconnect, GTK_WIDGET(app->access_ports), GTK_WIDGET(app->access_source), GTK_WIDGET(app->access_interface)};
-    for (guint i = 0; i < G_N_ELEMENTS(fields); i++) g_ptr_array_add(app->operation_widgets, fields[i]);
     g_signal_connect(app->access_preset, "notify::selected", G_CALLBACK(access_choices_changed), app);
     g_signal_connect(app->access_scope, "notify::selected", G_CALLBACK(access_choices_changed), app);
     g_signal_connect(app->access_duration, "notify::selected", G_CALLBACK(access_choices_changed), app);
