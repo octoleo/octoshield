@@ -76,8 +76,23 @@ monitor::run() {
     return 1
 }
 
-monitor::apply() {
+monitor::apply() { monitor::_collector true; }
+monitor::disable() { monitor::_collector false; }
+
+monitor::_collector() {
     core::require_root || return 1
+    local profile=unmanaged
+    if declare -F profiles::active >/dev/null; then profile=$(profiles::active monitor) || return 1; fi
+    if [[ $profile != unmanaged ]]; then
+        profiles::apply "$profile" monitor "$1"
+        return
+    fi
+    if [[ $1 == false ]]; then
+        core::confirm 'Disable the OctoShield background event collector? Security controls remain active; desktop alert counters will stop updating.' || return 1
+        systemctl disable --now octoshield-monitor.service || return 1
+        core::record 'MONITOR disabled'
+        return
+    fi
     core::confirm 'Enable the background security-event collector and install the desktop notification unit? It reads firewall, sudo/SSH and USBGuard audit events and exposes only alert counters to desktop users. You will enable notifications separately in your own desktop session.' || return 1
     [[ -x $OCTOSHIELD_ROOT/bin/octoshield-monitor ]] || {
         core::die 'The compiled monitor is missing; reinstall OctoShield.'
@@ -127,13 +142,6 @@ monitor::status() {
 monitor::logs() {
     core::require_root || return 1
     journalctl --no-pager --lines=200 --unit=octoshield-monitor.service --output=short-iso
-}
-
-monitor::disable() {
-    core::require_root || return 1
-    core::confirm 'Disable the OctoShield background event collector? Security controls remain active; desktop alert counters will stop updating.' || return 1
-    systemctl disable --now octoshield-monitor.service || return 1
-    core::record 'MONITOR disabled'
 }
 
 # Source installs used /etc units. Remove only an exact legacy OctoShield unit

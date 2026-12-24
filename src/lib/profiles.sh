@@ -296,6 +296,15 @@ profiles::apply() {
             fi
         done
         target=$(jq -ce --arg p "$profile" '.profiles[$p]' <<<"$candidate") || return 1
+    elif [[ $control == monitor && $# == 3 ]]; then
+        # A collector toggle belongs to the current monitoring assignment.
+        [[ $3 == true || $3 == false ]] || return 2
+        candidate=$(jq -ce --arg p "$profile" --argjson value "$3" '
+          select(.active.monitor==$p) | .profiles[$p].monitor.enabled=$value' <<<"$reviewed") || return 1
+        target=$(jq -ce --arg p "$profile" '.profiles[$p]' <<<"$candidate") || return 1
+        controls=(monitor)
+        control=save
+        verb='Save preferences and apply'
     elif [[ -n $control ]]; then
         controls=("$control")
     elif jq -e --arg p "$profile" '.global==$p and .switch!=null' <<<"$reviewed" >/dev/null; then
@@ -405,18 +414,27 @@ profiles::restore() {
     local -a controls=(firewall usb network services monitor)
     [[ -z $control ]] || controls=("$control")
     controls::local_console || return 1
-    reviewed=$(profiles::_read) || return 1
-    core::confirm "Restore the pre-profile baseline for ${control:-all managed controls}? This can reduce protection. External changes cause a conflict instead of being overwritten." || return 3
-    [[ $(profiles::_read) == "$reviewed" ]] || {
-        core::die 'Profile assignments changed during review. Review the restoration again.'
-        return 1
-    }
+    # Each control confirms its own concrete effects before writing. Only
+    # Restore all needs a separate decision about the broader scope.
+    if [[ -z $control ]]; then
+        reviewed=$(profiles::_read) || return 1
+        core::confirm 'Restore all managed controls? This can reduce protection. Earlier changes remain if a later step stops.' || return 3
+        [[ $(profiles::_read) == "$reviewed" ]] || {
+            core::die 'Profile assignments changed during review. Review the restoration again.'
+            return 1
+        }
+    fi
     for item in "${controls[@]}"; do
         document=$(profiles::_read) || return 1
         result=$(jq -r --arg c "$item" '.results[$c].status//"unmanaged"' <<<"$document") || return 1
         # Focused connection edits also capture a baseline without adopting a
         # profile. Do not silently skip that recoverable native change.
-        [[ $(profiles::active "$item") != unmanaged || $result == failed || $result == applying || -e $CORE_STATE/profiles/controls/$item.json ]] || continue
+        if [[ $(profiles::active "$item") == unmanaged && $result != failed && $result != applying &&
+        ! -e $CORE_STATE/profiles/controls/$item.json && ! -L $CORE_STATE/profiles/controls/$item.json ]]; then
+            [[ -z $control ]] && continue
+            core::die "No original $item baseline is available. Review the activity record before retrying."
+            return 1
+        fi
         if profiles::_hook restore "$item"; then
             # Read by core::finish_change in the shared transaction handler.
             # shellcheck disable=SC2034

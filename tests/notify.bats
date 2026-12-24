@@ -61,14 +61,14 @@ notify_fixture::status_changes() {
 @test 'network change is announced without exposing identifiers' {
     local next
     next=$(jq '.network.fingerprint = "other"' <<<"$CURRENT")
-    notify::status_changes "$CURRENT" "$next"
+    notify_fixture::status_changes "$CURRENT" "$next"
     [ "$(cat "$NOTIFY_LOG")" = 'Network connection changed' ]
 }
 
 @test 'effective protection change produces a review notice' {
     local next
     next=$(jq '.controls.firewall.state = "partial"' <<<"$CURRENT")
-    notify::status_changes "$CURRENT" "$next"
+    notify_fixture::status_changes "$CURRENT" "$next"
     [ "$(cat "$NOTIFY_LOG")" = 'Protection status changed' ]
 }
 
@@ -93,4 +93,73 @@ notify_fixture::status_changes() {
     timeout() { printf 'User=%s\nActive=yes\nRemote=no\nLockedHint=no\n' "$((UID + 1))"; }
     run notify::unlocked
     [ "$status" -ne 0 ]
+}
+
+@test 'settle only distinct observations and direct a changed uplink to the matching permission' {
+    local target old changed settled recovered
+    target=$(printf %s g1-2-3 | sha256sum)
+    target=${target%% *}
+    notify::open_message() { printf '%s %s\n' "$3" "$4" >>"$NOTIFY_LOG"; }
+    old=$(jq -c --arg t "$target" '.checked_at=1 | .network.shares={($t):"first"}' <<<"$CURRENT")
+    changed=$(jq -c --arg t "$target" '.checked_at=2 | .network.fingerprint="changed" | .network.shares[$t]="second"' <<<"$old")
+    settled=$(notify::settle "$old" "$changed")
+    notify_fixture::status_changes "$old" "$settled"
+    [ "$(notify::settle "$settled" "$changed")" = "$settled" ]
+    recovered=$(notify::settle "$settled" "$(jq '.checked_at=3' <<<"$old")")
+    notify_fixture::status_changes "$settled" "$recovered"
+    [ ! -e "$NOTIFY_LOG" ]
+    recovered=$(notify::settle "$settled" "$(jq '.checked_at=3' <<<"$changed")")
+    notify_fixture::status_changes "$settled" "$recovered"
+    notify_fixture::status_changes "$recovered" "$recovered"
+    [ "$(cat "$NOTIFY_LOG")" = "firewall $target" ]
+}
+
+@test 'failed network and Docker reads are unknown and recovery is quiet' {
+    local before failed after
+    before=$(jq '.checked_at=1 | .exposures.containers.publications={}' <<<"$CURRENT")
+    failed=$(notify::settle "$before" "$(jq '.checked_at=2 | .network={available:false} | .exposures.containers.publications=null' <<<"$before")")
+    after=$(notify::settle "$failed" "$(jq '.checked_at=3 | .network.fingerprint="new" | .exposures.containers.publications={demo:["port/*"]}' <<<"$before")")
+    notify_fixture::status_changes "$before" "$failed"
+    notify_fixture::status_changes "$failed" "$after"
+    [ ! -e "$NOTIFY_LOG" ]
+}
+
+@test 'service recreation is quiet, narrowing is quiet and broadening opens one exact target' {
+    source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
+    local old stopped new changed token snapshot publications
+    notify::open_message() { printf '%s %s\n' "$3" "$4" >>"$NOTIFY_LOG"; }
+    snapshot='{"containers":[{"id":"one","name":"private","project":"sample","service":"traefik","ports":{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"80"},{"HostIp":"::","HostPort":"80"}]}}]}'
+    token=$(status::service_token "$(jq .containers[0] <<<"$snapshot")")
+    publications=$(status::_publications "$snapshot")
+    [[ $publications != *private* && $publications != *sample* && $publications != *traefik* && $publications != *0.0.0.0* ]]
+    old=$(jq --argjson pub "$publications" '.checked_at=1 | .exposures.containers.publications=$pub' <<<"$CURRENT")
+    stopped=$(notify::settle "$old" "$(jq '.checked_at=2 | .exposures.containers.publications={}' <<<"$old")")
+    snapshot=$(jq '.containers[0] |= (.id="two" | .name="replacement" | .ports["80/tcp"]|=reverse)' <<<"$snapshot")
+    [ "$(status::_publications "$snapshot")" = "$publications" ]
+    new=$(notify::settle "$stopped" "$(jq '.checked_at=3' <<<"$old")")
+    notify_fixture::status_changes "$old" "$stopped"
+    notify_fixture::status_changes "$stopped" "$new"
+    publications=$(status::_publications "$(jq '.containers[0].ports["80/tcp"]=[{HostIp:"192.0.2.1",HostPort:"80"}]' <<<"$snapshot")")
+    changed=$(jq --argjson pub "$publications" '.checked_at=4 | .exposures.containers.publications=$pub' <<<"$new")
+    notify_fixture::status_changes "$new" "$changed"
+    [ ! -e "$NOTIFY_LOG" ]
+    notify_fixture::status_changes "$changed" "$new"
+    notify_fixture::status_changes "$new" "$new"
+    [ "$(cat "$NOTIFY_LOG")" = "containers $token" ]
+    : >"$NOTIFY_LOG"
+    stopped=$(notify::settle "$new" "$(jq '.checked_at=200 | .exposures.containers.publications={}' <<<"$new")")
+    notify_fixture::status_changes "$stopped" "$(jq '.checked_at=201' <<<"$new")"
+    [ "$(cat "$NOTIFY_LOG")" = "containers $token" ]
+}
+
+@test 'deliberately disabled monitoring is quiet and a failed protection opens the right control' {
+    local off failed
+    notify::open_message() { printf '%s\n' "$3" >>"$NOTIFY_LOG"; }
+    off=$(jq '.controls.monitor={state:"inactive",disabled_by_profile:true}' <<<"$CURRENT")
+    notify_fixture::status_changes "$(jq '.controls.monitor={state:"active"}' <<<"$CURRENT")" "$off"
+    [ ! -e "$NOTIFY_LOG" ]
+    failed=$(jq '.controls.monitor={state:"partial"} | .profiles.results.monitor.status="failed"' <<<"$off")
+    notify_fixture::status_changes "$off" "$failed"
+    notify_fixture::status_changes "$failed" "$failed"
+    [ "$(cat "$NOTIFY_LOG")" = monitor ]
 }

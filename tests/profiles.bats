@@ -73,9 +73,9 @@ setup() {
 }
 
 @test 'private operation transaction is validated and excluded from public status' {
-    CORE_TRANSACTION=20261025T113206Z-1749361
-    profiles::_result firewall failed 'Native application failed.'
-    profiles::state | jq -e --arg id "$CORE_TRANSACTION" '.results.firewall.transaction==$id'
+    local id=20261025T113206Z-1749361
+    CORE_TRANSACTION=$id profiles::_result firewall failed 'Native application failed.'
+    profiles::state | jq -e --arg id "$id" '.results.firewall.transaction==$id'
     profiles::public_status | jq -e '.results.firewall|has("transaction")|not'
     run profiles::_validate_document <<<"$(profiles::state | jq '.results.firewall.transaction="../escape"')"
     [ "$status" -ne 0 ]
@@ -356,4 +356,45 @@ office_editor() {
     FAIL=
     profiles::dispatch save office "$BEFORE" "$AFTER"
     profiles::public_status | jq -e '.switch.services=="skipped" and .switch.monitor=="skipped" and .overrides=={}'
+}
+
+@test 'collector toggles review only the effective monitoring assignment and leave unrelated drafts intact' {
+    source "$BATS_TEST_DIRNAME/../src/lib/monitor.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/cli.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/api.sh"
+    core::require_local() { :; }
+    core::timeout_program() { :; }
+    core::begin() { :; }
+    core::finish_change() { return "$1"; }
+    core::supported_os() { :; }
+    cli::installed_command() { printf '/bin/true\n'; }
+    sudo() { api::validate "${@:3}" && api::dispatch "${@:3}"; }
+    profiles::dispatch apply office
+    profiles::dispatch apply home monitor
+    profiles::dispatch set office services.printing disabled
+    local before
+    before=$(profiles::state)
+    CONFIRM=no
+    run api::dispatch monitor disable
+    [ "$status" -ne 0 ]
+    [ "$before" = "$(profiles::state)" ]
+    CONFIRM=yes
+    : >"$CALLS"
+    cli::main monitor disable
+    [ "$(cat "$CALLS")" = $'preflight monitor\nconfirm\napply monitor' ]
+    profiles::state | jq -e --argjson before "$before" '
+        .profiles.home.monitor.enabled==false and .results.monitor.status=="applied" and
+        del(.profiles.home.monitor,.results.monitor)==($before|del(.profiles.home.monitor,.results.monitor))'
+    : >"$CALLS"
+    cli::main apply monitor
+    [ "$(cat "$CALLS")" = $'preflight monitor\nconfirm\napply monitor' ]
+    profiles::state | jq -e '.active.monitor=="home" and .profiles.home.monitor.enabled and .profiles.office.monitor.enabled'
+}
+
+@test 'scoped restore without a previous assignment or baseline cannot report success' {
+    run profiles::dispatch restore network
+    [ "$status" -ne 0 ]
+    [[ $output == *'No original network baseline'* ]]
+    run grep -q '^restore' "$CALLS"
+    [ "$status" -eq 1 ]
 }
