@@ -48,7 +48,7 @@ After removal, an offline user's previous enablement may remain as a dangling li
 
 ## Repair retired OctoShield settings
 
-After upgrading, open **Recovery → Repair system**, or run this from your normal local terminal:
+When a retired setting needs attention, open **Recovery → Retired settings → Repair system**. To check directly, run the following command from your normal local terminal.
 
 ```bash
 octoshield repair
@@ -70,7 +70,7 @@ If automatic repair reports a conflict, use the transaction instructions below a
 
 ## Profiles, overrides and restoration
 
-Version 1.1 keeps 1.0.0 policies as they are until you explicitly adopt a profile. The profile selector is desired configuration; the live indicators report what was actually observed. A partial or failed switch can leave different areas in different states. Read each result before retrying. The observer deliberately does not treat a successful command as proof that all protections match.
+Upgrades keep existing policies until you adopt a profile. Check the effective profile and observed state for each protection. If a switch stopped, start with **Recovery → Incomplete operations**. Read the affected control’s outcome before retrying.
 
 **Switch incomplete** records progress separately from individual overrides. For example, if networking fails after firewall and USB succeed, services and monitoring keep their previous assignments and are marked skipped. The switch remains visible after reopening the application.
 
@@ -86,7 +86,7 @@ After a native control is successfully restored, a later first adoption captures
 
 If OctoShield reports external changes or an interrupted application, inspect the native policy and private action history. Do not blindly replace the recorded baseline or edit its expected fingerprints to bypass the conflict. Reconcile the specific native settings with a known transaction or use the targeted recovery procedures below. Global profile changes span several native tools and are not atomic; unaffected areas remain enforced if another area fails.
 
-For saved network settings, **Connection privacy → Review external changes** or `sudo octoshield connections reconcile` lists changed connection UUIDs and privacy properties, added/deleted connections, and changes to OctoShield's global NetworkManager configuration. Inspect any reported global configuration change before accepting. Acceptance records the reviewed current state without changing native settings, reconnecting, or replacing the original baseline. A change during review aborts acceptance. Individual connection saves do not require this global acceptance and do not silently accept unrelated differences.
+For saved network settings, **Connection privacy → Configuration sources and comparison record → Review external changes** or `sudo octoshield connections reconcile` lists changed connection UUIDs and privacy properties, added/deleted connections, and changes to OctoShield's global NetworkManager configuration. Inspect any reported global configuration change before accepting. Acceptance records the reviewed current state without changing native settings, reconnecting, or replacing the original baseline. A change during review aborts acceptance. Individual connection saves do not require this global acceptance and do not silently accept unrelated differences.
 
 **Restore** also finds baselines created by individual connection edits when no profile is active. Network restoration previews its actual saved-setting changes and checks them after writing. Connections added outside the baseline remain intact; deleted profiles are not recreated. Active connections are not reconnected. A restore rejected before native changes leaves its expected state unchanged, including on repeated attempts. A partial native restore retains the baseline for a later retry. Accepting external settings and subsequently restoring the original baseline can undo those reviewed external settings; inspect the restore preview first.
 
@@ -102,7 +102,7 @@ Timed firewall permissions are runtime-only and stop permitting new connections 
 
 Before 1.3.3, the firewall verifier required UFW to display `deny (routed)`. UFW normally displays `disabled (routed)` when IP forwarding is disabled, including on ordinary laptops with the correct configured DROP policy. This could mark a successfully applied firewall as failed. Version 1.3.3 accepts that display only when the configured defaults and actual IPv4/IPv6 input paths and default policies also verify. Other native failures remain possible; inspect the saved action history and the new native finding to determine the cause on your machine. This distinction follows [UFW's default-policy reporting implementation](https://sources.debian.org/src/ufw/0.36.2-9/src/backend.py).
 
-After installing the updated package and reopening the app, select **Overview → Review & recover**, or open **Access & exceptions → Firewall status and recovery**. The section identifies the selected saved profile, its recorded assignment, the last result and the current native finding. New grants and edits require a ready firewall. A verified live permission can still be withdrawn with a pending draft or an unavailable observer. Choose **Stop sharing** to withdraw only that permission. **Closure unconfirmed** means you should inspect the current rules before relying on the change. Verification covers new connections. Existing sessions may continue. Applying the whole profile can activate pending edits. Recovery and inspection preserve your pending service, network and duration choices.
+After installing the updated package and reopening the app, select **Overview → Review change**, or open **Access & exceptions → Firewall recovery**. The section identifies the selected saved profile, its recorded assignment, the last result and the current native finding. New grants and edits require a ready firewall. A verified live permission can still be withdrawn with a pending draft or an unavailable observer. Choose **Stop sharing** to withdraw only that permission. **Closure unconfirmed** means you should inspect the current rules before relying on the change. Verification covers new connections. Existing sessions may continue. Applying the whole profile can activate pending edits. Recovery and inspection preserve your pending service, network and duration choices.
 
 Choose the action matching the displayed evidence:
 
@@ -114,7 +114,7 @@ Choose the action matching the displayed evidence:
 | **Restore original firewall** | Previews and restores the retained pre-profile configuration, including whether UFW was enabled. Native readback must succeed before the original recovery evidence is released. If the original firewall was inactive, restoration will disable UFW. |
 | **View last change** | Opens the verified private transaction reference when the result contains one. Older results without that reference remain inspectable through **Recovery → Activity**. |
 
-For the reported Office profile, the equivalent reviewed terminal workflow is:
+For example, if Office is the affected firewall profile, inspect its status and request a reviewed retry.
 
 ```bash
 octoshield access list office
@@ -123,7 +123,7 @@ octoshield access recover office
 
 If inspection reports supported external changes, review them first with `octoshield access reconcile office`, then explicitly choose `octoshield access recover office` or `octoshield access restore`. Each command retains the normal authentication and confirmation flow. Select your actual saved profile name instead of `office` when appropriate. On systems with both installation types, use `/usr/bin/octoshield` to select the updated package.
 
-After recovery succeeds, review your network permission separately. For HTTP and HTTPS, select the detected local network and **Until revoked**, then use **Review and allow access**. Recovery does not grant that pending permission automatically. An allowed IPv4 subnet does not also grant IPv6 access; Docker-published services still require their separate forwarding review.
+After recovery, open **Allow service** and review your permission separately. Choose the network, address family and duration you need. Use **Until I revoke it** only for deliberate permanent access. The LAN is checked when applying the grant. UFW then matches its subnet and interface, even if another network reuses them. **Stop sharing** before switching networks. Docker forwarding requires separate review.
 
 Unsafe or missing baseline data, modified UFW hooks and unsupported native input rules are preserved for manual inspection. The application does not replace recovery evidence, erase a failure, or approve a configuration it cannot safely preview simply to enable a button. Preserve `/var/lib/octoshield/profiles` and the relevant transaction. Do not use `ufw reset` or delete profile records as a generic workaround; the targeted restoration guidance below remains available when automatic recovery cannot verify the saved state.
 
@@ -173,7 +173,7 @@ read -r -p 'Transaction ID to inspect: ' snapshot_id
 octoshield backup-show "$snapshot_id"
 ```
 
-Choose **Refresh** under **Recovery → Activity** to see recent private action records and their outcomes. Opening a record does not replay it. A missing or unsafe original baseline prevents restoration. Use the scoped restore for that protection, or explicitly review **Restore all**. Personal desktop settings use a separate baseline under **Profiles & protection**.
+Choose **Refresh** under **Recovery → Activity** to inspect up to 50 recent private records and their outcomes. Use `octoshield backups --json` for the same list in a terminal. If the list is incomplete, use `octoshield backups` to locate an older transaction. Opening a record does not replay it. A missing or unsafe original baseline prevents restoration. Use the scoped restore for that protection, or explicitly review **Restore all**. Personal desktop settings use a separate baseline under **Profiles & protection**.
 
 System transactions are stored under `/var/lib/octoshield/backups/DATE-PID/` with root-only access. The actual identifier is printed after each operation. Each transaction contains:
 
@@ -222,11 +222,13 @@ This restores the saved rules and **enables** them; it does not restore a previo
 
 Use **Access & exceptions** or `octoshield access` to review and stop sharing the selected permission. Guided changes apply and verify immediately; editing the lower-level saved profile still requires Apply. Direct `ufw` edits are treated as external changes and require reconciliation before OctoShield overwrites them. Re-running the Conference firewall action replaces the exception set after confirmation.
 
-A failed guided access change attempts to restore the previous policy. If restoration also fails, the result stays failed and the transaction records what happened; inspect native rules and use **Protections → Restore** to restore the captured baseline after reviewing its impact. Do not infer successful closure from a failed command. Expired permissions are never renewed automatically.
+A failed guided access change attempts to restore the previous policy. If restoration also fails, the result stays failed and the transaction records what happened; inspect native rules and use **Recovery → Restore original settings** to restore the captured baseline after reviewing its impact. Do not infer successful closure from a failed command. Expired permissions are never renewed automatically.
 
 ## Network profiles
 
-Use **Connection privacy** or `octoshield connections` to select a connection by name. Set autoconnect, discovery or the Wi-Fi MAC choice for that connection. The change is retained as an override in its effective network profile; the legacy office-network command uses the same path. Reconnect explicitly after reviewing the interruption. Saved settings and current runtime verification are separate; a successful save does not prove that an old active connection already uses the new settings.
+Open **Connection privacy** or `octoshield connections`. Start with the changed field, even when the network is offline. **Restore** returns that field to the expected value. **Keep** saves the Ubuntu setting in the effective network profile. **Review changes** submits selected fields together. Mixed or unknown discovery values stay unchanged unless edited. If a connection disappears, refresh before starting another edit.
+
+Automatic connection changes need no reconnect. For an offline entry, choose **Connect** only when ready. For an active entry, check the pending changes before choosing **Reconnect**. If discovery cannot be verified, retry that inspection separately. A DNS limitation on an active connection does not explain a saved change on another network.
 
 ## Docker and diagnostic findings
 
@@ -234,13 +236,15 @@ Open **Details & fixes** or `octoshield diagnostics`. The report names observed 
 
 The supported Compose repair runs as your normal user, with the Docker permissions you already have. It verifies the live container and source model, writes a dedicated `.octoshield/SERVICE.local.yaml` override, and recreates only that service. The plan shows the real paths, service, bindings and exact deployment command. No original Compose source is rewritten, and no unrelated service is started deliberately. A changed source, unfamiliar network mode, missing Docker access or unsupported version stops the automatic operation with an explanation. Nondefault resource policies, static or custom network endpoints, unexpected aliases and restart-policy drift require a manual source-guided change.
 
-The private `.octoshield/SERVICE.reviewed.json` snapshot retains the exact resolved deployment model and pins the running image for this execution and recovery. The permanent `.local.yaml` file overrides ports only, so future deployments can upgrade images normally. The snapshot is restricted to its owner and can contain environment values; do not publish it with diagnostic reports. Service recreation retains mounted volumes but replaces unmounted changes in the container's writable layer. Back up any application data held there before approving recreation.
+**Applied configuration** (`.octoshield/SERVICE.reviewed.json`) retains the resolved deployment model and pins the running image for this execution. It cannot recover the original source or the old writable layer. The permanent `.local.yaml` file overrides ports only, so future deployments can upgrade images normally. The snapshot is restricted to its owner and can contain environment values; do not publish it with diagnostic reports. Service recreation retains mounted volumes but replaces unmounted changes in the container's writable layer. Back up any application data held there before approving recreation.
 
 Keep the generated override in future deployment commands. Running only the original Compose files can reopen broader ports. If recreation or verification fails, inspect the reported running state and override before retrying; the tool does not silently restore broad publication to make the command succeed. To deliberately restore earlier access, review the original configuration and recreate only the affected service using its original file set. This can expose its ports again. Verify local and outbound access as well as access from a second device after either change.
 
 Disk-encryption details distinguish detected root backing encryption from separate home, swap or unsupported storage. An unknown result is not evidence of an unencrypted disk. These screens never format, encrypt or migrate storage.
 
-Full profile recovery is sensitive: saved directories can contain passwords and certificates, and some profiles originate in Netplan or another backend. Compare the saved `/etc/NetworkManager/system-connections` and `/run/NetworkManager/system-connections` directories with the current state, restore only the affected profile files with their original ownership/modes, then run:
+## Manual NetworkManager recovery
+
+Protect all saved network configuration. Saved directories can contain passwords and certificates. Some profiles originate in Netplan or another backend. Compare the saved `/etc/NetworkManager/system-connections` and `/run/NetworkManager/system-connections` directories with the current state, restore only the affected profile files with their original ownership/modes, then run:
 
 ```bash
 nmcli connection reload
@@ -279,7 +283,7 @@ sudo ls -l /var/lib/octoshield/usb
 
 Repair the specific rule/configuration, or restore the relevant saved `/etc/usbguard/rules.conf` and `/etc/usbguard/usbguard-daemon.conf` with their original root ownership and private modes. Remove the temporary boot argument and reboot normally. Check `sudo systemctl is-active usbguard.service` and `octoshield usb list` before relying on protection. Merely stopping USBGuard can leave already-blocked devices unauthorized; reconnect/reboot through the trusted recovery path when necessary.
 
-For a managed profile, use `octoshield usb forget DEVICE_ID` to revoke the attached device's remembered trust in the effective USB profile and block its current attachment. Other profiles retain their own decisions. Inspect the device again after reconnecting. Keep input, hub and mounted-storage consequences in mind.
+For an unplugged device, open **USB devices → Remembered devices** or `octoshield usb`. Check the effective profile and device before choosing **Forget**. For a managed profile, use `octoshield usb forget DEVICE_ID` to revoke the attached device's remembered trust in the effective USB profile and block its current attachment. Other profiles retain their own decisions. Inspect the device again after reconnecting. Keep input, hub and mounted-storage consequences in mind.
 
 For legacy/manual recovery outside profile management, first inspect both current devices and persisted policy:
 
@@ -292,13 +296,13 @@ Record a private copy of `/etc/usbguard/rules.conf`, then remove only the review
 
 ## Services
 
-Read `service-before:` entries in the transaction's `actions.log`. The service action masks installed services and sockets; restoring one unit may also require unmasking its activation sockets/path. `octoshield office` handles the paired units for SSH, Avahi, Bluetooth, or CUPS and starts the selected service. Firewall exceptions remain separate.
+For the original service settings, choose **Recovery → Restore original settings** and review the services control. For manual repair, read `service-before:` entries in the transaction’s `actions.log`. The service action masks installed services and sockets; restoring one unit may also require unmasking its activation sockets/path. `octoshield office` handles the paired units for SSH, Avahi, Bluetooth, or CUPS and unmasks, enables and starts the selected service. Firewall access is a separate decision.
 
 For other units such as Samba, inspect the recorded state and unmask only the required exact unit with `systemctl unmask UNIT`. Start/enable it only if that matches your chosen policy. A saved `/etc/systemd/system/UNIT` override should be restored before `systemctl daemon-reload`. Do not enable every masked service or overwrite unrelated systemd configuration.
 
 ## Sudo, updates, and AppArmor
 
-First use **Recovery → Repair system** or `octoshield repair` to review the retired sudo policy. For a conflict requiring manual recovery, retain a private copy of the current `/etc/sudoers.d/99-octoshield` outside `/etc/sudoers.d` and inspect the relevant activation transactions from an existing trusted administrator shell. Restore the saved original file if its marker says `existing`; remove only the unchanged OctoShield-generated drop-in if the genuine original marker says `absent`. Later activation backups can contain the already-installed zero-timeout policy, so inspect the earlier history before choosing a baseline. Preserve administrator changes and unrelated sudo rules. Validate the complete configuration with `visudo --check` before closing the administrator shell. OctoShield does not remove existing passwordless grants.
+First use **Recovery → Retired settings → Repair system** or `octoshield repair` to review the retired sudo policy. For a conflict requiring manual recovery, retain a private copy of the current `/etc/sudoers.d/99-octoshield` outside `/etc/sudoers.d` and inspect the relevant activation transactions from an existing trusted administrator shell. Restore the saved original file if its marker says `existing`; remove only the unchanged OctoShield-generated drop-in if the genuine original marker says `absent`. Later activation backups can contain the already-installed zero-timeout policy, so inspect the earlier history before choosing a baseline. Preserve administrator changes and unrelated sudo rules. Validate the complete configuration with `visudo --check` before closing the administrator shell. OctoShield does not remove existing passwordless grants.
 
 Automatic-update settings live in `/etc/apt/apt.conf.d/90-octoshield`. Restore/remove only this drop-in according to its snapshot marker, then inspect `apt-config dump`. Timer enablement is separate runtime state; review the timers before changing them. AppArmor activation retains installed profile modes; diagnose a specific denied application using its logs instead of disabling AppArmor globally.
 
@@ -313,7 +317,7 @@ octoshield monitor status
 octoshield monitor disable-desktop
 ```
 
-The desktop baseline is a private, validated data file at `${XDG_STATE_HOME:-$HOME/.local/state}/octoshield/desktop.tsv`. Restore returns the seven core GNOME settings and any recorded, still-available RDP/VNC controls to their original values and retains the baseline. First-seen optional controls are backed up before they change. It does not change USBGuard or UFW.
+Use **Profiles & protection → Your GNOME session** to inspect and restore the user’s original preferences. The desktop baseline is a private, validated data file at `${XDG_STATE_HOME:-$HOME/.local/state}/octoshield/desktop.tsv`. Restore returns the seven core GNOME settings and any recorded, still-available RDP/VNC controls to their original values and retains the baseline. First-seen optional controls are backed up before they change. It does not change USBGuard or UFW.
 
 For monitor problems, inspect system and user journals before restarting:
 

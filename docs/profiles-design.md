@@ -1,8 +1,6 @@
-# OctoShield 1.1 profiles
+# OctoShield profiles
 
-Version 1.1 adds named, editable profiles and verified status to the existing
-shared Bash controls and native GTK application. This document records the
-implementation contract; the user guide describes the completed behavior.
+The desktop and terminal share one set of profile controls. The [feature guide](features.md) describes the user workflow.
 
 ## Profiles and overrides
 
@@ -12,12 +10,26 @@ A global switch applies firewall, USB, network, services, and monitoring
 settings. Selecting a different profile for one control creates an explicit
 override. An incomplete switch must never be reported as fully applied.
 Security updates, AppArmor, and user screen locking remain
-independent baseline controls rather than being weakened by location changes.
+independent baseline controls.
 
-Profiles are root-owned JSON data beneath `/var/lib/octoshield`; no stored
-configuration is executed. Mutation uses the existing operation lock,
+Profiles are root-owned JSON data beneath `/var/lib/octoshield`. The helper
+validates the document and treats its contents as data. Mutation uses the existing operation lock,
 administrator authorization, change previews, and private transaction records.
 Existing 1.0 policies remain in place until an administrator chooses a change.
+
+### Editing and copying
+
+Both editors bind changes to the selected profile. One reviewed save stores
+the preferences and applies only changed controls already using that profile.
+A failed application can leave saved preferences awaiting a retry. The explicit
+`profile set` and `profile rule-add` commands still save without applying.
+Review the effective assignment before applying those edits.
+
+Guided creation defaults to preferences only. A permission transfer includes
+the source profile’s firewall rules with their original deadlines, connection
+overrides and remembered USB approvals. For compatibility, the explicit
+`profile create NAME SOURCE` command requests this transfer. Append
+`preferences` to exclude permissions.
 
 ### Interrupted switches
 
@@ -67,7 +79,7 @@ explicit review and safe recovery handling.
 
 ## Status and interfaces
 
-A root-owned background collector publishes a bounded, sanitized status
+A root-owned background observer publishes a bounded, sanitized status
 snapshot in `/run/octoshield/status.json`. Reading it does not require
 administrator authentication. The GUI and CLI distinguish active, inactive,
 partial, unknown, and unsupported states and identify stale observations.
@@ -80,11 +92,10 @@ been reconfigured. Notifications report blocked USB and network changes while
 the application window is closed. Both interfaces expose the same profile
 operations and approval semantics.
 
-## Packaging and release
+## Packaging and updates
 
-The package retains the `octoshield` identity and upgrades 1.0.0 in place through
-the system package manager. Installation does not activate a new security
-profile. Version 1.1.0 is published by the existing verified release workflow
-after the pull request merges and all build, test, and package checks pass.
-Update discovery uses the fixed official release source; installation remains
-an authenticated system package-manager operation.
+The package retains the `octoshield` identity. Installing or upgrading it
+preserves host policies and never applies a profile by itself. Check official
+releases manually from **About OctoShield → Application updates** or use
+`octoshield updates check`. Ubuntu’s package manager authenticates installation.
+See [packaging](packaging.md) for the upgrade matrix.

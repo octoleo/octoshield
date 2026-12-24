@@ -37,7 +37,7 @@ Access & exceptions lists verified permissions first. It separates pending
 edits from the review form and shows recovery when relevant. It identifies the selected saved profile, the recorded
 assignment, the previous result and a concrete recovery action. Allow and update
 require the selected profile to be ready. Pending edits and a stopped status
-observer do not hide verified live permissions. Revoke uses a separate check
+observer do not hide verified live permissions. **Stop sharing** uses a separate check
 of the assigned profile, its last applied policy and both native rule families.
 It removes only the selected group, preserves unrelated drafts and deadlines,
 and verifies remaining rules. A failed check leaves closure unconfirmed.
@@ -58,6 +58,20 @@ future conflict checks. It retains the original baseline and selected policy,
 does not change firewall rules, and leaves a pending result requiring a separate
 Apply or Restore. Unrecognized hooks or unsafe recovery data remain blocked.
 No action clears a failure merely to enable a permission button.
+
+## Uplink and exposure alerts
+
+Compare relevant physical connections, VPNs and default routes in a stable order.
+Confirm a changed uplink on the next fresh observation. Ignore bridge churn and
+treat a failed read as unknown. Compare published bindings separately by service.
+Remember up to 128 services across brief absences of up to three minutes so
+routine recreation can retain its previous scope. A narrower binding updates the
+comparison immediately.
+
+The notifier can request a fixed review topic with an opaque service or permission
+key. The desktop waits for normal unlock and requests fresh private evidence.
+A missing target cannot authorize a replacement. Reviewing an alert never changes
+routing, firewall rules or a running container.
 
 ## Validation
 
