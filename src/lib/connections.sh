@@ -47,6 +47,11 @@ connections::_physical() {
 connections::_active() {
     connections::_run nmcli --terse --escape no --fields UUID,DEVICE connection show --active
 }
+connections::_active_for() {
+    local rows
+    rows=$(connections::_active) || return 1
+    awk -F: -v uuid="$1" '$1==uuid' <<<"$rows"
+}
 # A saved UUID can be reused on reconnect. The active path identifies this
 # activation, and the service invocation changes on restart (including boot).
 # Return only fully active links. A transition during inspection is ambiguous.
@@ -67,8 +72,10 @@ connections::activations() {
     done <<<"$rows"
 }
 
-connections::_source_files() {
-    local uuid=$1 file directory result='[]' examined=0 matches=0
+# Inspect each keyfile once per list. Review and save always read fresh evidence.
+connections::_source_index() {
+    local -n index=$1
+    local uuid file directory examined=0 target=${2-}
     for directory in "$PROFILE_ETC/NetworkManager/system-connections" "$PROFILE_RUN/NetworkManager/system-connections" "$CONNECTIONS_LIB/NetworkManager/system-connections"; do
         [[ -d $directory && ! -L $directory ]] || continue
         for file in "$directory"/*; do
@@ -77,20 +84,22 @@ connections::_source_files() {
             examined=$((examined + 1))
             ((examined <= 512 && ${#file} <= 1024)) || return 1
             [[ $(stat -c %s -- "$file") -le 1048576 ]] || continue
-            if awk -v uuid="$uuid" '
+            uuid=$(awk '
                 /^\[/ { connection=($0=="[connection]") }
                 connection && /^[[:space:]]*uuid[[:space:]]*=/ {
                     value=$0; sub(/^[^=]*=/,"",value); gsub(/^[[:space:]]+|[[:space:]]+$/,"",value)
-                    if (value==uuid) found=1
-                }
-                END {exit !found}' "$file"; then
-                matches=$((matches + 1))
-                ((matches <= 8)) || return 1
-                result=$(jq -c --arg file "$file" '.+[$file]' <<<"$result") || return 1
-            fi
+                    print value; exit
+                }' "$file") || return 1
+            office::valid_uuid "$uuid" || continue
+            [[ -z $target || $uuid == "$target" ]] || continue
+            index["$uuid"]=$(jq -ce --arg file "$file" '.+[$file]|select(length<=8)' <<<"${index[$uuid]:-[]}") || return 1
         done
     done
-    printf '%s\n' "$result"
+}
+connections::_source_files() {
+    local -A files=()
+    connections::_source_index files "$1" || return 1
+    printf '%s\n' "${files[$1]:-[]}"
 }
 
 # Hash only saved connection properties and private source contents. Neither
@@ -164,7 +173,7 @@ connections::_runtime() {
     device=$(connections::_run busctl --system --auto-start=no --json=short call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager GetDeviceByIpIface s "$interface") || device='{}'
     device=$(jq -er '.data[0]|select(type=="string" and test("^/org/freedesktop/NetworkManager/Devices/[0-9]+$"))' <<<"$device" 2>/dev/null) || device=
     if [[ -z $device ]]; then
-        jq -cn '{state:"unknown",summary:"Saved settings are readable; active NetworkManager settings could not be inspected."}'
+        jq -cn '{state:"unknown",summary:"Saved settings are available. Active settings could not be verified."}'
         return
     fi
     applied=$(connections::_run busctl --system --auto-start=no --json=short call org.freedesktop.NetworkManager "$device" org.freedesktop.NetworkManager.Device GetAppliedConnection u 0) || applied='{}'
@@ -192,14 +201,14 @@ connections::_runtime() {
         return
     fi
     if [[ ! $desired_llmnr =~ ^[012]$ || ! $desired_mdns =~ ^[012]$ || -z $mdns || -z $llmnr || (-n $desired_mac && -z $mac) ]]; then
-        connections::_applied "$llmnr" "$mdns" "$mac" unknown 'Some active discovery or Wi-Fi address settings are unavailable. Retry to verify them.'
+        connections::_applied "$llmnr" "$mdns" "$mac" unknown 'Some active discovery or Wi-Fi address settings could not be verified.'
         return
     fi
     # NM applied options alone do not prove the DNS backend honors discovery.
     index=''
     [[ ! -r $CONNECTIONS_SYS/class/net/$interface/ifindex ]] || read -r index <"$CONNECTIONS_SYS/class/net/$interface/ifindex"
     if [[ ! $index =~ ^[1-9][0-9]{0,9}$ ]]; then
-        connections::_applied "$llmnr" "$mdns" "$mac" unknown 'NetworkManager has applied the saved settings. Resolver enforcement is unverified.'
+        connections::_applied "$llmnr" "$mdns" "$mac" unknown 'NetworkManager applied the saved settings. DNS discovery could not be verified.'
         return
     fi
     for property in LLMNR MulticastDNS; do
@@ -208,14 +217,14 @@ connections::_runtime() {
         observed=$(connections::_run busctl --system --auto-start=no --json=short get-property org.freedesktop.resolve1 "/org/freedesktop/resolve1/link/_$index" org.freedesktop.resolve1.Link "$property") || observed='{}'
         observed=$(jq -r 'if .type=="s" and (.data|type)=="string" then .data else "unknown" end' <<<"$observed" 2>/dev/null) || observed=unknown
         if [[ $desired == unknown || $observed == unknown ]]; then
-            connections::_applied "$llmnr" "$mdns" "$mac" unknown 'NetworkManager has applied the saved settings. The DNS backend does not expose verifiable discovery state.'
+            connections::_applied "$llmnr" "$mdns" "$mac" unknown 'NetworkManager applied the saved settings. DNS discovery could not be verified.'
             return
         elif [[ $observed != "$desired" ]]; then
-            connections::_applied "$llmnr" "$mdns" "$mac" pending 'Resolver discovery differs from the saved policy. Review resolver settings and retry.'
+            connections::_applied "$llmnr" "$mdns" "$mac" pending 'DNS discovery differs from the saved settings. Check your DNS resolver.'
             return
         fi
     done
-    connections::_applied "$llmnr" "$mdns" "$mac" verified 'The active NetworkManager settings and resolver discovery match the saved connection policy.'
+    connections::_applied "$llmnr" "$mdns" "$mac" verified 'Active settings and DNS discovery match the saved settings.'
 }
 connections::_connection() {
     local uuid=$1 active_listing=$2 name type autoconnect llmnr mdns mac='' interface='' active=false active_known=true lan=false addresses='[]' subnets='[]' sources runtime record observed address subnet row_uuid row_device
@@ -243,7 +252,8 @@ connections::_connection() {
         done < <(jq -r '.[]' <<<"$addresses")
         if connections::_physical "$interface" && [[ $(jq length <<<"$subnets") -gt 0 ]]; then lan=true; fi
     fi
-    sources=$(connections::_source_files "$uuid") || return 1
+    sources=${3-}
+    if [[ -z $sources ]]; then sources=$(connections::_source_files "$uuid") || return 1; fi
     record=$(jq -cn --arg uuid "$uuid" --arg name "$name" --arg type "$type" --arg interface "$interface" --argjson active "$active" --argjson addresses "$addresses" --argjson subnets "$subnets" --argjson lan "$lan" --arg autoconnect "$autoconnect" --arg llmnr "$llmnr" --arg mdns "$mdns" --arg mac "$mac" --argjson sources "$sources" '{uuid:$uuid,name:($name|gsub("[\u0000-\u001f\u007f]";" ")|.[0:256]),type:$type,interface:$interface,active:$active,addresses:$addresses,subnets:$subnets,lan_candidate:$lan,autoconnect:$autoconnect,llmnr:$llmnr,mdns:$mdns,mac:$mac,source_files:$sources}') || return 1
     if [[ $active_listing == unavailable ]]; then
         active_known=false
@@ -294,6 +304,8 @@ connections::list() {
         active=unavailable
         incomplete=true
     }
+    local -A files=()
+    connections::_source_index files || return 1
     while IFS= read -r uuid; do
         [[ -n $uuid ]] || continue
         office::valid_uuid "$uuid" || {
@@ -306,7 +318,7 @@ connections::list() {
             next=$uuid
             break
         fi
-        if item=$(connections::_connection "$uuid" "$active"); then
+        if item=$(connections::_connection "$uuid" "$active" "${files[$uuid]:-[]}"); then
             token=$(connections::_token "$item" "$document" "$baseline") || return 1
             candidate=$(jq -c --argjson item "$item" --arg token "$token" '.+[$item+{token:$token}]' <<<"$result") || return 1
             bytes=$(jq 'tojson|tojson|utf8bytelength' <<<"$candidate") || return 1
@@ -347,6 +359,7 @@ connections::list() {
             if .next_cursor <= $cursor then error("Connection inspection timed out")
             else .incomplete=true | .findings |= map(select(.field!="shared")) end
           else . end
+        | .connections |= sort_by(.active|not)
         | .findings |= sort_by(.field|IN("autoconnect","discovery","mac")|not)'
 }
 connections::verify_runtime() {
@@ -457,7 +470,7 @@ connections::_save() {
     core::require_root || return 1
     controls::local_console || return 1
     local CONNECTIONS_DEADLINE=$((SECONDS + 30))
-    active=$(connections::_active) || return 1
+    active=$(connections::_active_for "$uuid") || return 1
     record=$(connections::_connection "$uuid" "$active") || {
         core::die 'Select a saved Wi-Fi or Ethernet connection and refresh its details.'
         return 1
@@ -525,7 +538,7 @@ connections::_save() {
     core::log 'Saving will not request a reconnect. Discovery and address changes take effect on the next activation.'
     core::confirm 'Save these connection choices and retain the recovery baseline?' || return 1
     CONNECTIONS_DEADLINE=$((SECONDS + 30))
-    now=$(connections::_active) || return 1
+    now=$(connections::_active_for "$uuid") || return 1
     [[ $(connections::_review_fingerprint "$uuid") == "$fingerprint" && $(profiles::_read) == "$document" && $now == "$active" ]] || {
         core::die 'Connection or profile settings changed during review. Refresh and try again.'
         return 1
