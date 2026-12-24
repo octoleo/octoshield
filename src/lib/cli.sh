@@ -467,7 +467,7 @@ cli::access_menu() {
             ;;
         *) return 2 ;;
     esac
-    printf '\nWho may connect?\n1) Devices on a selected local network\n2) A specific address or subnet\n3) Any source (all reachable networks)\nScope: '
+    printf '\nWho may connect?\n1) Devices on a selected local network\n2) A specific address or subnet\n3) Any source (all reachable networks)\n4) This connection only (unavailable)\nScope: '
     IFS= read -r scope || return 1
     case "$scope" in
         '') return 0 ;;
@@ -486,6 +486,10 @@ cli::access_menu() {
             IFS= read -r interface || return 1
             ;;
         3) source=any interface=any ;;
+        4)
+            printf 'This connection only is unavailable. UFW cannot end a rule reliably on disconnect. No permission changed.\n' >&2
+            return 2
+            ;;
         *) return 2 ;;
     esac
     if [[ $action == update ]]; then

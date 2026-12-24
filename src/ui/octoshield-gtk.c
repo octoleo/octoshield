@@ -531,6 +531,7 @@ static gboolean boolean_member_valid(JsonObject *object, const char *name);
 static void clear_list(GtkListBox *list);
 static gboolean show_activity(App *app, JsonObject *root);
 static void access_cancel_edit(GtkButton *button, gpointer data);
+static gboolean access_revokes_edit(App *app, const char *profile, const char *id);
 static void access_update_actions(App *app, gboolean enabled);
 static void access_invalidate(App *app, const char *message);
 static void access_clear_rules(App *app);
@@ -1322,7 +1323,7 @@ static void launch_request(Request *request)
             operation->access_withdrawal = count == 4 && g_str_equal(args[0], "access") && g_str_equal(args[1], "revoke");
             operation->access_change = count >= 2 && g_str_equal(args[0], "access") &&
                 (g_str_equal(args[1], "allow") || g_str_equal(args[1], "update") ||
-                 (operation->access_withdrawal && g_strcmp0(app->access_edit_id, args[3]) == 0));
+                 (operation->access_withdrawal && access_revokes_edit(app, args[2], args[3])));
             if (operation->connection_change) {
                 app->connections_loaded = FALSE;
                 app->connections_checked_at = 0;
@@ -4164,11 +4165,17 @@ static void access_update_actions(App *app, gboolean enabled)
         gtk_widget_set_visible(gtk_widget_get_parent(GTK_WIDGET(app->access_last_change)), transaction);
         gtk_widget_set_sensitive(GTK_WIDGET(app->access_last_change), enabled && transaction);
     }
-    for (GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(app->access_rules)); row != NULL; row = gtk_widget_get_next_sibling(row)) {
-        AccessRule *binding = g_object_get_data(G_OBJECT(row), "access-rule");
-        if (binding != NULL) gtk_widget_set_sensitive(binding->revoke, enabled && current &&
-            g_str_equal(string_member(binding->rule, "state", ""), "active"));
+}
+
+static gboolean access_revokes_edit(App *app, const char *profile, const char *id)
+{
+    if (g_strcmp0(app->access_edit_id, id) || g_strcmp0(app->access_edit_profile, profile)) return FALSE;
+    /* Withdrawing the live grant leaves a different saved version editable. */
+    for (GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(app->access_saved)); row; row = gtk_widget_get_next_sibling(row)) {
+        AccessRule *saved = g_object_get_data(G_OBJECT(row), "access-rule");
+        if (saved && g_str_equal(string_member(saved->rule, "id", ""), id)) return FALSE;
     }
+    return TRUE;
 }
 
 static void access_clear_rules(App *app)
@@ -4543,7 +4550,13 @@ static GStrv access_arguments(App *app, GError **error)
                 "Enter an interface name. For unrestricted access, choose Any network explicitly.");
             return NULL;
         }
-    } else if (scope == 2) { source = "any"; interface = "any"; }
+    } else if (scope == 2) {
+        source = "any"; interface = "any";
+    } else if (scope == 3) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+            "This connection only is unavailable. UFW cannot reliably end a rule on disconnect. No permission changed.");
+        return NULL;
+    }
     static const char *const durations[] = {"30", "60", "240", "0", "keep"};
     guint duration = gtk_drop_down_get_selected(app->access_duration);
     if (profile == NULL || source == NULL || *source == '\0' || interface == NULL || *interface == '\0' ||
@@ -5440,7 +5453,7 @@ static void build_office(App *app)
     app->access_protocol = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"TCP", "UDP", NULL}));
     group_add(app->access_custom, control_row("Protocol", NULL, GTK_WIDGET(app->access_protocol)));
     group = group_new(form, "", NULL);
-    app->access_scope = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Subnet and interface", "Specific address or subnet…", "Any network · unrestricted", NULL}));
+    app->access_scope = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Subnet and interface", "Specific address or subnet…", "Any network · unrestricted", "This connection only · unavailable", NULL}));
     group_add(group, control_row("Who may connect?", NULL, GTK_WIDGET(app->access_scope)));
     app->access_network = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
     bound_dropdown(app->access_network);

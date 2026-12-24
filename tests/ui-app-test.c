@@ -179,7 +179,7 @@ static int fixture(const char *name)
         fputs("{\"type\":\"ready\"}\n", stdout); fflush(stdout);
         char line[8192];
         guint count = 0;
-        const char *commands[] = {"recover", "list", "recover", "list", "restore", "list", "reconcile", "list"};
+        const char *commands[] = {"recover", "list", "recover", "list", "restore", "list", "reconcile", "list", "revoke", "list"};
         while (fgets(line, sizeof(line), stdin) != NULL) {
             g_autoptr(JsonParser) parser = json_parser_new();
             if (!json_parser_load_from_data(parser, line, -1, NULL) || count >= G_N_ELEMENTS(commands)) return 20;
@@ -188,13 +188,29 @@ static int fixture(const char *name)
             JsonArray *args = array_member(request, "args");
             const char *command = commands[count++];
             gboolean restore = g_str_equal(command, "restore");
-            if (args == NULL || json_array_get_length(args) != (restore ? 2U : 3U) ||
+            gboolean revoke = g_str_equal(command, "revoke");
+            if (args == NULL || json_array_get_length(args) != (restore ? 2U : revoke ? 4U : 3U) ||
+                (revoke && g_strcmp0(json_array_get_string_element(args, 3), "g123-456-789") != 0) ||
                 g_strcmp0(json_array_get_string_element(args, 0), "access") != 0 ||
                 g_strcmp0(json_array_get_string_element(args, 1), command) != 0 ||
                 (!restore && g_strcmp0(json_array_get_string_element(args, 2), "office") != 0)) return 21;
             if (g_str_equal(command, "list")) {
                 const char *reason = count == 2 ? "incomplete" : count == 4 ? "ready" : count == 6 ? "unmanaged" : "pending";
                 g_autoptr(JsonObject) result = access_fixture("office", reason, count == 4 || count == 6);
+                if (count >= 8) {
+                    /* A saved edit and its earlier live grant share a group ID. */
+                    for (guint i = 0; i < (count == 8 ? 2U : 1U); i++) {
+                        JsonObject *rule = json_object_new();
+                        json_object_set_string_member(rule, "id", "g123-456-789");
+                        json_object_set_string_member(rule, "ports", i ? "80,443" : "8080");
+                        json_object_set_string_member(rule, "protocol", "tcp");
+                        json_object_set_string_member(rule, "source", "192.168.20.42");
+                        json_object_set_string_member(rule, "interface", "wlp2s0");
+                        json_object_set_int_member(rule, "expires_at", 0);
+                        json_object_set_string_member(rule, "state", i ? "active" : "pending");
+                        json_array_add_object_element(array_member(result, "rules"), rule);
+                    }
+                }
                 g_autoptr(JsonNode) node = json_node_new(JSON_NODE_OBJECT);
                 json_node_set_object(node, result);
                 g_autoptr(JsonGenerator) generator = json_generator_new();
@@ -1322,14 +1338,23 @@ static void test_access_recovery_uses_session_and_retains_failure(void)
     gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
     while (!session->ready && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
     g_assert_true(session->ready);
-    GtkButton *buttons[] = {test_app.access_apply, test_app.access_apply, test_app.access_restore, test_app.access_reconcile};
-    const char *reviews[] = {"access recover office", "access recover office", "access restore", "access reconcile office"};
+    GtkButton *buttons[] = {test_app.access_apply, test_app.access_apply, test_app.access_restore, test_app.access_reconcile, NULL};
+    const char *reviews[] = {"access recover office", "access recover office", "access restore", "access reconcile office", "access revoke office"};
     for (guint i = 0; i < G_N_ELEMENTS(buttons); i++) {
         if (i == 3) {
             access_fixture_recovery(initial, "drift", FALSE);
             g_assert_true(show_access(&test_app, initial));
         }
-        g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(buttons[i])));
+        if (i == 4) {
+            GtkWidget *saved = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_saved));
+            GtkWidget *live = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules));
+            access_edit_clicked(NULL, g_object_get_data(G_OBJECT(saved), "access-rule"));
+            gtk_editable_set_text(test_app.access_ports, "8080,8443");
+            gtk_drop_down_set_selected(test_app.access_duration, 2);
+            AccessRule *grant = g_object_get_data(G_OBJECT(live), "access-rule");
+            buttons[i] = GTK_BUTTON(grant->revoke);
+        }
+        g_assert_true(gtk_widget_is_sensitive(GTK_WIDGET(buttons[i])));
         g_signal_emit_by_name(buttons[i], "clicked");
         deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
         while (test_app.confirmation == NULL && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
@@ -1366,6 +1391,9 @@ static void test_access_recovery_uses_session_and_retains_failure(void)
         else g_assert_null(strstr(current_log, "Retained fixture error"));
         g_assert_cmpint(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_submit)), ==, i == 1 || i == 2);
     }
+    g_assert_cmpstr(test_app.access_edit_id, ==, "g123-456-789");
+    g_assert_true(gtk_widget_get_visible(test_app.access_pending));
+    g_assert_null(g_object_get_data(G_OBJECT(gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules))), "access-rule"));
     /* Finish GTK dialog and text-scrolling transitions before unmapping the
      * application immediately after these deliberately rapid fixture replies. */
     deadline = g_get_monotonic_time() + 250 * G_TIME_SPAN_MILLISECOND;
@@ -1409,6 +1437,13 @@ static void test_guided_access_and_connections(void)
     g_assert_cmpstr(args[7], ==, "60");
     g_auto(GStrv) checked = octoshield_action_argv(TRUE, g_strv_length(args), (const char *const *)args, &error);
     g_assert_no_error(error); g_assert_nonnull(checked);
+    gtk_drop_down_set_selected(test_app.access_scope, 3);
+    g_auto(GStrv) connection_only = access_arguments(&test_app, &error);
+    g_assert_null(connection_only);
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+    g_assert_nonnull(strstr(error->message, "This connection only"));
+    g_clear_error(&error);
+    gtk_drop_down_set_selected(test_app.access_scope, 0);
     g_assert_false(gtk_widget_get_visible(test_app.access_custom));
     g_assert_true(json_parser_load_from_data(parser, "{\"kind\":\"connections\",\"connections\":[]}", -1, NULL));
     g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));

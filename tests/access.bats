@@ -678,3 +678,64 @@ mock_lan() {
     run grep -q '^apply ' "$CALLS"
     [ "$status" -eq 1 ]
 }
+
+@test 'first adoption withdraws the verified group before an original firewall restore can be declined' {
+    mock_lan
+    profiles::_save "$(profiles::_defaults)"
+    profiles::dispatch rule-add home 22 tcp 192.0.2.1 eth0 0
+    before=$(profiles::get home firewall)
+    rm -f "$SAVED"
+    profile_controls::verify() {
+        touch "$BATS_TEST_TMPDIR/switched"
+        printf '{"state":"active"}\n'
+    }
+    connections::_active() {
+        if [[ -e $BATS_TEST_TMPDIR/switched ]]; then active_lan="$other"; fi
+        printf '%s:wlan0\n' "$active_lan"
+    }
+    profile_controls::restore() {
+        printf 'review baseline\n' >>"$CALLS"
+        cp "$LIVE" "$BATS_TEST_TMPDIR/at-review"
+        return 3
+    }
+    run access::dispatch allow home 80,443 tcp 192.168.1.0/24 "wlan0@$selected" 60
+    [ "$status" -ne 0 ]
+    [ "$(cat "$BATS_TEST_TMPDIR/at-review")" = "$before" ]
+    [ "$(cat "$LIVE")" = "$before" ]
+    [ "$(profiles::get home firewall)" = "$before" ]
+    jq -e --argjson before "$before" '.policy==$before and .before.rules==[]' "$SAVED"
+    access::list home | jq -e '.recovery.can_restore and .recovery.last_result=="failed" and
+        (.recovery.message|contains("withdrawn"))'
+    [ "$(grep -c '^apply ' "$CALLS")" -eq 1 ]
+}
+
+@test 'first adoption reports unconfirmed closure if the removal cannot be verified' {
+    profiles::_save "$(profiles::_defaults)"
+    rm -f "$SAVED"
+    profile_controls::verify() { printf '{"state":"partial"}\n'; }
+    profile_controls::_permanent_rules() { :; }
+    FAIL_RESTORE=yes
+    run access::dispatch allow home 80,443 tcp 192.168.1.0/24 eth0 0
+    [ "$status" -ne 0 ]
+    [[ $output == *'Closure unconfirmed'* ]]
+    jq -e '.rules|length==2' "$LIVE"
+    access::list home | jq -e '.recovery.can_restore and .recovery.last_result=="failed" and
+        (.recovery.message|contains("Closure unconfirmed"))'
+}
+
+@test 'failed deletion can be retried only while the unchanged live grant still verifies' {
+    access::dispatch allow home 80,443 tcp 192.0.2.0/24 eth0 60
+    identifier=$(jq -r '.rules[0].group' "$LIVE")
+    : >"$CALLS"
+    profile_firewall::temporary_apply() { return 1; }
+    run access::dispatch revoke home "$identifier"
+    [ "$status" -ne 0 ]
+    [[ $output == *'Closure unconfirmed'* ]]
+    access::list home | jq -e '(.ready|not) and .state=="failed" and .rules[0].state=="active"'
+    profile_firewall::temporary_apply() { test_withdraw "$1" "$2"; }
+    run access::dispatch revoke home "$identifier"
+    [ "$status" -eq 0 ]
+    jq -e '.rules==[]' "$LIVE"
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
+}

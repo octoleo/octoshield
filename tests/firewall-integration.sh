@@ -229,6 +229,9 @@ firewall_test::isolated() {
     document_before=$(profiles::state)
     firewall_test::assert_ready
     access::list office | jq --exit-status '.recovery.can_restore == false and .recovery.can_apply' >/dev/null
+    # A request for an unsupported lifetime must never become a subnet grant.
+    firewall_test::expect_failure access::dispatch allow office 9003 tcp 192.168.77.0/24 octolan0 connection
+    [[ $(profile_controls::snapshot firewall) == "$saved_before" && $(profiles::state) == "$document_before" ]] || firewall_test::fail 'Unsupported lifetime changed policy.'
     firewall_test::expect_failure firewall_test::change access::dispatch restore
     [[ $(profile_controls::snapshot firewall) == "$saved_before" && $(profiles::state) == "$document_before" ]] || firewall_test::fail 'Unavailable original restoration changed policy.'
     FIREWALL_TEST_CONSENT=no
