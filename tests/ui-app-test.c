@@ -307,6 +307,14 @@ static void launch_fixture(const char *name)
     g_assert_nonnull(test_app.operation);
 }
 
+/* Match a button click, including the window's dismissal after the signal. */
+static void answer_dialog(AdwMessageDialog *dialog, const char *id)
+{
+    g_assert_true(adw_message_dialog_get_response_enabled(dialog, id));
+    adw_message_dialog_response(dialog, id);
+    gtk_window_destroy(GTK_WINDOW(dialog));
+}
+
 static void drain_operation(gboolean approve)
 {
     gint64 deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
@@ -328,7 +336,7 @@ static void drain_operation(gboolean approve)
                 save_widget_png(GTK_WIDGET(test_app.confirmation), "build/ui-confirmation.png");
             }
             decisions++;
-            adw_message_dialog_response(test_app.confirmation, "accept");
+            answer_dialog(test_app.confirmation, "accept");
         }
         g_usleep(1000);
     }
@@ -444,7 +452,7 @@ static void test_profile_catalog_selection(void)
     g_assert_true(json_parser_load_from_data(parser, "[{\"id\":\"../escape\",\"name\":\"Invalid\"}]", -1, NULL));
     update_catalog(&test_app, json_node_get_array(json_parser_get_root(parser)));
     g_assert_cmpuint(test_app.profile_ids->len, ==, 5);
-    adw_message_dialog_response(test_app.preview, "cancel");
+    gtk_window_close(GTK_WINDOW(test_app.preview));
     g_assert_null(test_app.global_profile);
     g_assert_null(test_app.operation);
     g_assert_cmpuint(test_app.profile_selectors->len, ==, selectors);
@@ -458,7 +466,7 @@ static void test_profile_catalog_selection(void)
     g_assert_true(adw_message_dialog_get_response_enabled(test_app.preview, "review"));
     render_status(&test_app, NULL);
     g_assert_false(adw_message_dialog_get_response_enabled(test_app.preview, "review"));
-    adw_message_dialog_response(test_app.preview, "cancel");
+    gtk_window_close(GTK_WINDOW(test_app.preview));
 }
 
 static void test_overview_service_warning(void)
@@ -477,6 +485,7 @@ static void test_overview_service_warning(void)
     render_status(&test_app, root);
     g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Needs attention");
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
+    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-overview-warning.png");
     review_status_clicked(services->review, &test_app);
     g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "protections");
     gint64 deadline = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
@@ -923,7 +932,7 @@ static void test_usb_prompt_deduplication_and_cancel(void)
     g_assert_cmpstr(adw_message_dialog_get_close_response(test_app.usb_prompt), ==, "block");
     g_assert_nonnull(strstr(adw_message_dialog_get_body(test_app.usb_prompt), "office"));
     save_widget_png(GTK_WIDGET(test_app.usb_prompt), "build/ui-usb-approval.png");
-    adw_message_dialog_response(test_app.usb_prompt, "block");
+    gtk_window_close(GTK_WINDOW(test_app.usb_prompt));
     g_assert_null(test_app.operation);
     g_assert_null(test_app.pending_request);
     g_assert_null(test_app.session);
@@ -952,7 +961,7 @@ static void test_usb_approval_is_bound_before_authentication(void)
     Session session = {.app = &test_app};
     test_app.auth_required = TRUE;
     test_app.session = &session;
-    adw_message_dialog_response(test_app.usb_prompt, "profile");
+    answer_dialog(test_app.usb_prompt, "profile");
     g_assert_nonnull(test_app.pending_request);
     g_assert_cmpstr(test_app.pending_request->argv[2], ==, "usb");
     g_assert_cmpstr(test_app.pending_request->argv[3], ==, "approve");
@@ -982,7 +991,7 @@ static void test_usb_profile_and_remembered_decisions(void)
     g_assert_nonnull(strstr(adw_message_dialog_get_body(test_app.usb_prompt), "USB device"));
     g_assert_cmpstr(adw_message_dialog_get_response_label(test_app.usb_prompt, "once"), ==, "Allow now");
     g_assert_false(adw_message_dialog_get_response_enabled(test_app.usb_prompt, "profile"));
-    adw_message_dialog_response(test_app.usb_prompt, "block");
+    gtk_window_close(GTK_WINDOW(test_app.usb_prompt));
     json_object_set_string_member(usb, "profile", "home");
     json_object_set_string_member(device, "profile", "home");
     json_object_set_boolean_member(device, "remembered", FALSE);
@@ -998,7 +1007,7 @@ static void test_usb_profile_and_remembered_decisions(void)
     show_usb_prompt(allowed);
     g_assert_cmpstr(adw_message_dialog_get_heading(test_app.usb_prompt), ==, "Remember this USB device?");
     g_assert_cmpstr(adw_message_dialog_get_response_label(test_app.usb_prompt, "block"), ==, "Cancel");
-    adw_message_dialog_response(test_app.usb_prompt, "block");
+    gtk_window_close(GTK_WINDOW(test_app.usb_prompt));
     g_assert_null(test_app.operation);
     render_usb_status(&test_app, NULL);
     test_app.local_session_ready = FALSE;
@@ -1070,7 +1079,7 @@ static void test_session_reuses_authenticated_transport(void)
     g_autofree gchar *review = gtk_text_buffer_get_text(buffer, &review_start, &review_end, FALSE);
     g_assert_nonnull(strstr(review, "remove the retired /etc/sudoers.d/99-octoshield drop-in"));
     g_assert_nonnull(strstr(review, "Apply this exact repair?"));
-    adw_message_dialog_response(test_app.confirmation, "accept");
+    answer_dialog(test_app.confirmation, "accept");
     drain_operation(FALSE);
     g_autofree gchar *text = log_text();
     g_assert_nonnull(strstr(text, "same session operation 2"));
@@ -1135,7 +1144,7 @@ static void test_access_recovery_uses_session_and_retains_failure(void)
         gtk_text_buffer_get_bounds(buffer, &start, &end);
         g_autofree gchar *review = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
         g_assert_nonnull(strstr(review, reviews[i]));
-        adw_message_dialog_response(test_app.confirmation, "accept");
+        answer_dialog(test_app.confirmation, "accept");
         deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
         guint64 expected = 2 * (i + 1);
         while ((session->next_request < expected || test_app.operation != NULL || test_app.private_refresh_idle != 0) && g_get_monotonic_time() < deadline) {
@@ -1595,9 +1604,13 @@ static void test_lock_clears_private_preview(void)
     request->argv[2] = g_strdup("success");
     test_app.preview = ADW_MESSAGE_DIALOG(adw_message_dialog_new(test_app.window, "Private preview", "Fixture"));
     adw_message_dialog_add_responses(test_app.preview, "cancel", "Cancel", "continue", "Continue", NULL);
+    adw_message_dialog_set_close_response(test_app.preview, "cancel");
     g_signal_connect(test_app.preview, "response", G_CALLBACK(preview_response), request);
     gtk_window_present(GTK_WINDOW(test_app.preview));
+    g_autoptr(GtkWindow) preview = g_object_ref(GTK_WINDOW(test_app.preview));
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(preview)));
     refresh_test_close();
+    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(preview)));
     g_assert_null(test_app.preview);
     g_assert_null(test_app.operation);
     Session *next = refresh_test_open();
@@ -1776,7 +1789,10 @@ static void test_adaptive_window(void)
     g_assert_cmpint(gtk_widget_get_width(GTK_WIDGET(test_app.window)), <=, 800);
     g_assert_cmpint(gtk_widget_get_height(GTK_WIDGET(test_app.window)), <=, 600);
     adw_overlay_split_view_set_show_sidebar(test_app.split, FALSE);
+    settle_window();
+    g_assert_false(adw_overlay_split_view_get_show_sidebar(test_app.split));
     g_assert_true(window_key(NULL, GDK_KEY_F9, 0, 0, &test_app));
+    settle_window();
     g_assert_true(adw_overlay_split_view_get_show_sidebar(test_app.split));
     for (int i = 0; i < 8; i++) {
         GtkListBoxRow *row = gtk_list_box_get_row_at_index(test_app.navigation, i);
@@ -1785,6 +1801,13 @@ static void test_adaptive_window(void)
         g_assert_true(widget_has_label_text(GTK_WIDGET(row), gtk_stack_page_get_title(page)));
         g_assert_cmpstr(adw_window_title_get_title(test_app.page_title), ==, gtk_stack_page_get_title(page));
     }
+    g_assert_false(adw_overlay_split_view_get_show_sidebar(test_app.split));
+    settle_window();
+    g_assert_true(window_key(NULL, GDK_KEY_F9, 0, 0, &test_app));
+    settle_window();
+    g_assert_true(adw_overlay_split_view_get_show_sidebar(test_app.split));
+    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "recovery");
+    g_signal_emit_by_name(test_app.navigation, "row-activated", gtk_list_box_get_selected_row(test_app.navigation));
     g_assert_false(adw_overlay_split_view_get_show_sidebar(test_app.split));
     select_page(&test_app, "overview");
     settle_window();

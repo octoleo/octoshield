@@ -559,10 +559,14 @@ static void result_clicked(GtkButton *button, gpointer data);
 static gboolean show_progress(gpointer data);
 static void end_progress(App *app);
 
-static void append_log(App *app, const char *text)
+static void append_output(App *app, const char *text, gboolean diagnostic)
 {
     if (app->operation != NULL && app->operation->revoked) return;
-    if (app->operation != NULL && app->operation->review != NULL) {
+    /* stderr is independent of the ordered review/confirm stream. A late
+     * diagnostic belongs in the log, never in the scope of an approval.
+     * Automatic reads buffer output until we know whether they failed. */
+    if (app->operation != NULL && app->operation->review != NULL &&
+        (!diagnostic || app->operation->automatic)) {
         Operation *operation = app->operation;
         if (operation->failure_reason == NULL && g_str_has_prefix(text, "ERROR: ") && text[7])
             operation->failure_reason = g_utf8_substring(text + 7, 0, MIN(360, g_utf8_strlen(text + 7, -1)));
@@ -598,6 +602,11 @@ static void append_log(App *app, const char *text)
         gtk_text_buffer_get_start_iter(app->log, &start);
         gtk_text_buffer_insert(app->log, &start, "[Older output removed to keep this view responsive.]\n", -1);
     }
+}
+
+static void append_log(App *app, const char *text)
+{
+    append_output(app, text, FALSE);
 }
 
 static void show_error(App *app, const char *title, const char *message)
@@ -665,7 +674,7 @@ static void protocol_error(Operation *operation, const char *message)
     if (operation->app->confirmation != NULL) {
         AdwMessageDialog *dialog = operation->app->confirmation;
         operation->app->confirmation = NULL;
-        adw_message_dialog_response(dialog, "decline");
+        gtk_window_close(GTK_WINDOW(dialog));
     }
     update_actions(operation->app);
 }
@@ -766,7 +775,7 @@ static void handle_line(Reader *reader)
         return;
     if (!reader->protocol) {
         g_autofree gchar *safe = octoshield_text_sanitize((const gchar *)reader->line->data, reader->line->len);
-        append_log(operation->app, safe);
+        append_output(operation->app, safe, TRUE);
         return;
     }
     OctoshieldEvent event = {0};
@@ -876,7 +885,7 @@ static void bytes_read(GObject *source, GAsyncResult *result, gpointer data)
                 if (reader->protocol)
                     protocol_error(operation, "A helper response exceeded the allowed line length.");
                 else
-                    append_log(operation->app, "[An oversized diagnostic line was omitted.]");
+                    append_output(operation->app, "[An oversized diagnostic line was omitted.]", TRUE);
                 reader->discarding = TRUE;
                 g_byte_array_set_size(reader->line, 0);
             } else {
@@ -1016,7 +1025,7 @@ static void operation_maybe_finish(Operation *operation)
     if (app->confirmation != NULL) {
         AdwMessageDialog *dialog = app->confirmation;
         app->confirmation = NULL;
-        adw_message_dialog_response(dialog, "decline");
+        gtk_window_close(GTK_WINDOW(dialog));
     }
     close_answers(operation);
     if (!operation->done_seen)
@@ -1384,13 +1393,15 @@ static void session_revoke(App *app, const char *reason)
         if (app->confirmation != NULL) {
             AdwMessageDialog *dialog = app->confirmation;
             app->confirmation = NULL;
-            adw_message_dialog_response(dialog, "decline");
+            gtk_window_close(GTK_WINDOW(dialog));
         }
     }
     app->usb_review_launch = FALSE;
     g_clear_pointer(&app->pending_request, request_free);
-    if (app->preview != NULL) adw_message_dialog_response(app->preview, "cancel");
-    if (app->usb_prompt != NULL) adw_message_dialog_response(app->usb_prompt, "block");
+    /* Closing invokes each dialog's safe close response and removes the
+     * window. Emitting a response alone leaves the private content visible. */
+    if (app->preview != NULL) gtk_window_close(GTK_WINDOW(app->preview));
+    if (app->usb_prompt != NULL) gtk_window_close(GTK_WINDOW(app->usb_prompt));
     clear_private_state(app);
     if (app->access_status != NULL) gtk_label_set_text(app->access_status, reason);
     update_actions(app);
@@ -1501,7 +1512,7 @@ static void session_event(Session *session)
         JsonNode *text = json_object_get_member(object, "text");
         if (text != NULL && JSON_NODE_HOLDS_VALUE(text) && json_node_get_value_type(text) == G_TYPE_STRING) {
             g_autofree gchar *safe = octoshield_text_sanitize(json_node_get_string(text), -1);
-            append_log(app, safe);
+            append_output(app, safe, TRUE);
         } else session_revoke(app, "Invalid administrator diagnostic output.");
         return;
     }
@@ -2751,7 +2762,7 @@ static void show_usb_devices(App *app, JsonArray *devices)
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Device status unavailable");
         adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Refresh after the status service has observed connected hardware.");
         gtk_list_box_append(app->usb_devices, row);
-        if (app->usb_prompt != NULL) adw_message_dialog_response(app->usb_prompt, "block");
+        if (app->usb_prompt != NULL) gtk_window_close(GTK_WINDOW(app->usb_prompt));
         return;
     }
     g_autoptr(GHashTable) attached = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -2813,7 +2824,7 @@ static void show_usb_devices(App *app, JsonArray *devices)
     }
     if (app->usb_prompt != NULL) {
         UsbDevice *prompted = g_object_get_data(G_OBJECT(app->usb_prompt), "usb-device");
-        if (!usb_device_current(app, prompted)) adw_message_dialog_response(app->usb_prompt, "block");
+        if (!usb_device_current(app, prompted)) gtk_window_close(GTK_WINDOW(app->usb_prompt));
     }
     update_actions(app);
     maybe_prompt_usb(app);
@@ -4454,17 +4465,26 @@ static void build_recovery(App *app)
     gtk_box_append(GTK_BOX(page), text_label("If a system operation fails after an earlier step completed, some changes may already be in effect. Keep the operation details and inspect the recorded transaction before retrying or recovering.", "dim-label"));
 }
 
-static void navigation_selected(GtkListBox *list, GtkListBoxRow *row, gpointer data)
+static void navigation_activated(GtkListBox *list, GtkListBoxRow *row, gpointer data)
 {
     (void)list;
+    (void)row;
+    App *app = data;
+    if (adw_overlay_split_view_get_collapsed(app->split))
+        adw_overlay_split_view_set_show_sidebar(app->split, FALSE);
+}
+
+static void navigation_selected(GtkListBox *list, GtkListBoxRow *row, gpointer data)
+{
     if (row == NULL) return;
     App *app = data;
     const char *page = g_object_get_data(G_OBJECT(row), "page-name");
+    /* Focusing the current row when opening the drawer can reselect it. */
+    gboolean changed = g_strcmp0(gtk_stack_get_visible_child_name(app->pages), page) != 0;
     gtk_stack_set_visible_child_name(app->pages, page);
     GtkStackPage *current = gtk_stack_get_page(app->pages, gtk_stack_get_visible_child(app->pages));
     adw_window_title_set_title(app->page_title, gtk_stack_page_get_title(current));
-    if (adw_overlay_split_view_get_collapsed(app->split))
-        adw_overlay_split_view_set_show_sidebar(app->split, FALSE);
+    if (changed) navigation_activated(list, row, app);
     if (app->auth_required && administrator_ready(app)) {
         if (g_str_equal(page, "office")) ensure_private_refresh(app, 3U);
         else if (g_str_equal(page, "privacy")) ensure_private_refresh(app, 2U);
@@ -4534,7 +4554,9 @@ static GtkWidget *build_sidebar(App *app)
     gtk_widget_set_margin_bottom(brand, 12);
     gtk_widget_set_margin_top(brand, 6);
     gtk_box_append(GTK_BOX(brand), brand_widget(app, 40, 46));
-    gtk_box_append(GTK_BOX(brand), text_label("OctoShield", "title-2"));
+    GtkWidget *brand_title = text_label("OctoShield", "title-3");
+    gtk_label_set_wrap(GTK_LABEL(brand_title), FALSE);
+    gtk_box_append(GTK_BOX(brand), brand_title);
     gtk_box_append(GTK_BOX(box), brand);
     GtkWidget *list = gtk_list_box_new();
     app->navigation = GTK_LIST_BOX(list);
@@ -4558,6 +4580,7 @@ static GtkWidget *build_sidebar(App *app)
         gtk_list_box_append(app->navigation, row);
     }
     g_signal_connect(list, "row-selected", G_CALLBACK(navigation_selected), app);
+    g_signal_connect(list, "row-activated", G_CALLBACK(navigation_activated), app);
     gtk_box_append(GTK_BOX(box), list);
     GtkWidget *about = sidebar_action("About OctoShield", "help-about-symbolic", G_CALLBACK(about_clicked), app);
     gtk_widget_set_vexpand(about, TRUE);
