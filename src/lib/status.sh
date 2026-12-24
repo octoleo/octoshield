@@ -537,28 +537,29 @@ status::network_snapshot() {
          shares:($shares|split("\n")|map(select(length>0)|split(" ")|{key:.[0],value:.[1]})|from_entries)}'
 }
 
+# Use the same result contract when collecting a probe and reading the cache.
+STATUS_RESULT_JQ='
+    def profile_id: type=="string" and test("^[a-z][a-z0-9-]{0,31}$");
+    def result: type=="object" and (.state | IN("active","inactive","partial","unknown","unsupported"))
+        and (.summary | type=="string" and length<=1024);
+'
 status::valid_result() {
-    jq -e 'type == "object" and (.state | IN("active","inactive","partial","unknown","unsupported")) and (.summary | type == "string" and length <= 1024)' >/dev/null 2>&1
+    jq -se "$STATUS_RESULT_JQ"'length==1 and (.[0] | result)' >/dev/null 2>&1
 }
 
 status::control() {
-    local name=$1 profile='' observed live
-    if declare -F profiles::active >/dev/null; then profile=$(profiles::active "$name" 2>/dev/null) || profile=; fi
-    case "$name" in
-        firewall | network | services | monitor)
-            if [[ -n $profile && $profile != unmanaged ]] && declare -F profiles::verify >/dev/null; then
-                observed=$(profiles::verify "$name" 2>/dev/null) || observed=
-                if [[ $name == monitor ]] && live=$(status::monitor); then
-                    observed=$(jq -c --argjson live "$live" --arg profile "$profile" '
-                        if .state=="active" then $live else .monitoring=$live.monitoring end | .profile=$profile' <<<"$observed") || observed=
-                fi
-                if status::valid_result <<<"$observed"; then printf '%s\n' "$observed"; else status::result unknown 'The effective profile could not be verified.'; fi
-                return
-            fi
-            ;;
-    esac
-    observed=$("status::$name" 2>/dev/null) || observed=
-    if status::valid_result <<<"$observed"; then printf '%s\n' "$observed"; else status::result unknown 'This protection could not be inspected.'; fi
+    local name=$1 profile=$2 observed live failure='This protection could not be inspected.'
+    if [[ $profile != unmanaged ]]; then
+        failure='The effective profile could not be verified.'
+        observed=$(profile_controls::verify "$name" 2>/dev/null) || observed=
+        if [[ $name == monitor ]] && live=$(status::monitor); then
+            observed=$(jq -c --argjson live "$live" --arg profile "$profile" '
+                if .state=="active" then $live else .monitoring=$live.monitoring end | .profile=$profile' <<<"$observed") || observed=
+        fi
+    else
+        observed=$("status::$name" 2>/dev/null) || observed=
+    fi
+    if status::valid_result <<<"$observed"; then printf '%s\n' "$observed"; else status::result unknown "$failure"; fi
 }
 
 status::profile_snapshot() {
@@ -598,50 +599,59 @@ status::profile_snapshot() {
     ' <<<"$data" 2>/dev/null || printf '%s\n' '{"available":false,"state":"unknown","active":"unmanaged","global":"unmanaged","assignments":{},"overrides":{},"results":{},"catalog":[]}'
 }
 
-status::_project_usb_devices() {
-    # Project fields explicitly: never publish USBGuard hashes or serials.
-    jq -ce '[.[] | select(
-        (.id | type == "number" and . >= 1 and . <= 4294967294 and floor == .) and
-        (.token | type == "string" and test("^[a-f0-9]{64}$")) and
+# Collection and cache reads agree on device identity, labels and pending counts.
+STATUS_USB_JQ='
+    def digest: type=="string" and test("^[a-f0-9]{64}$");
+    def functions: type=="string" and length<=192 and test("^[A-Za-z, ]*$");
+    def unsafe: "[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]";
+    def device:
+        (.id | type=="number" and .>=1 and .<=4294967294 and floor==.) and
+        (.token | digest) and (.profile | profile_id) and
         (.state | IN("allowed","blocked","rejected")) and
         (.category | IN("input","storage","network","hub","other")) and
-        (.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) and
-        (.vendor_product | type == "string" and test("^[A-Fa-f0-9]{4}:[A-Fa-f0-9]{4}$")) and
-        (.port | type == "string" and length <= 128 and test("^[0-9]+-[0-9]+(\\.[0-9]+)*$")) and
-        (.remembered | type == "boolean")) |
-        ((.name // "") | if type == "string" then gsub("[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]";"") | .[0:128] else "" end) as $name |
-        {id,token,state,category,profile,vendor_product,port,remembered,name:$name,
-         functions:(.functions | if type == "string" and length <= 192 and test("^[A-Za-z, ]*$") then . else "" end),label:(if $name == "" then "USB device" else $name end)}] | .[0:256]' 2>/dev/null
+        (.vendor_product | type=="string" and test("^[A-Fa-f0-9]{4}:[A-Fa-f0-9]{4}$")) and
+        (.port | type=="string" and length<=128 and test("^[0-9]+-[0-9]+(\\.[0-9]+)*$")) and
+        (.remembered | type=="boolean");
+    def consistent(profile): all(.[]; .profile==profile) and
+        (map(.id) | unique | length)==length and (map(.token) | unique | length)==length;
+    def pending: map(select(.state=="blocked" or .state=="rejected")) | length;
+'
+
+# Inspect once per refresh. Only explicitly projected fields can leave this function.
+status::_usb_snapshot() {
+    local snapshot
+    snapshot=$(usb::profile_snapshot 2>/dev/null) || snapshot='{}'
+    jq -cse "$STATUS_RESULT_JQ$STATUS_USB_JQ"'
+        if length==1 and (.[0].status | result) then .[0]
+        else {status:{state:"unknown",summary:"USB protection cannot be verified."}} end |
+        .status |= ({state,summary,pending,action,profile} |
+            .pending |= (if type=="number" and .>=0 and .<=65535 and floor==. then . else null end) |
+            .profile |= (if profile_id then . else "unmanaged" end)) |
+        (.available==true and (.devices | type=="array")) as $available |
+        (if $available then .devices else [] end) as $raw |
+        ([$raw[] | select(device) |
+            (.name | if type=="string" then gsub(unsafe;"") | .[0:128] else "" end) as $name |
+            {id,token,state,category,profile,vendor_product,port,remembered,name:$name,
+             functions:(.functions | if functions then . else "" end),label:(if $name=="" then "USB device" else $name end)}] |
+            .[0:256]) as $devices |
+        .status.profile as $profile |
+        {status,available:$available,devices:$devices,pending:(if $available then ($devices|pending) else null end),
+         complete:($available and ($devices | length==($raw|length) and consistent($profile)))}' <<<"$snapshot"
 }
 
-# This independent, inexpensive snapshot never advances the full inspection's
-# checked_at. A slow firewall/exposure inspection cannot keep a USB modal stale.
+# A fast refresh must never advance the timestamp of the full inspection.
 status::collect_usb() {
-    local observed raw='' snapshot devices='[]' available=false profile=unmanaged checked
-    # Only a single verified observation can bind actions to device rows.
-    snapshot=$(usb::profile_snapshot 2>/dev/null) || snapshot='{}'
-    observed=$(jq -c '.status' <<<"$snapshot") || observed=
-    raw=$(jq -ce 'select(.available == true) | .devices' <<<"$snapshot") || raw=
-    status::valid_result <<<"$observed" || observed=$(status::result unknown 'USB protection cannot be verified.')
-    profile=$(jq -r '.profile // "unmanaged"' <<<"$observed") || return 1
-    [[ $profile =~ ^[a-z][a-z0-9-]{0,31}$ ]] || profile=unmanaged
-    if [[ $(jq -r .state <<<"$observed") =~ ^(active|partial)$ && -n $raw ]] && devices=$(status::_project_usb_devices <<<"$raw"); then
-        # Treat omitted/invalid rows or mixed profiles as an unavailable read,
-        # never as a successful empty list or an actionable partial inventory.
-        if jq -e --argjson raw "$raw" --arg profile "$profile" '
-            ($raw | type == "array" and length <= 256) and length == ($raw | length) and
-            (map(.id) | unique | length) == length and (map(.token) | unique | length) == length and
-            all(.[]; .profile == $profile)' <<<"$devices" >/dev/null 2>&1; then available=true; fi
-    fi
-    if [[ $available != true ]]; then
-        devices='[]'
-        observed=$(jq -c '{state:"unknown",action:.action,summary:((.summary | .[0:800]) + " Connected USB devices could not be refreshed. No device approval is available until a fresh inspection succeeds.")}' <<<"$observed") || return 1
-    fi
-    checked=$(date +%s) || return 1
-    jq -cn --argjson checked "$checked" --argjson available "$available" --argjson observed "$observed" --arg profile "$profile" --argjson devices "$devices" '
-        {schema:1,checked_at:$checked,usb:{available:$available,state:$observed.state,summary:$observed.summary,profile:$profile,
-          action:($observed.action | if IN("setup","resume","start","review","retry","none") then . elif $available then "none" else "retry" end),
-          pending:(if $available then ($devices | map(select(.state == "blocked" or .state == "rejected")) | length) else null end),devices:$devices}}'
+    local snapshot checked
+    snapshot=$(status::_usb_snapshot) && checked=$(date +%s) || return 1
+    jq -c --argjson checked "$checked" '
+        (.complete and (.status.state | IN("active","partial"))) as $ok |
+        .status + {available:$ok,devices:.devices,pending:.pending} |
+        if $ok then . else
+            .devices=[] | .pending=null | .state="unknown" |
+            .summary=(.summary[0:800] + " Connected USB devices could not be refreshed. No device approval is available until a fresh inspection succeeds.")
+        end |
+        .action |= (if IN("setup","resume","start","review","retry","none") then . elif $ok then "none" else "retry" end) |
+        {schema:1,checked_at:$checked,usb:.}' <<<"$snapshot"
 }
 
 status::version() {
@@ -655,15 +665,21 @@ status::version() {
 }
 
 status::collect() {
-    local controls='{}' exposures='{}' monitoring=null name observed profiles network pending checked devices usb_profile version usb_snapshot='' repairs=''
+    local controls='{}' exposures='{}' monitoring=null name observed profiles profile network checked version usb_snapshot='' repairs=''
     version=$(status::version) || return 1
     profiles=$(status::profile_snapshot) || return 1
     for name in firewall usb network services monitor updates apparmor; do
         if [[ $name == usb ]]; then
-            usb_snapshot=$(usb::profile_snapshot 2>/dev/null) || usb_snapshot='{}'
-            observed=$(jq -c '.status' <<<"$usb_snapshot") || observed=
-            status::valid_result <<<"$observed" || observed=$(status::result unknown 'USB protection cannot be verified.')
-        else observed=$(status::control "$name") || return 1; fi
+            usb_snapshot=$(status::_usb_snapshot) || return 1
+            observed=$(jq -c .status <<<"$usb_snapshot") || return 1
+        else
+            # Reuse the assignments already read under the inspection lock.
+            profile=unmanaged
+            if [[ $name != updates && $name != apparmor ]]; then
+                profile=$(jq -r --arg name "$name" '.assignments[$name] // "unmanaged"' <<<"$profiles") || return 1
+            fi
+            observed=$(status::control "$name" "$profile") || return 1
+        fi
         if [[ $name == monitor ]]; then
             monitoring=$(jq -c '.monitoring |
                 if (.running|type)!="boolean" then null
@@ -672,20 +688,20 @@ status::collect() {
         fi
         # Project the adapter result, so device descriptors cannot accidentally
         # leak into the public cache as adapters gain more private fields.
-        observed=$(jq -c --arg name "$name" '
-            {state,summary,pending:(if $name=="usb" then .pending else .pending // 0 end),profile:(if (.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) then .profile else "unmanaged" end)}
+        controls=$(jq -c --arg name "$name" --argjson current "$controls" --argjson profiles "$profiles" "$STATUS_RESULT_JQ"'
+            {state,summary,pending:(if $name=="usb" then .pending else .pending // 0 end),
+             profile:(if (.profile | profile_id) then .profile else "unmanaged" end)}
             + (if .disabled_by_profile==true and (($name=="monitor" and .state=="inactive") or ($name=="services" and .state=="active"))
-               then {disabled_by_profile:true} else {} end)' <<<"$observed") || return 1
-        case "$name" in
-            firewall | usb | network | services | monitor)
-                observed=$(jq -cn --argjson profiles "$profiles" --argjson value "$observed" --arg name "$name" '
-                    if $profiles.available != true then $value + {state:"unknown",summary:"Saved profile state could not be read; effective protection cannot be matched to your requested settings."}
-                    elif ($profiles.switch[$name] | IN("skipped","failed","applying","unverified")) then $value + {state:"partial",summary:("Switch to " + $profiles.global + " · " + $profiles.switch[$name] + ". " + $value.summary)}
-                    elif ($profiles.results[$name].status | IN("failed","pending","applying")) then $value + {state:"partial",summary:("The requested profile change is " + $profiles.results[$name].status + ". " + $value.summary)}
-                    else $value end | if .state|IN("partial","unknown") then del(.disabled_by_profile) else . end') || return 1
-                ;;
-        esac
-        controls=$(jq -cn --argjson current "$controls" --arg name "$name" --argjson value "$observed" '$current + {($name):$value}') || return 1
+               then {disabled_by_profile:true} else {} end) |
+            if ($name|IN("updates","apparmor")) then .
+            elif $profiles.available!=true then . + {state:"unknown",summary:"Saved profile state could not be read; effective protection cannot be matched to your requested settings."}
+            elif ($profiles.switch[$name]|IN("skipped","failed","applying","unverified")) then
+                . + {state:"partial",summary:("Switch to " + $profiles.global + " · " + $profiles.switch[$name] + ". " + .summary)}
+            elif ($profiles.results[$name].status|IN("failed","pending","applying")) then
+                . + {state:"partial",summary:("The requested profile change is " + $profiles.results[$name].status + ". " + .summary)}
+            else . end |
+            if .state|IN("partial","unknown") then del(.disabled_by_profile) else . end |
+            $current + {($name):.}' <<<"$observed") || return 1
     done
     for name in secure_boot disk_encryption thunderbolt containers forwarding; do
         observed=$("status::$name" 2>/dev/null) || observed=
@@ -700,27 +716,19 @@ status::collect() {
     else repairs=; fi
     status::valid_result <<<"$repairs" || repairs=$(status::result unknown 'System repair status could not be verified. Run Repair system to inspect known retired settings.')
     network=$(status::network_snapshot) || return 1
-    devices=$(jq -c 'if .available == true then .devices else [] end' <<<"$usb_snapshot" | status::_project_usb_devices) || return 1
-    if ! jq -e '.available == true' <<<"$usb_snapshot" >/dev/null; then
-        pending=null
-    else
-        pending=$(jq -er --argjson devices "$devices" '[($devices | map(select(.state == "blocked" or .state == "rejected")) | length),(.usb.pending | if type == "number" and . >= 0 and . <= 65535 and floor == . then . else 0 end)] | max' <<<"$controls") || pending=null
-    fi
-    usb_profile=$(jq -er .usb.profile <<<"$controls") || return 1
     checked=$(date +%s) || return 1
-    jq -cn --arg version "$version" --argjson checked "$checked" \
+    jq -c --arg version "$version" --argjson checked "$checked" \
         --argjson controls "$controls" --argjson monitoring "$monitoring" --argjson exposures "$exposures" --argjson profiles "$profiles" \
-        --argjson network "$network" --argjson pending "$pending" --argjson devices "$devices" --argjson repairs "$repairs" --arg usb_profile "$usb_profile" \
-        '{schema:1,version:$version,checked_at:$checked,controls:$controls,monitoring:$monitoring,exposures:$exposures,profiles:$profiles,network:$network,usb:{available:($pending != null),pending:$pending,devices:$devices,profile:$usb_profile},recovery:{repairs:$repairs}}'
+        --argjson network "$network" --argjson repairs "$repairs" '
+        {schema:1,version:$version,checked_at:$checked,controls:$controls,monitoring:$monitoring,exposures:$exposures,
+         profiles:$profiles,network:$network,recovery:{repairs:$repairs},
+         usb:{available,devices,profile:.status.profile,pending:(if .available then ([.pending,.status.pending]|max) else null end)}}' <<<"$usb_snapshot"
 }
 
 # Full and fast snapshots carry the same public device fields. The
 # USB agent also requires a fresh matching profile and unique device tokens.
 status::_validate_cache() {
-    jq -e --arg cache "$1" '
-        def state: IN("active","inactive","partial","unknown","unsupported");
-        def result: (.state | state) and (.summary | type == "string" and length <= 1024);
-        def digest: type=="string" and test("^[a-f0-9]{64}$");
+    jq -e --arg cache "$1" "$STATUS_RESULT_JQ$STATUS_USB_JQ"'
         def system_snapshot:
             (.network.shares == null or (.network.shares|type=="object" and length<=256 and all(to_entries[];(.key|digest) and (.value|digest)))) and
             (.exposures.containers.publications==null or (.exposures.containers.publications|type=="object" and length<=64 and
@@ -743,26 +751,17 @@ status::_validate_cache() {
              else (.usb.pending | type == "number" and . >= 0 and . <= 65535 and floor == .) end);
         def usb_snapshot:
             (.usb | result) and
-            (.usb.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) and
+            (.usb.profile | profile_id) and
             (.usb.action | IN(null,"setup","resume","start","review","retry","none")) and
-            (.usb as $usb | all($usb.devices[]; .profile == $usb.profile)) and
-            (.usb.devices | (map(.id) | unique | length) == length and (map(.token) | unique | length) == length) and
-            (if .usb.available then .usb.pending == (.usb.devices | map(select(.state == "blocked" or .state == "rejected")) | length)
+            (.usb as $usb | .usb.devices | consistent($usb.profile)) and
+            (if .usb.available then .usb.pending == (.usb.devices | pending)
              else .usb.pending == null and .usb.state == "unknown" and (.usb.devices | length == 0) end);
         type == "object" and .schema == 1 and
         (.checked_at | type == "number" and . >= 0 and . <= 9007199254740991 and floor == .) and
         (.usb | type == "object") and (.usb.available | type == "boolean") and
-        (.usb.devices | type == "array" and length <= 256 and all(.[];
-            (.id | type == "number" and . >= 1 and . <= 4294967294 and floor == .) and
-            (.token | digest) and
-            (.state | IN("allowed","blocked","rejected")) and
-            (.category | IN("input","storage","network","hub","other")) and
-            (.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) and
-            (.vendor_product | type == "string" and test("^[A-Fa-f0-9]{4}:[A-Fa-f0-9]{4}$")) and
-            (.port | type == "string" and length <= 128 and test("^[0-9]+-[0-9]+(\\.[0-9]+)*$")) and
-            (.functions == null or (.functions | type == "string" and length <= 192 and test("^[A-Za-z, ]*$"))) and
-            (.remembered | type == "boolean") and
-            (all(.name,.label; type == "string" and length <= 128 and (test("[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]") | not))))) and
+        (.usb.devices | type=="array" and length<=256 and all(.[];
+            device and (.functions==null or (.functions | functions)) and
+            all(.name,.label; type=="string" and length<=128 and (test(unsafe)|not)))) and
         (if $cache == "usb" then usb_snapshot elif $cache == "status" then system_snapshot else false end)
     ' >/dev/null 2>&1
 }
