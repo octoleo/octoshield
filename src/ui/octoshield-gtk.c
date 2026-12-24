@@ -488,7 +488,7 @@ static void reset_profile_choices(App *app)
     g_hash_table_iter_init(&iter, app->setting_choices);
     while (g_hash_table_iter_next(&iter, NULL, &value)) {
         g_object_set_data(G_OBJECT(value), "saved-value", NULL);
-        gtk_drop_down_set_selected(value, GTK_INVALID_LIST_POSITION);
+        gtk_drop_down_set_model(value, NULL);
         adw_action_row_set_subtitle(g_object_get_data(G_OBJECT(value), "row"), NULL);
     }
 }
@@ -2727,7 +2727,9 @@ static void update_catalog(App *app, JsonArray *catalog)
     if (selected_profile(app, app->edit_profile) == NULL) {
         app->editor_revision++;
         reset_profile_choices(app);
-        gtk_label_set_text(app->profile_details, "The selected profile is no longer available. Choose a profile to continue.");
+        gtk_widget_set_visible(app->profile_fields, FALSE);
+        gtk_label_set_text(app->profile_details, "");
+        gtk_label_set_text(app->editor_scope, "The selected profile is no longer available. Choose a profile to continue.");
     }
     profile_actions(app);
 }
@@ -3418,7 +3420,10 @@ static void handle_data_log(App *app, const char *text)
             const char *saved = service ? (selection < 3 ? description : NULL) :
                                 (selection == 0 ? "true" : selection == 1 ? "false" : NULL);
             g_object_set_data_full(G_OBJECT(value), "saved-value", g_strdup(saved), g_free);
-            gtk_drop_down_set_selected(value, saved ? selection : GTK_INVALID_LIST_POSITION);
+            /* A nonempty GtkDropDown may automatically select its first item.
+             * Only offer choices when the corresponding saved value exists. */
+            gtk_drop_down_set_model(value, saved ? g_object_get_data(G_OBJECT(value), "choices") : NULL);
+            if (saved) gtk_drop_down_set_selected(value, selection);
             if (!saved) complete = FALSE;
             if (service) {
                 const char *state = string_member(original, path[1], NULL);
@@ -3735,8 +3740,9 @@ static void build_protections(App *app)
             group_add(group, GTK_WIDGET(app->editor_usb));
             group = group_new(edit, "Services", "Office and Home originally keep Ubuntu’s printing and Bluetooth settings. Conference and Public disable them. Disabling Bluetooth, SSH or remote desktop may disconnect input or remote access.");
         } else if (i == 8) group = group_new(edit, "Monitoring", NULL);
-        GtkDropDown *choice = GTK_DROP_DOWN(gtk_drop_down_new_from_strings(g_str_has_prefix(profile_settings[i][0], "services.") ? service_choices : boolean_choices));
-        gtk_drop_down_set_selected(choice, GTK_INVALID_LIST_POSITION);
+        GtkDropDown *choice = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
+        const char *const *values = g_str_has_prefix(profile_settings[i][0], "services.") ? service_choices : boolean_choices;
+        g_object_set_data_full(G_OBJECT(choice), "choices", gtk_string_list_new(values), g_object_unref);
         g_hash_table_insert(app->setting_choices, (gpointer)profile_settings[i][0], choice);
         GtkWidget *row = control_row(profile_settings[i][1], NULL, GTK_WIDGET(choice));
         g_object_set_data(G_OBJECT(choice), "row", row);

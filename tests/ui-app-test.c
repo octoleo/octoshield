@@ -594,12 +594,16 @@ static void test_profile_choice_freshness(void)
     g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, 0);
     g_assert_cmpuint(gtk_drop_down_get_selected(ssh), ==, 0);
     handle_data_log(&test_app, "{\"id\":\"home\"}");
+    g_assert_null(gtk_drop_down_get_model(automatic));
+    g_assert_null(gtk_drop_down_get_model(ssh));
     g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, GTK_INVALID_LIST_POSITION);
     g_assert_cmpuint(gtk_drop_down_get_selected(ssh), ==, GTK_INVALID_LIST_POSITION);
     handle_data_log(&test_app, known);
     test_app.operation = NULL;
     for (guint i = 0; i < test_app.profile_ids->len; i++)
         if (g_str_equal(g_ptr_array_index(test_app.profile_ids, i), "office")) gtk_drop_down_set_selected(test_app.edit_profile, i);
+    g_assert_null(gtk_drop_down_get_model(automatic));
+    g_assert_null(gtk_drop_down_get_model(ssh));
     g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, GTK_INVALID_LIST_POSITION);
     g_assert_cmpuint(gtk_drop_down_get_selected(ssh), ==, GTK_INVALID_LIST_POSITION);
     g_assert_null(strstr(gtk_label_get_text(test_app.profile_details), "Saved profile: home"));
