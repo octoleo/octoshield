@@ -251,7 +251,9 @@ struct Operation {
     gboolean revoked;
     gboolean firewall_change;
     gboolean connection_change;
+    gboolean privacy_save;
     gboolean access_change;
+    gboolean access_withdrawal;
     gboolean automatic;
     guint inspection;
     guint64 request_id;
@@ -349,6 +351,12 @@ struct App {
     GtkWidget *access_address;
     GtkWidget *access_network_row;
     GtkListBox *access_rules;
+    GtkListBox *access_saved;
+    GtkWidget *access_pending;
+    GtkWidget *access_recovery;
+    GtkExpander *access_form;
+    GtkLabel *access_stamp;
+    gint64 access_observed_at;
     GtkLabel *access_summary;
     GtkLabel *access_editing;
     GtkButton *access_submit;
@@ -381,6 +389,14 @@ struct App {
     GtkDropDown *privacy_discovery;
     GtkDropDown *privacy_mac;
     GtkWidget *privacy_mac_row;
+    GtkWidget *privacy_save;
+    GtkWidget *privacy_connect;
+    GtkWidget *privacy_discard;
+    GtkListBox *privacy_findings;
+    AdwActionRow *privacy_rows[3];
+    gchar *privacy_target;
+    gchar *privacy_token;
+    gboolean privacy_syncing;
     GtkLabel *privacy_summary;
     GtkLabel *privacy_source;
     GtkLabel *diagnostics_title;
@@ -464,6 +480,10 @@ static gboolean session_send(Session *session, JsonBuilder *builder);
 static gboolean refresh_private(gpointer data);
 static gboolean show_access(App *app, JsonObject *root);
 static gboolean show_connections(App *app, JsonObject *root);
+static void privacy_actions(App *app, gboolean enabled);
+static void privacy_clear_draft(App *app);
+static GtkDropDown *privacy_field(App *app, guint i);
+static void privacy_findings(App *app, JsonObject *root);
 static gboolean show_diagnostics(App *app, JsonObject *root);
 static gboolean show_container_plan(App *app, JsonObject *root);
 static void review_status_clicked(GtkButton *button, gpointer data);
@@ -475,6 +495,8 @@ static void clear_list(GtkListBox *list);
 static void access_cancel_edit(GtkButton *button, gpointer data);
 static void access_update_actions(App *app, gboolean enabled);
 static void access_invalidate(App *app, const char *message);
+static void access_clear_rules(App *app);
+static void access_refresh_stamp(App *app);
 static void access_retain_failure(App *app);
 static gboolean administrator_ready(App *app)
 {
@@ -549,6 +571,7 @@ static void branding_clear(App *app)
     g_clear_pointer(&app->access_inspected_profile, g_free);
     g_clear_pointer(&app->access_transaction, g_free);
     g_clear_pointer(&app->access_network_identity, g_free);
+    privacy_clear_draft(app);
     g_clear_pointer(&app->connection_data, json_array_unref);
     g_clear_pointer(&app->lan_options, g_ptr_array_unref);
     g_clear_pointer(&app->container_plan, json_object_unref);
@@ -992,7 +1015,8 @@ static void remember_result(Operation *op, gboolean success, int outcome)
             op->profile_target != NULL ? "Choose the profile again and inspect its saved settings." :
             op->changes ? "Check the last change in Recovery & updates before retrying." :
             "Refresh this view and retry the inspection.";
-        app->result_summary = g_strdup_printf("%s\n\n%s %s", reason, effect, next);
+        const char *warning = op->access_withdrawal && !g_str_has_prefix(reason, "Closure unconfirmed") ? "Closure unconfirmed. " : "";
+        app->result_summary = g_strdup_printf("%s%s\n\n%s %s", warning, reason, effect, next);
     }
     if (app->activity_button != NULL) {
         gtk_widget_set_visible(app->activity_button, TRUE);
@@ -1026,6 +1050,7 @@ static void operation_maybe_finish(Operation *operation)
     gboolean changed_access = operation->access_change;
     gboolean changed_firewall = operation->firewall_change;
     gboolean changed_connection = operation->connection_change;
+    if (success && operation->privacy_save) privacy_clear_draft(app);
     gboolean changed_container = g_str_equal(operation->title, "Restrict container to this computer");
     if (!success) {
         app->private_refresh = 0;
@@ -1234,9 +1259,11 @@ static void launch_request(Request *request)
             guint changed = changed_private_resources(count, args);
             operation->firewall_change = (changed & 1U) != 0;
             operation->connection_change = (changed & 2U) != 0;
+            operation->privacy_save = count == 7 && g_str_equal(args[0], "connections") && g_str_equal(args[1], "save");
+            operation->access_withdrawal = count == 4 && g_str_equal(args[0], "access") && g_str_equal(args[1], "revoke");
             operation->access_change = count >= 2 && g_str_equal(args[0], "access") &&
                 (g_str_equal(args[1], "allow") || g_str_equal(args[1], "update") ||
-                 (count == 4 && g_str_equal(args[1], "revoke") && g_strcmp0(app->access_edit_id, args[3]) == 0));
+                 (operation->access_withdrawal && g_strcmp0(app->access_edit_id, args[3]) == 0));
             if (operation->connection_change) {
                 app->connections_loaded = FALSE;
                 app->connections_checked_at = 0;
@@ -1271,7 +1298,7 @@ static void launch_request(Request *request)
         g_str_equal(request->title, "Review container local access");
     if (g_str_equal(request->title, "Refresh access permissions")) {
         access_invalidate(app, "Inspecting the recorded assignment, current firewall and recovery options…");
-        clear_list(app->access_rules);
+        access_clear_rules(app);
         gtk_label_set_text(app->access_summary, "Inspecting saved and active permissions…");
     }
     if (g_str_equal(request->title, "Refresh connections")) {
@@ -1389,7 +1416,11 @@ static void clear_private_state(App *app)
     g_clear_pointer(&app->access_network_identity, g_free);
     g_clear_pointer(&app->connection_data, json_array_unref);
     g_clear_pointer(&app->lan_options, g_ptr_array_unref);
+    privacy_clear_draft(app);
+    clear_list(app->privacy_findings);
     gtk_drop_down_set_model(app->privacy_connection, NULL);
+    gtk_widget_set_visible(app->privacy_connect, FALSE);
+    for (guint i = 0; i < 3; i++) adw_action_row_set_subtitle(app->privacy_rows[i], NULL);
     gtk_drop_down_set_model(app->access_network, NULL);
     gtk_drop_down_set_selected(app->privacy_autoconnect, 2);
     gtk_drop_down_set_selected(app->privacy_discovery, 2);
@@ -1399,7 +1430,7 @@ static void clear_private_state(App *app)
     gtk_label_set_text(app->privacy_source, "");
     adw_action_row_set_subtitle(ADW_ACTION_ROW(app->access_network_row), "");
     access_cancel_edit(NULL, app);
-    clear_list(app->access_rules);
+    access_clear_rules(app);
     access_invalidate(app, "Inspect the firewall to see its current state.");
     gtk_label_set_text(app->access_summary, "Refresh to inspect current permissions.");
     gtk_text_buffer_set_text(app->access_failure_log, "", 0);
@@ -2021,8 +2052,8 @@ static void input_action_clicked(GtkButton *button, gpointer data)
         if (index >= G_N_ELEMENTS(units))
             return;
         args[0] = "office"; args[1] = "service"; args[2] = units[index]; count = 3;
-        title = "Restore an office service";
-        impact = g_strdup_printf("Unmask, enable and start %s and its related activation units. This restores service availability; any required firewall exception is a separate decision.", units[index]);
+        title = "Enable and start a service";
+        impact = g_strdup_printf("Unmask, enable and start %s and its related activation units. Granting firewall access is a separate decision.", units[index]);
         break;
     }
     case INPUT_BACKUP_SHOW:
@@ -2041,8 +2072,8 @@ static void update_actions(App *app)
         gtk_widget_set_sensitive(g_ptr_array_index(app->operation_widgets, i), enabled);
     if (app->usb_devices != NULL) gtk_widget_set_sensitive(GTK_WIDGET(app->usb_devices), enabled);
     if (app->usb_saved != NULL) gtk_widget_set_sensitive(GTK_WIDGET(app->usb_saved), enabled);
-    if (app->access_rules != NULL) gtk_widget_set_sensitive(GTK_WIDGET(app->access_rules), enabled);
     access_update_actions(app, enabled);
+    privacy_actions(app, enabled);
     profile_actions(app);
     if (app->diagnostics_findings != NULL) gtk_widget_set_sensitive(GTK_WIDGET(app->diagnostics_findings), enabled);
     if (app->activity_button != NULL)
@@ -3290,6 +3321,7 @@ static gboolean refresh_status(gpointer data)
     App *app = data;
     if (app->shutting_down || app->status_rows == NULL ||
         (app->auth_required && !administrator_ready(app) && !app->usb_review_launch)) return G_SOURCE_CONTINUE;
+    access_refresh_stamp(app);
     g_autoptr(JsonNode) root = read_observation_cache("status.json", 90);
     if (root != NULL && json_object_get_int_member(json_node_get_object(root), "checked_at") < app->status_not_before)
         g_clear_pointer(&root, json_node_unref);
@@ -3949,7 +3981,10 @@ static void access_update_actions(App *app, gboolean enabled)
 {
     if (app->access_submit == NULL) return;
     gboolean current = access_current(app);
+    gtk_widget_set_sensitive(GTK_WIDGET(app->access_rules), enabled && current);
+    gtk_widget_set_sensitive(GTK_WIDGET(app->access_saved), enabled && current);
     gboolean ready = current && app->access_ready;
+    gtk_widget_set_visible(app->access_recovery, !ready);
     gtk_widget_set_sensitive(GTK_WIDGET(app->access_submit), enabled && ready);
     if (app->access_apply != NULL) {
         const char *profile = selected_profile(app, app->access_profile);
@@ -3972,6 +4007,27 @@ static void access_update_actions(App *app, gboolean enabled)
     }
 }
 
+static void access_clear_rules(App *app)
+{
+    clear_list(app->access_rules);
+    clear_list(app->access_saved);
+    gtk_widget_set_visible(app->access_pending, FALSE);
+    gtk_label_set_text(app->access_stamp, "");
+    app->access_observed_at = 0;
+}
+
+/* This is a time label for the evidence. The helper rechecks every change. */
+static void access_refresh_stamp(App *app)
+{
+    if (app->access_observed_at == 0) return;
+    gint64 age = g_get_real_time() / G_USEC_PER_SEC - app->access_observed_at;
+    gboolean stale = !access_current(app) || age < 0 || age >= PRIVATE_INSPECTION_MAX_AGE / G_USEC_PER_SEC;
+    g_autoptr(GDateTime) when = g_date_time_new_from_unix_local(app->access_observed_at);
+    g_autofree gchar *stamp = g_date_time_format(when, stale ?
+        "Stale · Last checked %d %b %H:%M:%S · Refresh to verify" : "Checked %d %b %H:%M:%S");
+    gtk_label_set_text(app->access_stamp, stamp);
+}
+
 static void access_invalidate(App *app, const char *message)
 {
     app->access_loaded = FALSE;
@@ -3981,6 +4037,7 @@ static void access_invalidate(App *app, const char *message)
     app->access_can_reconcile = FALSE;
     g_clear_pointer(&app->access_inspected_profile, g_free);
     g_clear_pointer(&app->access_transaction, g_free);
+    access_refresh_stamp(app);
     if (app->access_recovery_summary != NULL) gtk_label_set_text(app->access_recovery_summary, "Firewall state needs inspection");
     if (app->access_recovery_detail != NULL) gtk_label_set_text(app->access_recovery_detail, message);
     update_actions(app);
@@ -4122,16 +4179,34 @@ static void focus_reviewed_row(App *app)
         else if (gtk_widget_get_visible(GTK_WIDGET(app->access_last_change))) target = GTK_WIDGET(app->access_last_change);
         if (target == NULL) target = GTK_WIDGET(app->access_profile);
     } else if (g_str_equal(topic, "network") && g_strcmp0(page, "privacy") == 0) {
-        guint choice = GTK_INVALID_LIST_POSITION;
-        for (guint i = 0; app->connections_loaded && app->connection_data != NULL && i < json_array_get_length(app->connection_data); i++) {
-            JsonObject *connection = json_array_get_object_element(app->connection_data, i);
-            if (!boolean_member(connection, "active")) continue;
-            const char *state = string_member(object_member(connection, "runtime"), "state", "unknown");
-            if (g_str_equal(state, "pending")) { choice = i; break; }
-            if (choice == GTK_INVALID_LIST_POSITION && !g_str_equal(state, "verified")) choice = i;
-        }
-        if (choice != GTK_INVALID_LIST_POSITION) gtk_drop_down_set_selected(app->privacy_connection, choice);
+        /* Saved drift on an offline entry takes priority over runtime limits
+         * on the active connection. Never move a draft to another UUID. */
+        GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(app->privacy_findings));
         target = GTK_WIDGET(app->privacy_connection);
+        if (app->privacy_target) target = app->privacy_discard;
+        else if (row && app->connections_loaded) {
+            target = row;
+            const char *uuid = g_object_get_data(G_OBJECT(row), "uuid");
+            for (guint i = 0; i < json_array_get_length(app->connection_data); i++) {
+                JsonObject *item = json_array_get_object_element(app->connection_data, i);
+                if (g_strcmp0(uuid, string_member(item, "uuid", NULL)) != 0) continue;
+                gtk_drop_down_set_selected(app->privacy_connection, i);
+                int key = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "field")) - 1;
+                if (key >= 0 && (key != 2 || gtk_widget_get_visible(app->privacy_mac_row)))
+                    target = GTK_WIDGET(privacy_field(app, key));
+                break;
+            }
+        } else if (app->connections_loaded && app->connection_data) {
+            guint choice = GTK_INVALID_LIST_POSITION;
+            for (guint i = 0; i < json_array_get_length(app->connection_data); i++) {
+                JsonObject *connection = json_array_get_object_element(app->connection_data, i);
+                if (!boolean_member(connection, "active")) continue;
+                const char *state = string_member(object_member(connection, "runtime"), "state", "unknown");
+                if (g_str_equal(state, "pending")) { choice = i; break; }
+                if (choice == GTK_INVALID_LIST_POSITION && !g_str_equal(state, "verified")) choice = i;
+            }
+            if (choice != GTK_INVALID_LIST_POSITION) gtk_drop_down_set_selected(app->privacy_connection, choice);
+        }
     } else if (g_str_equal(topic, "services") && g_strcmp0(page, "protections") == 0) {
         for (guint i = 0; i < app->profile_selectors->len; i++) {
             GtkWidget *selector = g_ptr_array_index(app->profile_selectors, i);
@@ -4236,7 +4311,10 @@ static void access_cancel_edit(GtkButton *button, gpointer data)
     gtk_editable_set_text(app->access_ports, "");
     gtk_editable_set_text(app->access_source, "");
     gtk_editable_set_text(app->access_interface, "");
-    gtk_label_set_text(app->access_editing, "Choose what to share and who may connect. Localhost access needs no incoming firewall permission.");
+    gtk_label_set_text(app->access_editing, "");
+    gtk_expander_set_label(app->access_form, "Allow service");
+    gtk_expander_set_expanded(app->access_form, FALSE);
+    gtk_widget_set_visible(GTK_WIDGET(app->access_editing), FALSE);
     gtk_button_set_label(app->access_submit, "Review and allow access");
 }
 
@@ -4254,16 +4332,26 @@ static GStrv access_arguments(App *app, GError **error)
     const char *protocol = preset != 2 || gtk_drop_down_get_selected(app->access_protocol) == 0 ? "tcp" : "udp";
     const char *source = NULL;
     const char *interface = NULL;
+    g_autofree gchar *selected_lan = NULL;
     guint scope = gtk_drop_down_get_selected(app->access_scope);
     if (scope == 0) {
         guint index = gtk_drop_down_get_selected(app->access_network);
         if (app->connections_loaded && app->lan_options != NULL && index < app->lan_options->len) {
             LanOption *network = g_ptr_array_index(app->lan_options, index);
-            source = network->source; interface = network->interface;
+            if (*network->interface && g_uuid_string_is_valid(network->uuid)) {
+                source = network->source;
+                selected_lan = g_strdup_printf("%s@%s", network->interface, network->uuid);
+                interface = selected_lan;
+            }
         }
     } else if (scope == 1) {
         source = gtk_editable_get_text(app->access_source);
         interface = gtk_editable_get_text(app->access_interface);
+        if (strchr(interface, '@') || (g_str_equal(source, "any") && g_str_equal(interface, "any"))) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                "Enter an interface name. For unrestricted access, choose Any network explicitly.");
+            return NULL;
+        }
     } else if (scope == 2) { source = "any"; interface = "any"; }
     static const char *const durations[] = {"30", "60", "240", "0", "keep"};
     guint duration = gtk_drop_down_get_selected(app->access_duration);
@@ -4292,7 +4380,7 @@ static void access_allow_clicked(GtkButton *button, gpointer data)
     g_auto(GStrv) args = access_arguments(app, &error);
     if (args == NULL) { show_error(app, "Choose the access scope", error->message); return; }
     start_action(app, app->access_edit_id != NULL ? "Update network access" : "Allow network access",
-        "Review the exact ports, source network, interface and duration before applying. Docker-published services require their separate forwarding review. A subnet does not authenticate a network; revoke this permission before changing networks.",
+        "Check the profile, ports, source, interface and duration. Other networks can reuse a subnet and interface. Stop sharing before switching networks. Docker forwarding is separate.",
         TRUE, TRUE, g_strv_length(args), (const char *const *)args);
 }
 
@@ -4303,7 +4391,7 @@ static void access_revoke_clicked(GtkButton *button, gpointer data)
     if (!access_current(binding->app) || !g_str_equal(string_member(binding->rule, "state", ""), "active") ||
         g_strcmp0(binding->app->access_inspected_profile, string_member(binding->rule, "profile", "")) != 0) return;
     const char *args[] = {"access", "revoke", string_member(binding->rule, "profile", ""), string_member(binding->rule, "id", "")};
-    start_action(binding->app, "Revoke network access", "Remove this permission and apply the firewall change immediately after review. Other permissions remain in place.", TRUE, TRUE, G_N_ELEMENTS(args), args);
+    start_action(binding->app, "Stop sharing", "Remove only this permission and check closure for new connections. Other rules may still allow access and existing sessions can continue.", TRUE, TRUE, G_N_ELEMENTS(args), args);
 }
 
 static void access_edit_clicked(GtkButton *button, gpointer data)
@@ -4314,7 +4402,9 @@ static void access_edit_clicked(GtkButton *button, gpointer data)
     g_free(app->access_edit_id); app->access_edit_id = g_strdup(string_member(binding->rule, "id", ""));
     g_free(app->access_edit_profile); app->access_edit_profile = g_strdup(string_member(binding->rule, "profile", ""));
     gtk_drop_down_set_selected(app->access_preset, 2);
-    gtk_drop_down_set_selected(app->access_scope, 1);
+    gboolean unrestricted = g_str_equal(string_member(binding->rule, "source", ""), "any") &&
+        g_str_equal(string_member(binding->rule, "interface", ""), "any");
+    gtk_drop_down_set_selected(app->access_scope, unrestricted ? 2 : 1);
     gtk_editable_set_text(app->access_ports, string_member(binding->rule, "ports", ""));
     gtk_editable_set_text(app->access_source, string_member(binding->rule, "source", ""));
     gtk_editable_set_text(app->access_interface, string_member(binding->rule, "interface", ""));
@@ -4328,7 +4418,12 @@ static void access_edit_clicked(GtkButton *button, gpointer data)
         gtk_string_list_append(durations, label);
     }
     gtk_drop_down_set_selected(app->access_duration, expires > 0 ? 4 : 3);
-    gtk_label_set_text(app->access_editing, "Editing the selected permission. The existing expiry is retained unless you choose a new duration.");
+    gtk_expander_set_label(app->access_form, "Edit permission");
+    gtk_expander_set_expanded(app->access_form, TRUE);
+    gtk_widget_set_visible(GTK_WIDGET(app->access_editing), TRUE);
+    g_autofree gchar *label = octoshield_text_sanitize(string_member(binding->rule, "label", "incoming access"), -1);
+    g_autofree gchar *editing = g_strdup_printf("Editing %s in %s. Choose a new duration only to change the expiry.", label, app->access_edit_profile);
+    gtk_label_set_text(app->access_editing, editing);
     gtk_button_set_label(app->access_submit, "Review and update access");
     gtk_widget_grab_focus(GTK_WIDGET(app->access_ports));
 }
@@ -4341,7 +4436,7 @@ static void access_recovery_clicked(GtkButton *button, gpointer data)
     const char *profile = selected_profile(app, app->access_profile);
     if (g_strcmp0(command, "restore") == 0 && app->access_can_restore) {
         const char *args[] = {"access", "restore"};
-        start_action(app, "Restore original firewall", "Review the recorded original firewall settings. This restores only the firewall; your permission draft is retained.", TRUE, TRUE, G_N_ELEMENTS(args), args);
+        start_action(app, "Restore original firewall", "If the original firewall was off, restoring it disables UFW. Review the original settings first. Your permission draft is retained.", TRUE, TRUE, G_N_ELEMENTS(args), args);
     } else if (g_strcmp0(command, "recover") == 0 && app->access_can_apply) {
         const char *args[] = {"access", "recover", profile};
         start_action(app, "Apply selected firewall profile", "Review the selected profile's exact firewall changes. Applying the profile does not submit the permission draft below.", TRUE, TRUE, G_N_ELEMENTS(args), args);
@@ -4367,7 +4462,10 @@ static gboolean access_result_valid(JsonObject *root)
     const char *state = string_member(observed, "state", "");
     const char *summary = string_member(observed, "summary", NULL);
     const char *guidance = string_member(root, "summary", NULL);
-    if (!g_regex_match_simple("^[a-z][a-z0-9-]{0,31}$", profile, 0, 0) || g_str_equal(profile, "unmanaged") ||
+    JsonNode *checked = json_object_get_member(root, "checked_at");
+    if (checked == NULL || !JSON_NODE_HOLDS_VALUE(checked) || json_node_get_value_type(checked) != G_TYPE_INT64 ||
+        json_node_get_int(checked) <= 0 || json_node_get_int(checked) > g_get_real_time() / G_USEC_PER_SEC ||
+        !g_regex_match_simple("^[a-z][a-z0-9-]{0,31}$", profile, 0, 0) || g_str_equal(profile, "unmanaged") ||
         !g_regex_match_simple("^[a-z][a-z0-9-]{0,31}$", assigned, 0, 0) ||
         !boolean_member_valid(root, "ready") || !boolean_member_valid(root, "managed") ||
         !boolean_member_valid(recovery, "can_apply") || !boolean_member_valid(recovery, "can_restore") || !boolean_member_valid(recovery, "can_reconcile") ||
@@ -4393,6 +4491,10 @@ static gboolean access_result_valid(JsonObject *root)
         if (!g_regex_match_simple("^[gr][0-9]{1,16}-[0-9]{1,10}-[0-9]{1,5}$", id, 0, 0) ||
             expiry == NULL || !JSON_NODE_HOLDS_VALUE(expiry) || json_node_get_value_type(expiry) != G_TYPE_INT64 ||
             json_node_get_int(expiry) < 0 || json_node_get_int(expiry) > G_GINT64_CONSTANT(9007199254740991)) return FALSE;
+        if (strchr(string_member(rule, "interface", ""), '@')) return FALSE;
+        if (g_str_equal(string_member(rule, "state", ""), "active") &&
+            (!g_str_equal(profile, assigned) || !boolean_member(root, "managed") ||
+             (json_node_get_int(expiry) > 0 && json_node_get_int(expiry) <= json_node_get_int(checked)))) return FALSE;
         const char *args[] = {"access", "allow", profile, string_member(rule, "ports", ""), string_member(rule, "protocol", ""),
             string_member(rule, "source", ""), string_member(rule, "interface", ""), "0"};
         g_auto(GStrv) checked = octoshield_action_argv(TRUE, G_N_ELEMENTS(args), args, NULL);
@@ -4407,7 +4509,7 @@ static gboolean show_access(App *app, JsonObject *root)
     if (app->access_rules == NULL) return FALSE;
     if (!access_result_valid(root)) {
         access_invalidate(app, "The firewall inspection result is incomplete or invalid. Inspect again before making changes; your permission draft is retained.");
-        clear_list(app->access_rules);
+        access_clear_rules(app);
         gtk_label_set_text(app->access_summary, "No current permissions have been verified.");
         return FALSE;
     }
@@ -4417,7 +4519,7 @@ static gboolean show_access(App *app, JsonObject *root)
         if (g_str_equal(g_ptr_array_index(app->profile_ids, i), profile)) profile_index = i;
     if (profile_index == GTK_INVALID_LIST_POSITION) {
         app->access_profile_invalid = TRUE;
-        clear_list(app->access_rules);
+        access_clear_rules(app);
         access_invalidate(app, "The inspected profile is missing from the current profile list. Refresh system status and inspect again; your draft is retained.");
         gtk_label_set_text(app->access_summary, "The inspected firewall profile is missing from the current profile list. Refresh system status and permissions before continuing.");
         return FALSE;
@@ -4425,7 +4527,7 @@ static gboolean show_access(App *app, JsonObject *root)
     if (app->access_profile_initialized && !app->access_profile_invalid &&
         g_strcmp0(profile, selected_profile(app, app->access_profile)) != 0) {
         access_invalidate(app, "The inspection belongs to a different selected profile. Inspect your selected profile before making changes.");
-        clear_list(app->access_rules);
+        access_clear_rules(app);
         return FALSE;
     }
     app->access_syncing = TRUE;
@@ -4451,7 +4553,8 @@ static gboolean show_access(App *app, JsonObject *root)
     gtk_label_set_text(app->access_recovery_detail, safe_detail);
     g_autofree gchar *summary = octoshield_text_sanitize(string_member(root, "summary", "Review the permissions and their observed state below."), -1);
     gtk_label_set_text(app->access_summary, summary);
-    clear_list(app->access_rules);
+    access_clear_rules(app);
+    app->access_observed_at = json_object_get_int_member(root, "checked_at");
     for (guint i = 0; i < json_array_get_length(rules); i++) {
         JsonNode *node = json_array_get_element(rules, i);
         if (!JSON_NODE_HOLDS_OBJECT(node)) continue;
@@ -4463,29 +4566,40 @@ static gboolean show_access(App *app, JsonObject *root)
         g_autofree gchar *label = octoshield_text_sanitize(string_member(rule, "label", "Incoming access"), -1);
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), label);
         const char *state = string_member(rule, "state", "unknown");
-        const char *state_label = g_str_equal(state, "active") ? "Active" : g_str_equal(state, "pending") ? "Saved, not active" : g_str_equal(state, "expired") ? "Expired" : g_str_equal(state, "failed") ? "Apply failed" : "Not verified";
+        gboolean active = g_str_equal(state, "active");
+        const char *state_label = active ? "Active" : g_str_equal(state, "pending") ? "Saved, not active" : g_str_equal(state, "expired") ? "Expired" : g_str_equal(state, "failed") ? "Apply failed" : "Not verified";
         gint64 expires = json_object_get_int_member(rule, "expires_at");
         g_autoptr(GDateTime) when = expires > 0 ? g_date_time_new_from_unix_local(expires) : NULL;
-        g_autofree gchar *expiry = when != NULL ? g_date_time_format(when, "%a %H:%M") : g_strdup("Until revoked");
-        g_autofree gchar *raw = g_strdup_printf("%s · %s/%s · From %s on %s\n%s", state_label, string_member(rule, "ports", "?"), string_member(rule, "protocol", "?"), string_member(rule, "source", "?"), string_member(rule, "interface", "?"), expiry);
+        g_autofree gchar *expiry = when != NULL ? g_date_time_format(when, "Expiry %d %b %Y %H:%M:%S") :
+            g_strdup(expires == 0 ? "Until revoked" : "Expiry unavailable");
+        g_autofree gchar *raw = g_strdup_printf("%s · %s/%s · From %s on %s\nProfile %s · %s", state_label,
+            string_member(rule, "ports", "?"), string_member(rule, "protocol", "?"),
+            string_member(rule, "source", "?"), string_member(rule, "interface", "?"), profile, expiry);
         g_autofree gchar *subtitle = octoshield_text_sanitize(raw, -1);
         adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
-        adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(row), 3);
         AccessRule *binding = g_new0(AccessRule, 1);
         binding->app = app; binding->rule = json_object_ref(rule);
         json_object_set_string_member(binding->rule, "profile", profile);
         g_object_set_data_full(G_OBJECT(row), "access-rule", binding, access_rule_free);
         GtkWidget *edit = gtk_button_new_with_label("Edit");
-        GtkWidget *revoke = gtk_button_new_with_label("Revoke");
+        GtkWidget *revoke = gtk_button_new_with_label("Stop sharing");
+        gtk_widget_set_visible(revoke, active);
+        gtk_widget_set_sensitive(revoke, active);
         binding->revoke = revoke;
         gtk_widget_set_valign(edit, GTK_ALIGN_CENTER); gtk_widget_set_valign(revoke, GTK_ALIGN_CENTER);
         g_signal_connect(edit, "clicked", G_CALLBACK(access_edit_clicked), binding);
         g_signal_connect(revoke, "clicked", G_CALLBACK(access_revoke_clicked), binding);
         adw_action_row_add_suffix(ADW_ACTION_ROW(row), edit); adw_action_row_add_suffix(ADW_ACTION_ROW(row), revoke);
-        gtk_list_box_append(app->access_rules, row);
+        gtk_list_box_append(active ? app->access_rules : app->access_saved, row);
     }
-    if (json_array_get_length(rules) == 0) gtk_list_box_append(app->access_rules, text_label("No saved or verified active permissions in this profile.", "dim-label"));
+    if (gtk_widget_get_first_child(GTK_WIDGET(app->access_rules)) == NULL) {
+        GtkWidget *empty = adw_action_row_new();
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(empty), "No verified active permissions for this profile.");
+        gtk_list_box_append(app->access_rules, empty);
+    }
+    gtk_widget_set_visible(app->access_pending, gtk_widget_get_first_child(GTK_WIDGET(app->access_saved)) != NULL);
     app->access_loaded = TRUE;
+    access_refresh_stamp(app);
     update_actions(app);
     return TRUE;
 }
@@ -4496,34 +4610,116 @@ static JsonObject *selected_connection(App *app)
     return app->connection_data != NULL && index < json_array_get_length(app->connection_data) ? json_array_get_object_element(app->connection_data, index) : NULL;
 }
 
+static const char *const privacy_keys[] = {"autoconnect", "discovery", "mac"};
+static const char *const privacy_names[] = {"Automatic connection", "Local discovery", "Wi-Fi MAC address"};
+
+static GtkDropDown *privacy_field(App *app, guint i)
+{
+    return i == 0 ? app->privacy_autoconnect : i == 1 ? app->privacy_discovery : app->privacy_mac;
+}
+
+static guint privacy_value(JsonObject *item, guint i)
+{
+    if (i == 0) {
+        const char *value = string_member(item, "autoconnect", "");
+        return g_str_equal(value, "yes") ? 0 : g_str_equal(value, "no") ? 1 : 2;
+    }
+    if (i == 1) {
+        const char *a = string_member(item, "mdns", "");
+        const char *b = string_member(item, "llmnr", "");
+        if (g_strcmp0(a, b) != 0) return 2;
+        return g_str_equal(a, "2") ? 0 : g_str_equal(a, "0") ? 1 : 2;
+    }
+    const char *mac = string_member(item, "mac", "");
+    return g_str_equal(mac, "stable") ? 0 : g_str_equal(mac, "permanent") ? 1 : 2;
+}
+
+static const char *privacy_description(JsonObject *item, guint i)
+{
+    guint index = privacy_value(item, i);
+    if (index == 2) return i == 1 ? "Mixed or unknown" : "Unknown";
+    if (i == 2) return index == 0 ? "Stable" : "Permanent";
+    return index == 0 ? "On" : "Off";
+}
+
+static void privacy_clear_draft(App *app)
+{
+    g_clear_pointer(&app->privacy_target, g_free);
+    g_clear_pointer(&app->privacy_token, g_free);
+}
+
+static void privacy_actions(App *app, gboolean enabled)
+{
+    if (!app->privacy_save) return;
+    JsonObject *item = selected_connection(app);
+    const char *token = string_member(item, "token", NULL);
+    gboolean ready = enabled && app->connections_loaded && token != NULL;
+    gboolean editing = app->privacy_target != NULL;
+    gtk_widget_set_sensitive(GTK_WIDGET(app->privacy_connection), enabled && !editing);
+    gtk_widget_set_sensitive(app->privacy_save, ready && editing && g_strcmp0(token, app->privacy_token) == 0 &&
+        g_strcmp0(app->privacy_target, string_member(item, "uuid", NULL)) == 0);
+    gtk_widget_set_visible(app->privacy_discard, editing);
+    gtk_widget_set_sensitive(app->privacy_discard, enabled);
+    gtk_widget_set_sensitive(app->privacy_connect, ready && !editing);
+    gtk_widget_set_sensitive(GTK_WIDGET(app->privacy_findings), enabled && app->connections_loaded && !editing);
+    for (guint i = 0; i < 3; i++)
+        gtk_widget_set_sensitive(GTK_WIDGET(privacy_field(app, i)), ready);
+}
+
+static void privacy_changed(App *app)
+{
+    if (app->privacy_syncing) return;
+    JsonObject *item = selected_connection(app);
+    if (!item) return;
+    gboolean dirty = FALSE;
+    for (guint i = 0; i < 3; i++) {
+        guint choice = gtk_drop_down_get_selected(privacy_field(app, i));
+        if (choice < 2 && choice != privacy_value(item, i)) dirty = TRUE;
+    }
+    if (!dirty) privacy_clear_draft(app);
+    else if (!app->privacy_target) {
+        app->privacy_target = g_strdup(string_member(item, "uuid", NULL));
+        app->privacy_token = g_strdup(string_member(item, "token", NULL));
+    }
+    privacy_actions(app, administrator_ready(app) && app->operation == NULL);
+}
+
 static void privacy_selected(GObject *object, GParamSpec *property, gpointer data)
 {
     (void)object; (void)property;
     App *app = data;
-    JsonObject *connection = selected_connection(app);
-    if (connection == NULL) {
-        gtk_drop_down_set_selected(app->privacy_autoconnect, 2);
-        gtk_drop_down_set_selected(app->privacy_discovery, 2);
-        gtk_drop_down_set_selected(app->privacy_mac, 2);
-        gtk_label_set_text(app->privacy_source, "Select a connection to see its configuration sources.");
-        gtk_widget_set_visible(app->privacy_mac_row, FALSE);
-        return;
+    if (app->privacy_syncing) return;
+    JsonObject *item = selected_connection(app);
+    gboolean editing = app->privacy_target != NULL;
+    gboolean stale = editing && (!item || g_strcmp0(app->privacy_target, string_member(item, "uuid", NULL)) != 0 ||
+        g_strcmp0(app->privacy_token, string_member(item, "token", NULL)) != 0);
+    const char *type = string_member(item, "type", "");
+    gboolean wifi = g_str_equal(type, "wifi") || g_str_equal(type, "802-11-wireless");
+    gtk_widget_set_visible(app->privacy_mac_row, wifi);
+    JsonObject *runtime = object_member(item, "runtime");
+    gboolean active = boolean_member(item, "active");
+    gboolean known = boolean_member(item, "active_known") || (!boolean_member_valid(item, "active_known") && boolean_member_valid(item, "active"));
+    gtk_widget_set_visible(app->privacy_connect, known && (!active || boolean_member(runtime, "reconnect")));
+    gtk_button_set_label(GTK_BUTTON(app->privacy_connect), active ? "Reconnect…" : "Connect…");
+    app->privacy_syncing = TRUE;
+    for (guint i = 0; i < 3; i++) {
+        if (!editing) gtk_drop_down_set_selected(privacy_field(app, i), privacy_value(item, i));
+        g_autofree gchar *line = g_strdup_printf("Expected %s · Saved %s", privacy_description(object_member(item, "expected"), i), privacy_description(item, i));
+        g_autofree gchar *details = active && i > 0 ?
+            g_strdup_printf("%s · Active %s", line, privacy_description(runtime, i)) : g_strdup(line);
+        adw_action_row_set_subtitle(app->privacy_rows[i], item ? details : NULL);
     }
-    const char *type = string_member(connection, "type", "");
-    gtk_widget_set_visible(app->privacy_mac_row, g_str_equal(type, "wifi") || g_str_equal(type, "802-11-wireless"));
-    const char *autoconnect = string_member(connection, "autoconnect", "unknown");
-    gtk_drop_down_set_selected(app->privacy_autoconnect, g_str_equal(autoconnect, "yes") ? 0 : g_str_equal(autoconnect, "no") ? 1 : 2);
-    const char *mdns = string_member(connection, "mdns", "");
-    const char *llmnr = string_member(connection, "llmnr", "");
-    gtk_drop_down_set_selected(app->privacy_discovery, g_str_equal(mdns, "2") && g_str_equal(llmnr, "2") ? 0 : g_str_equal(mdns, "0") && g_str_equal(llmnr, "0") ? 1 : 2);
-    const char *mac = string_member(connection, "mac", "");
-    gtk_drop_down_set_selected(app->privacy_mac, g_str_equal(mac, "stable") ? 0 : g_str_equal(mac, "permanent") ? 1 : 2);
-    JsonObject *runtime = object_member(connection, "runtime");
-    g_autofree gchar *summary = octoshield_text_sanitize(string_member(runtime, "summary", "Active connection privacy has not been verified."), -1);
-    g_autofree gchar *coverage = g_strdup_printf("%s%s", summary, app->connections_incomplete ? "\nSome connections could not be inspected. Refresh to retry; the list may be incomplete." : "");
-    gtk_label_set_text(app->privacy_summary, coverage);
+    app->privacy_syncing = FALSE;
+    const char *summary = stale ? "This connection changed or disappeared. Your draft was kept. Discard it and review the current settings before saving." :
+        !item ? "Choose a saved connection. A missing entry is never replaced by a different one." :
+        string_member(runtime, "summary", "Active connection privacy has not been verified.");
+    g_autofree gchar *message = g_strdup_printf("%s%s", summary,
+        app->connections_incomplete ? "\nSome connections could not be inspected. Refresh to retry." : "");
+    g_autofree gchar *safe_message = octoshield_text_sanitize(message, -1);
+    gtk_label_set_text(app->privacy_summary, safe_message);
+    privacy_actions(app, administrator_ready(app) && app->operation == NULL);
     GString *sources = g_string_new("Configuration sources");
-    JsonArray *files = array_member(connection, "source_files");
+    JsonArray *files = array_member(item, "source_files");
     for (guint i = 0; files != NULL && i < MIN(json_array_get_length(files), 16U); i++) {
         JsonNode *node = json_array_get_element(files, i);
         if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING) g_string_append_printf(sources, "\n%s", json_node_get_string(node));
@@ -4538,7 +4734,8 @@ static gboolean show_connections(App *app, JsonObject *root)
     JsonArray *connections = array_member(root, "connections");
     if (connections == NULL || json_array_get_length(connections) > 256 || app->privacy_connection == NULL) return FALSE;
     app->connections_incomplete = boolean_member(root, "incomplete");
-    g_autofree gchar *selected = g_strdup(string_member(selected_connection(app), "uuid", ""));
+    g_autofree gchar *selected = g_strdup(app->privacy_target ? app->privacy_target : string_member(selected_connection(app), "uuid", ""));
+    app->privacy_syncing = TRUE;
     guint old_network_index = gtk_drop_down_get_selected(app->access_network);
     LanOption *old_network = app->lan_options != NULL && old_network_index < app->lan_options->len ? g_ptr_array_index(app->lan_options, old_network_index) : NULL;
     if (old_network != NULL) {
@@ -4558,13 +4755,13 @@ static gboolean show_connections(App *app, JsonObject *root)
         if (!JSON_NODE_HOLDS_OBJECT(node)) continue;
         JsonObject *connection = json_node_get_object(node);
         const char *uuid = string_member(connection, "uuid", "");
-        if (!g_regex_match_simple("^[a-fA-F0-9-]{36}$", uuid, 0, 0)) continue;
+        if (!g_uuid_string_is_valid(uuid)) continue;
         gboolean active = boolean_member(connection, "active");
         g_autofree gchar *raw = g_strdup_printf("%.100s%s", string_member(connection, "name", "Saved connection"), active ? " · connected" : "");
         g_autofree gchar *name = octoshield_text_sanitize(raw, -1);
         gtk_string_list_append(names, name);
         guint index = json_array_get_length(app->connection_data);
-        if (g_str_equal(uuid, selected) || (selected_index == GTK_INVALID_LIST_POSITION && active)) selected_index = index;
+        if (g_str_equal(uuid, selected) || (!*selected && selected_index == GTK_INVALID_LIST_POSITION && active)) selected_index = index;
         json_array_add_object_element(app->connection_data, json_object_ref(connection));
         if (!active || !boolean_member(connection, "lan_candidate")) continue;
         JsonArray *subnets = array_member(connection, "subnets");
@@ -4575,11 +4772,15 @@ static gboolean show_connections(App *app, JsonObject *root)
             option->uuid = g_strdup(uuid);
             option->source = g_strdup(json_node_get_string(subnet));
             option->interface = g_strdup(string_member(connection, "interface", ""));
-            option->label = g_strdup_printf("%s · %s · %s", name, option->source, option->interface);
+            option->label = g_strdup_printf("%s · %s · %s", option->source, option->interface, name);
             g_autofree gchar *identity = g_strdup_printf("%s|%s|%s", option->uuid, option->source, option->interface);
             if (g_strcmp0(app->access_network_identity, identity) == 0) network_index = app->lan_options->len;
             gtk_string_list_append(networks, option->label); g_ptr_array_add(app->lan_options, option);
         }
+    }
+    if (*selected && selected_index == GTK_INVALID_LIST_POSITION) {
+        selected_index = json_array_get_length(app->connection_data);
+        gtk_string_list_append(names, "Previous connection unavailable");
     }
     gtk_drop_down_set_model(app->privacy_connection, G_LIST_MODEL(names));
     gtk_drop_down_set_selected(app->privacy_connection, selected_index == GTK_INVALID_LIST_POSITION && json_array_get_length(app->connection_data) > 0 ? 0 : selected_index);
@@ -4593,27 +4794,124 @@ static gboolean show_connections(App *app, JsonObject *root)
     gtk_drop_down_set_model(app->access_network, G_LIST_MODEL(networks));
     gtk_drop_down_set_selected(app->access_network, network_index);
     adw_action_row_set_subtitle(ADW_ACTION_ROW(app->access_network_row), app->lan_options->len == 0 ? "No active physical Wi-Fi or Ethernet subnet was detected. Connect to your local network and refresh, or enter a custom scope." :
-        app->lan_options->len == 1 ? "This subnet and incoming interface limit the permission. The network itself is not authenticated." : "Several subnets are connected. Choose which subnet's devices may connect; the permission does not include the others.");
+        app->lan_options->len == 1 ? "Applies to this subnet and incoming interface. Another connection can reuse both." : "Several subnets are connected. Choose which subnet's devices may connect; the permission does not include the others.");
     g_object_unref(names); g_object_unref(networks);
-    if (json_array_get_length(app->connection_data) == 0) gtk_label_set_text(app->privacy_summary, "No supported saved connections were found. See operation details for inspection errors.");
-    else privacy_selected(NULL, NULL, app);
     app->connections_loaded = TRUE;
+    app->privacy_syncing = FALSE;
+    privacy_findings(app, root);
+    privacy_selected(NULL, NULL, app);
+    if (!app->privacy_target && json_array_get_length(app->connection_data) == 0)
+        gtk_label_set_text(app->privacy_summary, "No supported saved connections were found. Refresh to retry.");
     return TRUE;
+}
+
+static void privacy_discard_clicked(GtkButton *button, gpointer data)
+{
+    (void)button;
+    privacy_clear_draft(data);
+    privacy_selected(NULL, NULL, data);
+}
+
+static GStrv privacy_request(App *app, JsonObject *item, int single, guint value)
+{
+    const char *token = string_member(item, "token", NULL);
+    const char *uuid = string_member(item, "uuid", NULL);
+    if (!app->connections_loaded || !uuid || !token) return NULL;
+    if (single < 0 && (g_strcmp0(app->privacy_target, uuid) != 0 || g_strcmp0(app->privacy_token, token) != 0)) return NULL;
+    const char *args[] = {"connections", "save", uuid, token, "keep", "keep", "keep", NULL};
+    for (int i = 0; i < 3; i++) {
+        if (single >= 0 && single != i) continue;
+        guint n = single < 0 ? gtk_drop_down_get_selected(privacy_field(app, i)) : value;
+        if (n >= 2 || (single < 0 && n == privacy_value(item, i))) continue;
+        args[4 + i] = i == 2 ? (n == 0 ? "stable" : "permanent") : (n == 0 ? "true" : "false");
+    }
+    if (g_str_equal(args[4], "keep") && g_str_equal(args[5], "keep") && g_str_equal(args[6], "keep")) return NULL;
+    return g_strdupv((GStrv)args);
 }
 
 static void privacy_save_clicked(GtkButton *button, gpointer data)
 {
     App *app = data;
-    JsonObject *connection = selected_connection(app);
-    const char *key = g_object_get_data(G_OBJECT(button), "privacy-key");
-    GtkDropDown *choice = g_str_equal(key, "autoconnect") ? app->privacy_autoconnect : g_str_equal(key, "discovery") ? app->privacy_discovery : app->privacy_mac;
-    guint index = gtk_drop_down_get_selected(choice);
-    if (!app->connections_loaded || connection == NULL || index > 1) { show_error(app, "Choose a connection and setting", "Refresh connections, select a saved network by name and choose the intended value before saving."); return; }
-    const char *value = g_str_equal(key, "mac") ? (index == 0 ? "stable" : "permanent") : (index == 0 ? "true" : "false");
-    const char *args[] = {"connections", "set", string_member(connection, "uuid", ""), key, value};
-    start_action(app, "Save connection privacy", g_str_equal(key, "autoconnect") ?
-        "Save the selected network's automatic-connection preference. No reconnect is required. NetworkManager decides when an eligible connection activates automatically." :
-        "Review this connection's saved privacy setting. Reconnect separately when ready to activate discovery or address changes.", TRUE, TRUE, G_N_ELEMENTS(args), args);
+    const char *uuid = g_object_get_data(G_OBJECT(button), "target-uuid");
+    int field = -1;
+    guint value = 2;
+    if (uuid != NULL) {
+        if (app->privacy_target) return;
+        guint index;
+        for (index = 0; app->connection_data && index < json_array_get_length(app->connection_data); index++)
+            if (g_strcmp0(uuid, string_member(json_array_get_object_element(app->connection_data, index), "uuid", NULL)) == 0) break;
+        if (!app->connection_data || index == json_array_get_length(app->connection_data)) return;
+        gtk_drop_down_set_selected(app->privacy_connection, index);
+        field = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "field"));
+        value = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "value"));
+    }
+    g_auto(GStrv) args = privacy_request(app, selected_connection(app), field, value);
+    if (args == NULL) {
+        show_error(app, "Choose a connection and setting", "Refresh, choose a saved connection and review its current settings.");
+        return;
+    }
+    start_action(app, "Review connection changes", NULL, TRUE, TRUE, 7, (const char *const *)args);
+}
+
+static GtkWidget *privacy_resolution(App *app, const char *uuid, int field, const char *value, const char *label)
+{
+    gboolean first = g_str_equal(value, field == 2 ? "Stable" : "On");
+    if (!first && !g_str_equal(value, field == 2 ? "Permanent" : "Off")) return NULL;
+    GtkWidget *button = gtk_button_new_with_label(label);
+    g_object_set_data_full(G_OBJECT(button), "target-uuid", g_strdup(uuid), g_free);
+    g_object_set_data(G_OBJECT(button), "field", GINT_TO_POINTER(field));
+    g_object_set_data(G_OBJECT(button), "value", GUINT_TO_POINTER(first ? 0 : 1));
+    g_signal_connect(button, "clicked", G_CALLBACK(privacy_save_clicked), app);
+    return button;
+}
+
+static void privacy_findings(App *app, JsonObject *root)
+{
+    clear_list(app->privacy_findings);
+    JsonArray *findings = array_member(root, "findings");
+    g_autofree gchar *profile = g_strdup(string_member(root, "profile", "unmanaged"));
+    if (*profile) profile[0] = g_ascii_toupper(profile[0]);
+    for (guint i = 0; findings && i < MIN(256U, json_array_get_length(findings)); i++) {
+        JsonNode *node = json_array_get_element(findings, i);
+        if (!JSON_NODE_HOLDS_OBJECT(node)) continue;
+        JsonObject *finding = json_node_get_object(node);
+        const char *uuid = string_member(finding, "uuid", "");
+        const char *field = string_member(finding, "field", "");
+        const char *expected = string_member(finding, "expected", "Unknown");
+        const char *saved = string_member(finding, "saved", "Unknown");
+        JsonObject *item = NULL;
+        for (guint j = 0; j < json_array_get_length(app->connection_data); j++) {
+            JsonObject *candidate = json_array_get_object_element(app->connection_data, j);
+            if (g_strcmp0(uuid, string_member(candidate, "uuid", NULL)) == 0) { item = candidate; break; }
+        }
+        const char *name = string_member(item, "name", *uuid ? uuid : "Shared NetworkManager configuration");
+        int key = -1;
+        for (int j = 0; j < 3; j++) if (g_str_equal(field, privacy_keys[j])) key = j;
+        const char *topic = key >= 0 ? privacy_names[key] : g_str_equal(field, "added") ? "Connection added" :
+            g_str_equal(field, "removed") ? "Connection removed" : g_str_equal(field, "type") ? "Connection type changed" : "Shared settings changed";
+        g_autofree gchar *title = g_strdup_printf("%s · %s", name, topic);
+        const char *recorded = string_member(finding, "recorded", expected);
+        g_autofree gchar *summary = g_str_equal(field, "shared") ?
+            g_strdup("Review the shared settings separately from individual connections.") :
+            !g_str_equal(recorded, expected) ?
+            g_strdup_printf("Recorded %s. %s expects %s. Ubuntu has %s.", recorded, profile, expected, saved) :
+            g_strdup_printf("%s expects %s. Ubuntu has %s.", profile, expected, saved);
+        GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        gboolean actionable = key >= 0 && item && string_member(item, "token", NULL) && !g_str_equal(profile, "Unmanaged");
+        if (actionable) {
+            g_autofree gchar *restore = g_strdup_printf("Restore %s", expected);
+            g_autofree gchar *keep = g_strdup_printf("Keep %s in %s", saved, profile);
+            GtkWidget *first = g_str_equal(expected, saved) ? NULL : privacy_resolution(app, uuid, key, expected, restore);
+            GtkWidget *second = privacy_resolution(app, uuid, key, saved, keep);
+            if (first) gtk_box_append(GTK_BOX(buttons), first);
+            if (second) gtk_box_append(GTK_BOX(buttons), second);
+        }
+        GtkWidget *row = control_row(title, summary, buttons);
+        g_object_set_data_full(G_OBJECT(row), "uuid", g_strdup(uuid), g_free);
+        g_object_set_data(G_OBJECT(row), "field", GINT_TO_POINTER(key + 1));
+        gtk_list_box_append(app->privacy_findings, row);
+    }
+    gtk_widget_set_visible(GTK_WIDGET(app->privacy_findings), gtk_widget_get_first_child(GTK_WIDGET(app->privacy_findings)) != NULL);
 }
 
 static void privacy_reconcile_clicked(GtkButton *button, gpointer data)
@@ -4629,44 +4927,67 @@ static void privacy_reconnect_clicked(GtkButton *button, gpointer data)
     (void)button;
     App *app = data;
     JsonObject *connection = selected_connection(app);
-    if (!app->connections_loaded || connection == NULL) { show_error(app, "Select a connection", "Refresh and choose the saved network to reconnect."); return; }
-    const char *args[] = {"connections", "reconnect", string_member(connection, "uuid", "")};
-    start_action(app, "Reconnect selected network", "Reconnecting can briefly interrupt downloads, calls and remote sessions. The helper will confirm the selected connection before continuing.", TRUE, TRUE, G_N_ELEMENTS(args), args);
+    if (!app->connections_loaded || !connection || app->privacy_target) return;
+    gboolean active = boolean_member(connection, "active");
+    if (active && !boolean_member(object_member(connection, "runtime"), "reconnect")) return;
+    const char *args[] = {"connections", active ? "reconnect" : "connect", string_member(connection, "uuid", ""), string_member(connection, "token", "")};
+    start_action(app, active ? "Reconnect selected network" : "Connect to selected network",
+        "Switching networks can interrupt downloads, calls and remote sessions.", TRUE, TRUE, G_N_ELEMENTS(args), args);
 }
 
 static void build_privacy(App *app)
 {
-    GtkWidget *page = page_new(app, "privacy", "Connection privacy", "Choose a saved network by name. Inspect current settings, make a focused change and reconnect when convenient.");
-    GtkWidget *group = group_new(page, "Your connections", "Saved policy and the active connection are shown separately. Local discovery advertises names; firewall permissions decide incoming access.");
+    GtkWidget *page = page_new(app, "privacy", "Connection privacy", "Review changed settings and choose when to connect.");
+    app->privacy_findings = GTK_LIST_BOX(gtk_list_box_new());
+    gtk_list_box_set_selection_mode(app->privacy_findings, GTK_SELECTION_NONE);
+    gtk_widget_add_css_class(GTK_WIDGET(app->privacy_findings), "boxed-list");
+    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->privacy_findings));
+    gtk_widget_set_visible(GTK_WIDGET(app->privacy_findings), FALSE);
+    GtkWidget *group = group_new(page, "Saved connections", NULL);
     app->privacy_connection = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
     bound_dropdown(app->privacy_connection);
     g_ptr_array_add(app->operation_widgets, app->privacy_connection);
-    group_add(group, control_row("Connection", NULL, GTK_WIDGET(app->privacy_connection)));
+    app->privacy_connect = gtk_button_new_with_label("Connect…");
+    g_signal_connect(app->privacy_connect, "clicked", G_CALLBACK(privacy_reconnect_clicked), app);
+    gtk_widget_set_visible(app->privacy_connect, FALSE);
+    GtkWidget *connection = control_row("Connection", NULL, GTK_WIDGET(app->privacy_connection));
+    adw_action_row_add_suffix(ADW_ACTION_ROW(connection), app->privacy_connect);
+    gtk_widget_set_valign(app->privacy_connect, GTK_ALIGN_CENTER);
+    group_add(group, connection);
     app->privacy_summary = GTK_LABEL(text_label("Refresh connections to inspect your networks.", "dim-label"));
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->privacy_summary));
-    group = group_new(page, "Privacy choices", "Each Save changes only the selected connection after review. Private MAC addresses can affect networks that register your device address.");
+    group = group_new(page, "Privacy choices", "Review changes together. Automatic connection needs no reconnect. Address changes can affect registered devices.");
     app->privacy_autoconnect = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Connect automatically", "Connect manually", "Other / unknown · choose…", NULL}));
     app->privacy_discovery = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Allow local name discovery", "Disable local name discovery", "Other / unknown · choose…", NULL}));
     app->privacy_mac = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Private stable address", "Hardware address", "Other / unknown · choose…", NULL}));
-    GtkDropDown *choices[] = {app->privacy_autoconnect, app->privacy_discovery, app->privacy_mac};
-    static const char *const keys[] = {"autoconnect", "discovery", "mac"};
-    static const char *const names[] = {"Automatic connection", "Local discovery · mDNS / LLMNR", "Wi-Fi MAC address"};
-    for (guint i = 0; i < G_N_ELEMENTS(choices); i++) {
-        gtk_drop_down_set_selected(choices[i], 2);
-        g_ptr_array_add(app->operation_widgets, choices[i]);
-        GtkWidget *controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        gtk_box_append(GTK_BOX(controls), GTK_WIDGET(choices[i]));
-        GtkWidget *save = managed_button(app, "Save", G_CALLBACK(privacy_save_clicked));
-        g_object_set_data(G_OBJECT(save), "privacy-key", (gpointer)keys[i]);
-        gtk_box_append(GTK_BOX(controls), save);
-        GtkWidget *row = control_row(names[i], NULL, controls);
+    for (guint i = 0; i < 3; i++) {
+        GtkDropDown *choice = privacy_field(app, i);
+        gtk_drop_down_set_selected(choice, 2);
+        g_signal_connect_swapped(choice, "notify::selected", G_CALLBACK(privacy_changed), app);
+        GtkWidget *row = control_row(privacy_names[i], NULL, GTK_WIDGET(choice));
+        app->privacy_rows[i] = ADW_ACTION_ROW(row);
         if (i == 2) app->privacy_mac_row = row;
         group_add(group, row);
     }
-    group_add(group, control_row("Apply saved settings to this connection", "Network access may pause briefly. Review the reconnect before continuing.", managed_button(app, "Reconnect…", G_CALLBACK(privacy_reconnect_clicked))));
-    group_add(group, control_row("Review external changes", "Resolve differences blocking a whole-profile apply or restore. Review the actual settings before accepting them.", managed_button(app, "Review…", G_CALLBACK(privacy_reconcile_clicked))));
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    app->privacy_discard = gtk_button_new_with_label("Discard edits");
+    g_signal_connect(app->privacy_discard, "clicked", G_CALLBACK(privacy_discard_clicked), app);
+    gtk_box_append(GTK_BOX(buttons), app->privacy_discard);
+    gtk_box_append(GTK_BOX(buttons), managed_button(app, "Retry", G_CALLBACK(connections_refresh_clicked)));
+    app->privacy_save = gtk_button_new_with_label("Review changes");
+    gtk_widget_add_css_class(app->privacy_save, "suggested-action");
+    g_signal_connect(app->privacy_save, "clicked", G_CALLBACK(privacy_save_clicked), app);
+    gtk_box_append(GTK_BOX(buttons), app->privacy_save);
+    gtk_box_append(GTK_BOX(page), buttons);
+    GtkWidget *details = gtk_expander_new("Configuration sources and comparison record");
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_expander_set_child(GTK_EXPANDER(details), box);
+    gtk_box_append(GTK_BOX(page), details);
+    group = group_new(box, "", NULL);
+    group_add(group, control_row("Review external changes", "Updates the comparison record only. Use Keep above to save a profile preference.", managed_button(app, "Review…", G_CALLBACK(privacy_reconcile_clicked))));
     app->privacy_source = GTK_LABEL(text_label("Configuration sources appear after inspection.", "dim-label"));
-    gtk_label_set_selectable(app->privacy_source, TRUE); gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->privacy_source));
+    gtk_label_set_selectable(app->privacy_source, TRUE); gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->privacy_source));
     g_signal_connect(app->privacy_connection, "notify::selected", G_CALLBACK(privacy_selected), app);
 }
 
@@ -4820,7 +5141,7 @@ static void access_profile_changed(GObject *object, GParamSpec *property, gpoint
     app->access_profile_initialized = TRUE;
     app->access_profile_invalid = selected_profile(app, app->access_profile) == NULL;
     if (app->access_edit_id != NULL) access_cancel_edit(NULL, app);
-    clear_list(app->access_rules);
+    access_clear_rules(app);
     access_invalidate(app, "Inspect this selected profile's current firewall state before changing permissions. Your draft values are retained.");
     gtk_label_set_text(app->access_summary, "Refresh to inspect this profile's saved permissions and active state.");
     if (app->auth_required && administrator_ready(app)) queue_private_refresh(app, 1U);
@@ -4828,11 +5149,28 @@ static void access_profile_changed(GObject *object, GParamSpec *property, gpoint
 
 static void build_office(App *app)
 {
-    GtkWidget *page = page_new(app, "office", "Access & exceptions", "Share only the service you need. Choose a service, a local network and a duration; review once to save and apply its permission.");
-    GtkWidget *group = group_new(page, "Firewall status and recovery", "Inspect the current firewall, review a selected profile or restore its original settings. Recovery keeps your permission draft below.");
+    GtkWidget *page = page_new(app, "office", "Access & exceptions", "Incoming firewall permissions apply to the host. Starting a service and forwarding Docker traffic are separate decisions.");
+    GtkWidget *group = group_new(page, "Active permissions", NULL);
     app->access_profile = GTK_DROP_DOWN(profile_selector(app));
     gtk_drop_down_set_selected(app->access_profile, GTK_INVALID_LIST_POSITION);
-    group_add(group, control_row("Selected firewall profile", "A recorded assignment does not establish the current firewall state.", GTK_WIDGET(app->access_profile)));
+    group_add(group, control_row("Firewall profile", NULL, GTK_WIDGET(app->access_profile)));
+    app->access_stamp = GTK_LABEL(text_label("", "dim-label"));
+    adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), GTK_WIDGET(app->access_stamp));
+    app->access_summary = GTK_LABEL(text_label("Refresh to inspect saved permissions and their observed state.", "dim-label"));
+    gtk_widget_set_margin_top(GTK_WIDGET(app->access_summary), 6);
+    gtk_widget_set_margin_bottom(GTK_WIDGET(app->access_summary), 6);
+    group_add(group, GTK_WIDGET(app->access_summary));
+    app->access_rules = GTK_LIST_BOX(gtk_list_box_new());
+    gtk_list_box_set_selection_mode(app->access_rules, GTK_SELECTION_NONE);
+    gtk_widget_add_css_class(GTK_WIDGET(app->access_rules), "boxed-list");
+    group_add(group, GTK_WIDGET(app->access_rules));
+    app->access_pending = group_new(page, "Saved or unverified permissions", NULL);
+    app->access_saved = GTK_LIST_BOX(gtk_list_box_new());
+    gtk_list_box_set_selection_mode(app->access_saved, GTK_SELECTION_NONE);
+    gtk_widget_add_css_class(GTK_WIDGET(app->access_saved), "boxed-list");
+    group_add(app->access_pending, GTK_WIDGET(app->access_saved));
+    gtk_widget_set_visible(app->access_pending, FALSE);
+    app->access_recovery = group = group_new(page, "Firewall recovery", "These actions leave your unsent permission draft unchanged.");
     app->access_recovery_summary = GTK_LABEL(text_label("Firewall state needs inspection", "heading"));
     group_add(group, GTK_WIDGET(app->access_recovery_summary));
     app->access_recovery_detail = GTK_LABEL(text_label("Inspect to see the recorded assignment, current evidence and available recovery choices.", "dim-label"));
@@ -4867,53 +5205,61 @@ static void build_office(App *app)
     gtk_text_buffer_set_enable_undo(app->access_failure_log, FALSE);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(failure_scroll), failure_view);
     gtk_expander_set_child(app->access_failure, failure_scroll);
-    group_add(group, GTK_WIDGET(app->access_failure));
+    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->access_failure));
     gtk_widget_set_visible(GTK_WIDGET(app->access_failure), FALSE);
-    group = group_new(page, "Allow a service", "Allow and update require a ready firewall. Verified active rules can be revoked separately. Incoming permissions do not start a server or control Docker's forwarded traffic.");
+    app->access_form = GTK_EXPANDER(gtk_expander_new("Allow service"));
+    gtk_widget_add_css_class(GTK_WIDGET(app->access_form), "shield-card");
+    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->access_form));
+    GtkWidget *form = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_top(form, 8);
+    gtk_expander_set_child(app->access_form, form);
+    app->access_editing = GTK_LABEL(text_label("", "dim-label"));
+    gtk_widget_set_visible(GTK_WIDGET(app->access_editing), FALSE);
+    gtk_box_append(GTK_BOX(form), GTK_WIDGET(app->access_editing));
+    group = group_new(form, "", NULL);
     app->access_preset = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Web server · HTTP + HTTPS", "Incoming SSH", "Custom ports…", NULL}));
-    group_add(group, control_row("What would you like to share?", NULL, GTK_WIDGET(app->access_preset)));
-    app->access_custom = group_new(page, "Custom service", "Enter one port or comma-separated ports. Each port receives the same scope and duration.");
+    group_add(group, control_row("Service", NULL, GTK_WIDGET(app->access_preset)));
+    app->access_custom = group_new(form, "", NULL);
     app->access_ports = GTK_EDITABLE(input_row(app->access_custom, "Ports · for example 8080,8443"));
     app->access_protocol = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"TCP", "UDP", NULL}));
     group_add(app->access_custom, control_row("Protocol", NULL, GTK_WIDGET(app->access_protocol)));
-    group = group_new(page, "Who may connect?", "Choose the network you trust. Subnets do not authenticate a network; revoke access before moving to an untrusted network.");
-    app->access_scope = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Selected local network", "Specific address or subnet…", "Any network · unrestricted", NULL}));
-    group_add(group, control_row("Access scope", NULL, GTK_WIDGET(app->access_scope)));
+    group = group_new(form, "", NULL);
+    app->access_scope = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Subnet and interface", "Specific address or subnet…", "Any network · unrestricted", NULL}));
+    group_add(group, control_row("Who may connect?", NULL, GTK_WIDGET(app->access_scope)));
     app->access_network = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
     bound_dropdown(app->access_network);
-    app->access_network_row = control_row("Detected local network", "Physical Wi-Fi and Ethernet only. Choose explicitly when several networks are connected.", GTK_WIDGET(app->access_network));
+    app->access_network_row = control_row("Selected subnet and interface", "Other networks can reuse these values. Stop sharing before switching networks.", GTK_WIDGET(app->access_network));
     group_add(group, app->access_network_row);
-    app->access_address = group_new(page, "Custom scope", "IPv4 and IPv6 addresses or CIDRs are supported. Enter an interface name, or explicitly use any.");
+    app->access_address = group_new(form, "Custom scope", "Enter an IPv4 or IPv6 address or subnet and an interface name. Use any to include all interfaces.");
     app->access_source = GTK_EDITABLE(input_row(app->access_address, "Source address or subnet"));
     app->access_interface = GTK_EDITABLE(input_row(app->access_address, "Incoming interface"));
-    group = group_new(page, "How long?", "Temporary access starts when you approve the change. It can end earlier on firewall reload or reboot; existing connections are not forcibly disconnected.");
+    group = group_new(form, "", NULL);
     app->access_duration = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"30 minutes", "1 hour", "4 hours", "Until I revoke it", NULL}));
     gtk_drop_down_set_selected(app->access_duration, 1);
-    group_add(group, control_row("Permission duration", NULL, GTK_WIDGET(app->access_duration)));
-    app->access_editing = GTK_LABEL(text_label("Choose what to share and who may connect. Localhost access needs no incoming firewall permission.", "dim-label"));
-    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->access_editing));
+    group_add(group, control_row("How long?", "Timed access starts on approval. Reloading the firewall or rebooting can end it early.", GTK_WIDGET(app->access_duration)));
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(buttons, GTK_ALIGN_END);
-    gtk_box_append(GTK_BOX(buttons), managed_button(app, "Cancel edit", G_CALLBACK(access_cancel_edit)));
+    gtk_box_append(GTK_BOX(buttons), managed_button(app, "Cancel", G_CALLBACK(access_cancel_edit)));
     app->access_submit = GTK_BUTTON(managed_button(app, "Review and allow access", G_CALLBACK(access_allow_clicked)));
     gtk_widget_add_css_class(GTK_WIDGET(app->access_submit), "suggested-action");
-    gtk_box_append(GTK_BOX(buttons), GTK_WIDGET(app->access_submit)); gtk_box_append(GTK_BOX(page), buttons);
-    group = group_new(page, "Your permissions", "Edit or revoke a permission directly. An active firewall rule does not prove that the service is listening or reachable through every network path.");
-    app->access_summary = GTK_LABEL(text_label("Refresh to inspect saved permissions and their observed state.", "dim-label"));
-    group_add(group, GTK_WIDGET(app->access_summary));
-    app->access_rules = GTK_LIST_BOX(gtk_list_box_new()); gtk_list_box_set_selection_mode(app->access_rules, GTK_SELECTION_NONE);
-    gtk_widget_add_css_class(GTK_WIDGET(app->access_rules), "boxed-list"); gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->access_rules));
+    gtk_box_append(GTK_BOX(buttons), GTK_WIDGET(app->access_submit));
+    gtk_box_append(GTK_BOX(form), buttons);
     GtkWidget *fields[] = {GTK_WIDGET(app->access_preset), GTK_WIDGET(app->access_scope), GTK_WIDGET(app->access_network), GTK_WIDGET(app->access_protocol), GTK_WIDGET(app->access_duration), GTK_WIDGET(app->access_ports), GTK_WIDGET(app->access_source), GTK_WIDGET(app->access_interface)};
     for (guint i = 0; i < G_N_ELEMENTS(fields); i++) g_ptr_array_add(app->operation_widgets, fields[i]);
     g_signal_connect(app->access_preset, "notify::selected", G_CALLBACK(access_choices_changed), app);
     g_signal_connect(app->access_scope, "notify::selected", G_CALLBACK(access_choices_changed), app);
     g_signal_connect(app->access_profile, "notify::selected", G_CALLBACK(access_profile_changed), app);
     access_choices_changed(NULL, NULL, app);
-    group = group_new(page, "Restore a service", "Starting a listening service and allowing its firewall traffic are separate decisions.");
+    GtkWidget *advanced = gtk_expander_new("Enable and start a service");
+    gtk_widget_add_css_class(advanced, "shield-card");
+    gtk_box_append(GTK_BOX(page), advanced);
+    GtkWidget *service_form = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_expander_set_child(GTK_EXPANDER(advanced), service_form);
+    group = group_new(service_form, "", "This unmasks, enables and starts the service. It leaves firewall permissions unchanged.");
     static const char *const services[] = {"SSH · ssh.service", "Local discovery · avahi-daemon.service", "Bluetooth · bluetooth.service", "Printing · cups.service", NULL};
     GtkWidget *service = gtk_drop_down_new_from_strings(services);
     group_add(group, control_row("Service", NULL, service));
-    gtk_box_append(GTK_BOX(page), input_button(app, "Restore service…", INPUT_OFFICE_SERVICE, NULL, NULL, NULL, service));
+    gtk_box_append(GTK_BOX(service_form), input_button(app, "Enable and start…", INPUT_OFFICE_SERVICE, NULL, NULL, NULL, service));
 }
 
 static void build_monitoring(App *app)

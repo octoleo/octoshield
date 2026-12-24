@@ -44,7 +44,10 @@ Usage: octoshield [COMMAND]
   connections list          Inspect saved and active connection details as JSON
   connections set UUID KEY VALUE
                             Change autoconnect, discovery or MAC choice
-  connections reconnect UUID Reconnect after reviewing the interruption
+  connections save UUID TOKEN AUTO DISCOVERY MAC
+                            Review changed fields together. Use keep for unchanged fields.
+  connections connect UUID TOKEN  Connect an offline entry after review
+  connections reconnect UUID [TOKEN] Reconnect after reviewing the interruption
   connections reconcile     Review and accept external saved network changes
   diagnostics               Explain encryption, Docker, forwarding or privacy
   diagnostics show TOPIC    Return private diagnostic details as JSON
@@ -425,7 +428,7 @@ cli::access_menu() {
     case "$scope" in
         1)
             networks=$(cli::system connections list) || return 1
-            choices=$(jq -c '[.connections[]|select(.active and .lan_candidate) as $c|.subnets[]|{source:.,interface:$c.interface,label:($c.name+" · "+$c.interface+" · "+.)}]' <<<"$networks") || return 1
+            choices=$(jq -c '[.connections[]|select(.active and .lan_candidate and .uuid) as $c|.subnets[]|{source:.,interface:($c.interface+"@"+$c.uuid),label:($c.name+" · "+$c.interface+" · "+.)}]' <<<"$networks") || return 1
             selected=$(cli::select_item 'Network and address family' "$choices") || return 0
             source=$(jq -er .source <<<"$selected") interface=$(jq -er .interface <<<"$selected") || return 1
             ;;

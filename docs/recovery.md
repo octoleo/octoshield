@@ -102,7 +102,7 @@ Timed firewall permissions are runtime-only and stop permitting new connections 
 
 Before 1.3.3, the firewall verifier required UFW to display `deny (routed)`. UFW normally displays `disabled (routed)` when IP forwarding is disabled, including on ordinary laptops with the correct configured DROP policy. This could mark a successfully applied firewall as failed. Version 1.3.3 accepts that display only when the configured defaults and actual IPv4/IPv6 input paths and default policies also verify. Other native failures remain possible; inspect the saved action history and the new native finding to determine the cause on your machine. This distinction follows [UFW's default-policy reporting implementation](https://sources.debian.org/src/ufw/0.36.2-9/src/backend.py).
 
-After installing the updated package and reopening the app, select **Overview → Review & recover**, or open **Access & exceptions → Firewall status and recovery**. The section identifies the selected saved profile, its recorded assignment, the last result and the current native finding. New grants and edits require a ready firewall. A verified live permission can still be withdrawn with a pending draft or an unavailable observer. If closure is unconfirmed, inspect the actual rules before retrying. Applying the whole profile can activate pending edits. Recovery and inspection preserve your pending service, network and duration choices.
+After installing the updated package and reopening the app, select **Overview → Review & recover**, or open **Access & exceptions → Firewall status and recovery**. The section identifies the selected saved profile, its recorded assignment, the last result and the current native finding. New grants and edits require a ready firewall. A verified live permission can still be withdrawn with a pending draft or an unavailable observer. Choose **Stop sharing** to withdraw only that permission. **Closure unconfirmed** means you should inspect the current rules before relying on the change. Verification covers new connections. Existing sessions may continue. Applying the whole profile can activate pending edits. Recovery and inspection preserve your pending service, network and duration choices.
 
 Choose the action matching the displayed evidence:
 
@@ -111,7 +111,7 @@ Choose the action matching the displayed evidence:
 | **Refresh** in the header | Refreshes the native finding and recovery choices without changing policy. |
 | **Review and apply PROFILE** | Reapplies only that selected saved firewall profile and its saved exceptions, then verifies it. Other protection areas and the pending permission form are retained. |
 | **Review external changes** | Shows native rule differences and current configuration before accepting the displayed state for conflict checks. It retains the original baseline, changes no firewall rules, and still requires a separate Apply or Restore. |
-| **Restore original firewall** | Previews and restores the retained pre-profile configuration, including whether UFW was enabled. Native readback must succeed before the original recovery evidence is released. This can reduce protection. |
+| **Restore original firewall** | Previews and restores the retained pre-profile configuration, including whether UFW was enabled. Native readback must succeed before the original recovery evidence is released. If the original firewall was inactive, restoration will disable UFW. |
 | **View last change** | Opens the verified private transaction reference when the result contains one. Older results without that reference remain inspectable through **Recovery & updates → Inspect transaction**. |
 
 For the reported Office profile, the equivalent reviewed terminal workflow is:
@@ -218,7 +218,7 @@ ufw status verbose
 
 This restores the saved rules and **enables** them; it does not restore a previous disabled runtime state. Review the restored inbound exceptions and IPv6 setting. Container-published ports still require separate checks.
 
-Use **Access & exceptions** or `octoshield access` to review and revoke the selected permission. Guided changes apply and verify immediately; editing the lower-level saved profile still requires Apply. Direct `ufw` edits are treated as external changes and require reconciliation before OctoShield overwrites them. Re-running the Conference firewall action replaces the exception set after confirmation.
+Use **Access & exceptions** or `octoshield access` to review and stop sharing the selected permission. Guided changes apply and verify immediately; editing the lower-level saved profile still requires Apply. Direct `ufw` edits are treated as external changes and require reconciliation before OctoShield overwrites them. Re-running the Conference firewall action replaces the exception set after confirmation.
 
 A failed guided access change attempts to restore the previous policy. If restoration also fails, the result stays failed and the transaction records what happened; inspect native rules and use **Protections → Restore** to restore the captured baseline after reviewing its impact. Do not infer successful closure from a failed command. Expired permissions are never renewed automatically.
 

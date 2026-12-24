@@ -14,9 +14,15 @@ OctoShield should explain an observed condition, identify its scope and configur
 
 ## Shared command surface
 
-The GUI helper and explicit terminal subcommands share `access list/allow/update/revoke/recover/restore/reconcile`, `connections list/set/reconnect`, and `diagnostics show`. Calling `octoshield access`, `octoshield connections` or `octoshield diagnostics` without arguments opens a guided terminal selection. Menus wait without retaining a mutation lock. The office menu delegates to these workflows; legacy command forms remain supported through the managed backend.
+The GUI helper and explicit terminal subcommands share `access list/allow/update/revoke/recover/restore/reconcile`, `connections list/set/save/connect/reconnect/reconcile`, and `diagnostics show`. Calling `octoshield access`, `octoshield connections` or `octoshield diagnostics` without arguments opens a guided terminal selection. Menus wait without retaining a mutation lock. The office menu delegates to these workflows; legacy command forms remain supported through the managed backend.
 
 Docker `containers plan/localize` runs through the normal-user adapter. A supported Compose repair requires a reviewed token, matching live/source configuration and eligible project files. It generates a dedicated localhost override and recreates only the selected service. A private owner-only resolved-model snapshot makes the reviewed execution reproducible; it may contain environment values and is not included in logs. Nondefault resource policies and custom endpoint settings require manual review. Recreation retains mounted volumes but replaces the container writable layer. The generated override must be included in future deployment commands; it is not an invisible change to the original source.
+
+## Reviewing the selected network
+
+A guided LAN choice carries the NetworkManager UUID alongside the interface during review and application. A changed connection or subnet invalidates that selection. The saved rule retains its original UFW address and interface scope. A different connection can reuse both, so use **Stop sharing** before switching networks. **Enable and start** changes a service independently of its firewall permission.
+
+Connection privacy compares the recorded and expected preferences with NetworkManager, including offline entries. A reviewed save binds the profile and observed target to the selected UUID and submits only changed fields. Reconciliation updates the comparison record. A **Keep** decision writes a profile override. Discovery verification on an active link is independent of drift in another saved connection.
 
 ## Firewall failure and recovery
 
@@ -27,8 +33,8 @@ forwarding is disabled; that valid display must not be mistaken for a failed
 deny-forwarding configuration. Verification checks the configured defaults and
 the actual IPv4 and IPv6 input paths and permissions.
 
-The Access & exceptions page places firewall status and recovery above the
-permission form. It identifies the selected saved profile, the recorded
+Access & exceptions lists verified permissions first. It separates pending
+edits from the review form and shows recovery when relevant. It identifies the selected saved profile, the recorded
 assignment, the previous result and a concrete recovery action. Allow and update
 require the selected profile to be ready. Pending edits and a stopped status
 observer do not hide verified live permissions. Revoke uses a separate check
