@@ -1543,6 +1543,43 @@ static void test_ambiguous_network_and_privacy(void)
     }
 }
 
+static void test_network_review_groups(void)
+{
+    select_access_profile("home");
+    g_autoptr(JsonObject) root = access_fixture("home", "ready", TRUE);
+    const char *ids[] = {"g1-2-3", "g1-2-4", "g1-2-5"};
+    for (guint i = 0; i < G_N_ELEMENTS(ids); i++) {
+        JsonObject *rule = json_object_new();
+        json_object_set_string_member(rule, "id", ids[i]);
+        json_object_set_string_member(rule, "label", "Incoming access");
+        json_object_set_string_member(rule, "ports", i == 0 ? "22" : i == 1 ? "80,443" : "8080");
+        json_object_set_string_member(rule, "protocol", "tcp");
+        json_object_set_string_member(rule, "source", "192.0.2.0/24");
+        json_object_set_string_member(rule, "interface", i == 0 ? "eth0" : "wlan0");
+        json_object_set_int_member(rule, "expires_at", 0);
+        json_object_set_string_member(rule, "state", "active");
+        json_array_add_object_element(array_member(root, "rules"), rule);
+    }
+    g_assert_true(show_access(&test_app, root));
+    g_autofree gchar *one = g_compute_checksum_for_string(G_CHECKSUM_SHA256, ids[1], -1);
+    g_autofree gchar *two = g_compute_checksum_for_string(G_CHECKSUM_SHA256, ids[2], -1);
+    g_autofree gchar *keys = g_strjoin(",", two, one, NULL);
+    char *args[] = {"octoshield-gtk", "--review", "firewall", keys, NULL};
+    g_assert_cmpstr(notification_topic(4, args), ==, "firewall");
+    test_app.alert_targets = g_strsplit(keys, ",", -1);
+    g_assert_true(affected_permissions(&test_app) == GTK_WIDGET(gtk_list_box_get_row_at_index(test_app.access_rules, 1)));
+    g_assert_null(test_app.alert_targets);
+    for (guint i = 0; i < G_N_ELEMENTS(ids); i++) {
+        GtkListBoxRow *row = gtk_list_box_get_row_at_index(test_app.access_rules, i);
+        g_assert_cmpint(widget_has_label_text(GTK_WIDGET(row), "Network changed · Incoming access"), ==, i > 0);
+    }
+    args[2] = "containers";
+    g_assert_null(notification_topic(4, args));
+    args[2] = "firewall";
+    keys[65] = ',';
+    g_assert_null(notification_topic(4, args));
+}
+
 static void test_access_rows_and_edit(void)
 {
     select_access_profile("home");
@@ -2411,6 +2448,7 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/privacy/offline-drift-preserved-draft", test_offline_privacy_draft);
     g_test_add_func("/ui/access/guided-web-and-physical-networks", test_guided_access_and_connections);
     g_test_add_func("/ui/access/ambiguous-networks-and-unknown-privacy", test_ambiguous_network_and_privacy);
+    g_test_add_func("/ui/access/changed-grants", test_network_review_groups);
     g_test_add_func("/ui/access/inline-rules-and-atomic-edit", test_access_rows_and_edit);
     g_test_add_func("/ui/access/stale-status-retains-effective-profile", test_access_profile_freshness);
     g_test_add_func("/ui/access/withdrawal-closure-unconfirmed", test_access_withdrawal_unconfirmed);

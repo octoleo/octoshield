@@ -658,21 +658,21 @@ usb_fixture() {
     jq -e '.monitoring=={running:false} and .state=="partial"' <<<"$output"
 }
 
-@test 'only an opaque permission digest changes scope for the affected interface' {
+@test 'each grant on a changed interface gets one opaque digest regardless of port count' {
     source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
     local token before after connection=private-wifi
     status::_uplinks() {
         printf 'wlan0 carrier\nwlan0 active wifi %s\nenp3s0 carrier\n' "$connection"
     }
     profile_controls::_read() {
-        printf '%s\n' '{"policy":{"rules":[{"group":"g1-2-3","id":"r1-2-4","interface":"wlan0","expires_at":0},{"id":"r1-2-5","interface":"enp3s0","expires_at":0},{"id":"r1-2-6","interface":"any","expires_at":1}]}}'
+        printf '%s\n' '{"policy":{"rules":[{"group":"g1-2-3","id":"r1-2-4","interface":"wlan0","expires_at":0},{"group":"g1-2-3","id":"r1-2-7","interface":"wlan0","expires_at":0},{"id":"r2-3-4","interface":"wlan0","expires_at":0},{"id":"r1-2-5","interface":"enp3s0","expires_at":0},{"id":"r1-2-6","interface":"any","expires_at":1}]}}'
     }
     token=$(printf %s g1-2-3 | sha256sum)
     before=$(status::network_snapshot)
     connection=replacement
     after=$(status::network_snapshot)
     [[ $before != *wlan0* && $before != *private-wifi* && $before != *g1-2-3* ]]
-    jq -e --arg key "${token%% *}" --argjson old "$before" '
-      (.shares|length)==2 and .shares[$key]!=$old.shares[$key] and
-      (.shares|del(.[$key]))==($old.shares|del(.[$key]))' <<<"$after"
+    jq -e --arg key "${token%% *}" --arg other "$(status::_digest r2-3-4)" --argjson old "$before" '
+      (.shares|length)==3 and .shares[$key]!=$old.shares[$key] and .shares[$other]==.shares[$key] and
+      (.shares|del(.[$key],.[$other]))==($old.shares|del(.[$key],.[$other]))' <<<"$after"
 }

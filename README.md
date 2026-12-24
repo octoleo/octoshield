@@ -282,7 +282,7 @@ Desktop notifications are optional for the standalone CLI. On a GNOME system, in
 
 **Monitoring** shows when OctoShield last read the collector’s counters. **Service log** opens the service journal. The desktop notification preference is separate from collection.
 
-OctoShield compares physical connections, VPNs and default routes separately from published service bindings. Restarting Docker bridges does not count as switching networks. A changed uplink can lead you to a permission that needs review. A newly broadened binding opens that service in **Details & fixes**. Alerts never switch profiles or change Traefik or firewall settings.
+OctoShield compares physical connections, VPNs and default routes separately from published service bindings. Restarting Docker bridges does not count as switching networks. If readings become unavailable, OctoShield compares the next verified readings with the last known network and service bindings. Two distinct readings confirm an uplink change. One alert opens all affected permissions for review. A newly broadened binding opens that service in **Details & fixes**. Alerts never switch profiles or change Traefik or firewall settings.
 
 Each category has a five-minute cooldown. These are **log events**, not unique attacks, packets, or password attempts. UFW/journald rate limits can suppress events. Collection starts with new events; it is not a forensic history viewer. The notifier reports unavailable monitoring when the counter heartbeat becomes stale.
 
