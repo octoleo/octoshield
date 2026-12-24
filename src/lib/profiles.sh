@@ -360,7 +360,7 @@ profiles::apply() {
     done
     for item in "${controls[@]}"; do
         config=$(jq -ce --arg c "$item" '.[$c]' <<<"$target") || return 1
-        profiles::_hook preflight "$item" "$profile" "$config" "$monitor_review" || return
+        profiles::_hook preflight "$item" "$profile" "$config" ${monitor_review:+"$monitor_review"} || return
         if [[ $item != usb && -z $monitor_review ]]; then snapshots[$item]=$(profile_controls::snapshot "$item") || return 1; fi
     done
     # A prerequisite may have had its own prompt. Show the complete scope
@@ -421,7 +421,7 @@ profiles::apply() {
             profiles::_result "$item" applying 'Applying and verifying native policy.' '' "$step" "$start" || return 1
             start=''
             CORE_PARTIAL=true
-            if profiles::_hook apply "$item" "$profile" "$monitor_review"; then
+            if profiles::_hook apply "$item" "$profile" ${monitor_review:+"$monitor_review"}; then
                 # Saving existing preferences is not a new assignment. Keep
                 # any outstanding global switch steps available for retry.
                 [[ $control == save ]] || step=verified
