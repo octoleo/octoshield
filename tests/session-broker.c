@@ -106,7 +106,11 @@ static void test_guided_requests(void)
         "{\"type\":\"request\",\"id\":1,\"args\":[\"access\",\"revoke\",\"home\",\"g1-2-3\"]}",
         "{\"type\":\"request\",\"id\":1,\"args\":[\"connections\",\"set\",\"11111111-2222-3333-4444-555555555555\",\"autoconnect\",\"true\"]}",
         "{\"type\":\"request\",\"id\":1,\"args\":[\"connections\",\"reconnect\",\"11111111-2222-3333-4444-555555555555\"]}",
-        "{\"type\":\"request\",\"id\":1,\"args\":[\"diagnostics\",\"show\",\"containers\"]}"
+        "{\"type\":\"request\",\"id\":1,\"args\":[\"diagnostics\",\"show\",\"containers\"]}",
+        "{\"type\":\"request\",\"id\":1,\"args\":[\"diagnostics\",\"show\",\"containers\",\"20\"]}",
+        "{\"type\":\"request\",\"id\":1,\"args\":[\"diagnostics\",\"show\",\"containers\",\"0\",\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"]}",
+        "{\"type\":\"request\",\"id\":1,\"args\":[\"connections\",\"save\",\"11111111-2222-3333-4444-555555555555\",\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"keep\",\"false\",\"stable\"]}",
+        "{\"type\":\"request\",\"id\":1,\"args\":[\"access\",\"allow\",\"home\",\"443\",\"tcp\",\"192.0.2.0/24\",\"wlan0@11111111-2222-3333-4444-555555555555\",\"60\"]}"
     };
     for (guint i = 0; i < G_N_ELEMENTS(valid); i++) {
         Message parsed = message(valid[i]);
@@ -122,6 +126,9 @@ static void test_guided_requests(void)
     const gchar *invalid[] = {
         "{\"type\":\"request\",\"id\":1,\"args\":[\"access\",\"update\",\"home\",\"g1-2-3\",\"80,443\",\"tcp\",\"any\",\"any\",\"0\",\"extra\"]}",
         "{\"type\":\"request\",\"id\":1,\"args\":[\"access\",\"allow\",\"home\",\"80,80\",\"tcp\",\"any\",\"any\",\"0\"]}",
+        "{\"type\":\"request\",\"id\":1,\"args\":[\"diagnostics\",\"show\",\"containers\",\"20\",\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"]}",
+        "{\"type\":\"request\",\"id\":1,\"args\":[\"diagnostics\",\"show\",\"network\",\"0\",\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"]}",
+        "{\"type\":\"request\",\"id\":1,\"args\":[\"connections\",\"save\",\"11111111-2222-3333-4444-555555555555\",\"bad\",\"keep\",\"false\",\"stable\"]}",
         "{\"type\":\"request\",\"id\":1,\"args\":[\"containers\",\"plan\",\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"]}",
         "{\"type\":\"request\",\"id\":1,\"args\":[\"containers\",\"localize\",\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"]}"
     };

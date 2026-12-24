@@ -436,8 +436,12 @@ static gboolean privileged_action(gsize argc, const gchar *const *args)
     if (g_str_equal(args[0], "access")) return access_action(argc, args);
     if (g_str_equal(args[0], "connections")) return connections_action(argc, args);
     if (g_str_equal(args[0], "diagnostics")) {
-        static const gchar *const topics[] = {"disk_encryption", "containers", "forwarding", "network", NULL};
-        return argc == 3 && g_str_equal(args[1], "show") && one_of(args[2], topics);
+        static const gchar *const topics[] = {"disk_encryption", "containers", "forwarding", "network", "secure_boot", "thunderbolt", NULL};
+        if (argc < 3 || argc > 5 || !g_str_equal(args[1], "show") || !one_of(args[2], topics)) return FALSE;
+        if (argc == 3) return TRUE;
+        if (argc == 4) return g_str_equal(args[3], "0") || decimal(args[3], 9999);
+        return g_str_equal(args[2], "containers") && g_str_equal(args[3], "0") &&
+               strlen(args[4]) == 64 && g_regex_match_simple("^[a-f0-9]{64}$", args[4], 0, 0);
     }
     if (g_str_equal(args[0], "backup-show")) {
         return argc == 2 && backup_id(args[1]);

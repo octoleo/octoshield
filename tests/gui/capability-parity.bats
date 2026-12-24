@@ -199,7 +199,9 @@ test::reject_privileged() {
     test::privileged_parity connections reconnect "$uuid" "$token"
     test::privileged_parity connections save "$uuid" "$token" false keep stable
     test::privileged_parity access allow home 443 tcp 192.0.2.0/24 "wlan0@$uuid" 15
-    for topic in disk_encryption containers forwarding network; do
+    test::privileged_parity diagnostics show containers 0 "$token"
+    test::privileged_parity diagnostics show containers 20
+    for topic in disk_encryption containers forwarding network secure_boot thunderbolt; do
         test::privileged_parity diagnostics show "$topic"
     done
 }
@@ -250,6 +252,12 @@ test::reject_privileged() {
     test::reject_privileged connections set "$uuid" mac true
     test::reject_privileged connections reconnect "\$(nmcli)"
     test::reject_privileged diagnostics show '../../etc/shadow'
+    test::reject_privileged diagnostics show containers -1
+    test::reject_privileged diagnostics show containers 10000
+    test::reject_privileged diagnostics show containers 00
+    test::reject_privileged diagnostics show containers 0 invalid
+    test::reject_privileged diagnostics show network 0 "$(printf '%064d' 1)"
+    test::reject_privileged diagnostics show containers 1 "$(printf '%064d' 1)"
 }
 
 @test "container identity and review tokens reject malformed user input in both adapters" {

@@ -50,7 +50,7 @@ Usage: octoshield [COMMAND]
   connections reconnect UUID [TOKEN] Reconnect after reviewing the interruption
   connections reconcile     Review and accept external saved network changes
   diagnostics               Explain encryption, Docker, forwarding or privacy
-  diagnostics show TOPIC    Return private diagnostic details as JSON
+  diagnostics show TOPIC [OFFSET]  Return one private page of findings as JSON
   containers                Review localhost port bindings for a Compose service
   containers plan ID        Inspect a localhost binding plan as JSON
   containers localize ID TOKEN Apply a reviewed plan as your normal user
@@ -488,29 +488,41 @@ cli::connections_menu() {
 }
 
 cli::diagnostics_menu() {
-    local topic document
+    local topic document offset=0 answer
     core::require_local || return 1
-    printf '\n1) Disk encryption\n2) Docker published ports\n3) Network forwarding\n4) Connection privacy\nTopic (empty returns): '
+    printf '\n1) Disk encryption\n2) Docker published ports\n3) Network forwarding\n4) Connection privacy\n5) Secure Boot\n6) Thunderbolt\nTopic (empty returns): '
     IFS= read -r topic || return 1
-    case "$topic" in '') return 0 ;; 1) topic=disk_encryption ;; 2) topic=containers ;; 3) topic=forwarding ;; 4) topic=network ;; *) return 2 ;; esac
-    document=$(cli::system diagnostics show "$topic") || return 1
-    jq -r '[.title,.summary, (.findings[]|"\n"+.title+" ["+.state+"]",.detail,(if .source!="" then "Source: "+.source else empty end),(if .action!="" then "Next step: "+.action else empty end))][]|gsub("[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f]";" ")' <<<"$document"
+    case "$topic" in '') return 0 ;; 1) topic=disk_encryption ;; 2) topic=containers ;; 3) topic=forwarding ;; 4) topic=network ;; 5) topic=secure_boot ;; 6) topic=thunderbolt ;; *) return 2 ;; esac
+    while :; do
+        document=$(cli::system diagnostics show "$topic" "$offset") || return 1
+        jq -r '[.title,.summary, (.findings[]|"\n"+.title+" ["+.state+"]",.detail,(if .source!="" then "Source: "+.source else empty end),(if .action!="" then "Next step: "+.action else empty end))][]|gsub("[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f]";" ")' <<<"$document" || return 1
+        offset=$(jq -r '.next_offset//empty' <<<"$document") || return 1
+        [[ -n $offset ]] || break
+        printf 'More findings are available. Next page? [y/N] '
+        IFS= read -r answer || break
+        [[ $answer == [yY] ]] || break
+    done
 }
 
 cli::containers_menu() {
-    local document choices selected identifier plan token
+    local document choices selected identifier plan token offset=0
     core::require_local || return 1
     ((EUID != 0)) || {
         core::die 'Run container repairs as your normal desktop user, without sudo.'
         return 1
     }
-    document=$(cli::system diagnostics show containers) || return 1
-    choices=$(jq -c '[.findings[]|select(.fix=="localize")|select((.container_id//"")|test("^[a-f0-9]{64}$"))|{id:.container_id,label:.title}]|unique_by(.id)' <<<"$document") || return 1
-    selected=$(cli::select_item 'Service to review for localhost port bindings' "$choices") || return 0
-    identifier=$(jq -er .id <<<"$selected") || return 1
+    while :; do
+        document=$(cli::system diagnostics show containers "$offset") || return 1
+        choices=$(jq -c '([.findings[]|select(.fix=="localize")|select((.container_id//"")|test("^[a-f0-9]{64}$"))|{id:.container_id,label:.title}]|unique_by(.id))
+            + (if .next_offset then [{id:"next",label:"Next page"}] else [] end)' <<<"$document") || return 1
+        selected=$(cli::select_item 'Service to review for localhost port bindings' "$choices") || return 0
+        identifier=$(jq -er .id <<<"$selected") || return 1
+        [[ $identifier == next ]] || break
+        offset=$(jq -er .next_offset <<<"$document") || return 1
+    done
     plan=$(containers::dispatch plan "$identifier") || return 1
-    # The shared localize operation repeats its concrete review and confirmation.
-    # No token or configuration path needs to be copied into a terminal command.
+    jq -c '"Current bindings",.current[],"Proposed bindings",.proposed[],
+        "Applied configuration (private, may contain secrets): "+.snapshot_path' <<<"$plan" | cli::safe_text || return 1
     token=$(jq -er '.token' <<<"$plan") || return 1
     containers::dispatch localize "$identifier" "$token"
 }
