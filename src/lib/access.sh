@@ -140,7 +140,7 @@ access::_assessment() {
 # families independently, without changing the profile or accepting drift.
 access::_live_policy() {
     local profile=$1 document=$2 saved=$3 current=$4 policy
-    jq -e --arg p "$profile" '.active.firewall==$p and (.results.firewall.status|IN("applied","pending"))' <<<"$document" >/dev/null || return 1
+    jq -e --arg p "$profile" '.active.firewall==$p and (.results.firewall.status|IN("applied","pending","failed"))' <<<"$document" >/dev/null || return 1
     policy=$(jq -ce '.policy' <<<"$saved") || return 1
     [[ $(profile_controls::_hash <<<"$policy") == "$(jq -er .desired <<<"$saved")" ]] || return 1
     jq -c --arg p "$profile" --argjson policy "$policy" '.profiles[$p].firewall=$policy' <<<"$document" | profiles::_validate_document || return 1
@@ -230,15 +230,29 @@ access::_candidate() {
 }
 
 access::_rollback() {
-    local before=$1 profile=$2 active=$3
+    local before=$1 profile=$2 active=$3 identifier=$4 candidate=$5 policy saved selected current expected withdrawn=false
     core::log 'The requested change failed. Restoring the previous reviewed firewall policy.'
+    # Restoring the original baseline can disable UFW and requires separate
+    # consent. Remove our verified grant first, even if that review is declined.
+    if [[ $active == unmanaged ]] && saved=$(profile_controls::_read firewall 2>/dev/null) &&
+        policy=$(jq -ce --arg p "$profile" '.profiles[$p].firewall' <<<"$candidate") &&
+        selected=$(jq -ce --arg id "$identifier" '.rules|=map(select((.group//.id)==$id))|select(.rules|length>0)' <<<"$policy") &&
+        profile_controls::_firewall_verified "$policy" && current=$(profile_controls::snapshot firewall) &&
+        expected=$(profile_controls::_hash <<<"$current") &&
+        jq -e --argjson policy "$policy" --arg expected "$expected" '.policy==$policy and .expected==$expected' <<<"$saved" >/dev/null &&
+        access::_withdraw "$profile" "$selected" "$policy" "$saved"; then
+        withdrawn=true
+        core::log 'The new permission was withdrawn. Review the original firewall separately.'
+    fi
     profiles::_save "$before" || return 1
     if [[ $active == unmanaged ]]; then
-        profile_controls::restore firewall || return 1
+        profile_controls::restore firewall || {
+            [[ $? == 3 && $withdrawn == true ]] && return 3
+            return 1
+        }
     else
         profile_controls::apply firewall "$profile" || return 1
     fi
-    profiles::_save "$before" || return 1
     core::record "ACCESS rollback $profile" || return 1
     core::log 'The previous firewall policy was restored. The requested permission change was not completed.'
 }
@@ -246,7 +260,8 @@ access::_rollback() {
 # Delete exact matching rules. A failed readback is never repaired by
 # reapplying a profile, which might reopen this permission or grant a draft.
 access::_withdraw() {
-    local profile=$1 selected=$2 remaining=$3 saved=$4 current updated expected desired
+    local profile=$1 selected=$2 policy=$3 saved=$4 current updated expected desired remaining
+    remaining=$(jq -c --argjson selected "$selected" '.rules -= $selected.rules' <<<"$policy") || return 1
     if jq -e '.rules[0].expires_at==0' <<<"$selected" >/dev/null; then
         profile_controls::_permanent_rules "$profile" "$selected" delete || return 1
     else
@@ -271,7 +286,7 @@ access::_withdraw() {
 
 access::revoke() {
     CORE_PARTIAL=false
-    local profile=$1 identifier=$2 before saved current policy selected remaining draft directory now result previous
+    local profile=$1 identifier=$2 before saved current policy selected draft directory now result previous
     controls::local_console || return 1
     before=$(profiles::state) || return 1
     if ! saved=$(profile_controls::_read firewall) || ! current=$(profile_controls::snapshot firewall) ||
@@ -285,7 +300,6 @@ access::revoke() {
         core::die 'Closure unconfirmed. This permission is no longer active. Inspect the firewall before choosing another permission.'
         return 1
     }
-    remaining=$(jq -c --arg id "$identifier" '.rules|=map(select((.group//.id)!=$id))' <<<"$policy") || return 1
     draft=$(jq -c --arg p "$profile" --argjson selected "$selected" '.profiles[$p].firewall.rules -= $selected.rules' <<<"$before") || return 1
     core::log "Revoke in the $profile firewall profile. Pending edits will not be applied. This removes only the listed permissions for new connections. Other grants and established sessions may continue."
     jq -r '.rules[]|"  Remove \(.protocol)/\(.port) from \(.source) on \(.interface), " +
@@ -300,7 +314,7 @@ access::revoke() {
     previous=$(jq -er .results.firewall.status <<<"$before") || return 1
     profiles::_result firewall applying 'Withdrawing the reviewed firewall permission and verifying remaining access.' || return 1
     CORE_PARTIAL=true
-    if access::_withdraw "$profile" "$selected" "$remaining" "$saved" &&
+    if access::_withdraw "$profile" "$selected" "$policy" "$saved" &&
         profiles::_save "$draft" && profiles::_result firewall "$previous" 'The selected permission was removed. Remaining live rules were verified.' "$profile"; then
         core::record "ACCESS revoke $profile $identifier" || return 1
         access::list "$profile"
@@ -407,10 +421,14 @@ access::change() {
             return
         fi
     fi
-    if ! access::_rollback "$before" "$profile" "$active"; then
-        profiles::_result firewall failed 'Permission change and automatic restoration could not be completed. Inspect the actual firewall and use the saved baseline for recovery.' || :
-        core::die 'Automatic restoration was incomplete. Some rules may have changed; inspect the firewall and the saved transaction before retrying.'
-    fi
+    access::_rollback "$before" "$profile" "$active" "$identifier" "$candidate" || {
+        local rollback_result=$? message='Closure unconfirmed. Automatic restoration was incomplete. Inspect the firewall and saved transaction before retrying.'
+        if [[ $rollback_result == 3 ]]; then
+            message='The new permission was withdrawn. Use Restore original firewall to review and finish recovery.'
+        fi
+        profiles::_result firewall failed "$message" || :
+        core::die "$message"
+    }
     return 1
 }
 

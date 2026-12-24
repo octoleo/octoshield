@@ -268,6 +268,11 @@ cups.service'
     [ "$status" -eq 0 ]
     [[ $output == *'SYSTEM <access> <allow> <office> <80,443> <tcp> <192.0.2.0/24> <enp3s0@12345678-abcd-1234-5678-123456789abc> <30>' ]]
     [[ $output != *'Docker · docker0'* ]]
+    run cli::access_menu <<<$'1\n1\n4'
+    [ "$status" -ne 0 ]
+    [[ $output == *'This connection only is unavailable'* && $output != *'SYSTEM <access> <allow>'* ]]
+    run access::validate allow office 80,443 tcp 192.0.2.0/24 enp3s0 connection
+    [ "$status" -ne 0 ]
 }
 
 @test 'permission selection revokes grouped rule without identifier entry' {
