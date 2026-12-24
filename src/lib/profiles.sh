@@ -568,7 +568,6 @@ profiles::expire() {
         return 1
     fi
 }
-profiles::verify() { profile_controls::verify "$@"; }
 # The caller holds the mutation lock. Review both stores together, then
 # publish the profile only after its USB change can be undone on failure.
 profiles::_edit_catalog() {

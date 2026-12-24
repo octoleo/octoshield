@@ -650,14 +650,13 @@ usb_fixture() {
 @test 'heartbeat reports only counters and observation time even when the active profile has drifted' {
     source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
     STATUS_DIRECTORY="$BATS_TEST_TMPDIR/run"
-    profiles::active() { printf 'office\n'; }
-    profiles::verify() { status::result partial 'Settings differ'; }
+    profile_controls::verify() { status::result partial 'Settings differ'; }
     status::unit() { printf 'active\n'; }
     printf 'v1 12-22-33 7 8 9\n' >"$STATUS_DIRECTORY/events"
     chmod 0644 "$STATUS_DIRECTORY/events"
     local checked
     checked=$(stat -c %Y "$STATUS_DIRECTORY/events")
-    run status::control monitor
+    run status::control monitor office
     [ "$status" -eq 0 ]
     jq -e --argjson t "$checked" '.profile=="office" and .state=="partial" and .monitoring=={running:true,checked_at:$t,firewall:"7",usb:"8",auth:"9"}' <<<"$output"
     [[ $output != *12-22-33* ]]
@@ -665,7 +664,7 @@ usb_fixture() {
     run status::monitor
     jq -e '.monitoring=={running:true} and .state=="partial"' <<<"$output"
     status::unit() { printf 'inactive\n'; }
-    run status::control monitor
+    run status::control monitor office
     jq -e '.monitoring=={running:false} and .state=="partial"' <<<"$output"
 }
 
