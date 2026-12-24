@@ -13,6 +13,7 @@ static void parse_valid(void)
     g_assert_no_error(error);
     g_assert_cmpint(event.type, ==, OCTOSHIELD_EVENT_LOG);
     g_assert_cmpstr(event.text, ==, "Firewall ready");
+    g_assert_null(event.code);
     g_assert_cmpuint(event.id, ==, 0);
     octoshield_event_clear(&event);
 
@@ -22,6 +23,7 @@ static void parse_valid(void)
     g_assert_no_error(error);
     g_assert_cmpint(event.type, ==, OCTOSHIELD_EVENT_CONFIRM);
     g_assert_cmpstr(event.text, ==, "Trust this device?");
+    g_assert_null(event.code);
     g_assert_cmpuint(event.id, ==, 1);
     octoshield_event_clear(&event);
 
@@ -69,6 +71,21 @@ static void parse_valid(void)
     octoshield_event_clear(NULL);
 }
 
+static void parse_codes(void)
+{
+    static const gchar *const codes[] = {"usb_include", "usb_identify", "error", "profile_saved"};
+    OctoshieldEvent event = {0};
+    for (guint i = 0; i < G_N_ELEMENTS(codes); i++) {
+        g_autofree gchar *line = g_strdup_printf(
+            "{\"type\":\"%s\",\"code\":\"%s\",\"id\":1,\"text\":\"Translated text\"}",
+            i < 2 ? "confirm" : "log", codes[i]);
+        g_assert_true(octoshield_event_parse(line, -1, &event, NULL));
+        g_assert_cmpstr(event.code, ==, codes[i]);
+        octoshield_event_clear(&event);
+        g_assert_null(event.code);
+    }
+}
+
 static void parse_invalid(void)
 {
     static const gchar *const invalid[] = {
@@ -78,6 +95,14 @@ static void parse_invalid(void)
         "{\"type\":\"log\"}", "{\"type\":\"log\",\"text\":null}",
         "{\"type\":\"log\",\"text\":12}", "{\"type\":\"log\",\"text\":true}",
         "{\"type\":\"log\",\"text\":[]}", "{\"type\":\"log\",\"text\":{}}",
+        "{\"type\":\"log\",\"text\":\"x\",\"code\":null}",
+        "{\"type\":\"log\",\"text\":\"x\",\"code\":\"usb_include\"}",
+        "{\"type\":\"log\",\"text\":\"x\",\"code\":\"other\"}",
+        "{\"type\":\"confirm\",\"text\":\"x\",\"id\":1,\"code\":42}",
+        "{\"type\":\"confirm\",\"text\":\"x\",\"id\":1,\"code\":\"profile_saved\"}",
+        "{\"type\":\"confirm\",\"text\":\"x\",\"id\":1,\"code\":\"approve\"}",
+        "{\"type\":\"data\",\"text\":\"{}\",\"code\":\"error\"}",
+        "{\"type\":\"done\",\"success\":true,\"code\":\"profile_saved\"}",
         "{\"type\":\"confirm\"}", "{\"type\":\"confirm\",\"text\":false}",
         "{\"type\":\"confirm\",\"text\":\"Trust?\"}",
         "{\"type\":\"confirm\",\"id\":0,\"text\":\"Trust?\"}",
@@ -556,6 +581,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/ui/protocol/valid", parse_valid);
+    g_test_add_func("/ui/protocol/codes", parse_codes);
     g_test_add_func("/ui/protocol/invalid", parse_invalid);
     g_test_add_func("/ui/protocol/sanitize", parse_sanitize);
     g_test_add_func("/ui/protocol/length", parse_length);

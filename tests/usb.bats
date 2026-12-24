@@ -362,3 +362,35 @@ setup() {
     [ "$status" -ne 0 ]
     run ! grep -q 'allow-device' "$TEST_CALLS"
 }
+
+@test "first profile setup asks once per allowed attachment, separately from enabling USBGuard" {
+    TEST_DEVICE="7: $TEST_POLICY"$'\n8: block id 5678:abcd hash "blocked" via-port "1-2"'
+    core::confirm() { printf 'decision %s %s\n' "${CORE_PROMPT:-review}" "$1" >>"$TEST_CALLS"; }
+    usb::profile_preflight office
+    [ "$(grep -c '^decision ' "$TEST_CALLS")" -eq 4 ]
+    [ "$(grep -c '^decision usb_include .*profile office' "$TEST_CALLS")" -eq 1 ]
+    grep -q '^decision review .*Enable USBGuard.*office' "$TEST_CALLS"
+    grep -q '^decision review .*Remember this exact set .*profile office' "$TEST_CALLS"
+    [ "$USB_PROFILE_PREVIEW_POLICY" = "$(usb::_canonical "$TEST_POLICY")" ]
+    [ ! -f "$USB_STATE_DIR/profiles/office.rules" ]
+    [ "$(usb::active_profile)" = legacy ]
+}
+
+@test "recognition and activation alone never grant named membership" {
+    core::confirm() { [[ ${CORE_PROMPT:-} != usb_include ]]; }
+    run usb::profile_preflight office
+    [ "$status" -eq 3 ]
+    [ -f "$USB_STATE_DIR/enrolled" ]
+    [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$TEST_POLICY" ]
+    [ ! -f "$USB_STATE_DIR/profiles/office.rules" ]
+    [ "$(usb::active_profile)" = legacy ]
+}
+
+@test "refusing initial activation keeps installation masked and skips membership" {
+    core::confirm() { [[ $1 == 'USB enrollment:'* ]]; }
+    run usb::profile_preflight office
+    [ "$status" -eq 3 ]
+    [ ! -e "$USB_STATE_DIR/enrolled" ]
+    [ -L "$USB_UNIT_DIR/usbguard.service" ]
+    run ! grep -q 'systemctl enable\|usbguard list-devices' "$TEST_CALLS"
+}

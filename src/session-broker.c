@@ -504,6 +504,7 @@ static gboolean forward_event(Broker *broker, const gchar *line, gsize length)
                         event.type == OCTOSHIELD_EVENT_DATA ? "data" :
                         event.type == OCTOSHIELD_EVENT_CONFIRM ? "confirm" : "done";
     JsonObject *object = event_object(type, broker->request);
+    if (event.code) json_object_set_string_member(object, "code", event.code);
     gboolean valid = TRUE;
     if (event.type == OCTOSHIELD_EVENT_CONFIRM) {
         valid = broker->prompt == 0 && event.id > broker->last_prompt;

@@ -383,7 +383,7 @@ profiles::apply() {
         profiles::_save "$candidate" || return 1
         CORE_PARTIAL=true
         [[ $(profiles::_read) == "$candidate" ]] || return 5
-        core::log "Saved profile $profile."
+        CORE_RESULT=profile_saved core::log "Saved profile $profile."
     fi
     # The operation lock cannot prevent native changes during confirmation.
     for item in "${recheck[@]}"; do

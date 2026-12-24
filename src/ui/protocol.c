@@ -163,6 +163,18 @@ gboolean octoshield_event_parse(const gchar *line, gssize length,
     }
 
     const gchar *type = json_object_get_string_member(object, "type");
+    const gchar *code = NULL;
+    if (json_object_has_member(object, "code")) {
+        code = member_type(object, "code", G_TYPE_STRING) ? json_object_get_string_member(object, "code") : "";
+        gboolean prompt = g_str_equal(type, "confirm") &&
+            (g_str_equal(code, "usb_include") || g_str_equal(code, "usb_identify"));
+        gboolean result = g_str_equal(type, "log") &&
+            (g_str_equal(code, "error") || g_str_equal(code, "profile_saved"));
+        if (!prompt && !result) {
+            g_object_unref(parser);
+            return invalid_event(error, "Unsupported code for this helper event.");
+        }
+    }
     OctoshieldEvent parsed = {0};
     if (g_str_equal(type, "log") || g_str_equal(type, "confirm") || g_str_equal(type, "data")) {
         if (!member_type(object, "text", G_TYPE_STRING)) {
@@ -207,6 +219,7 @@ gboolean octoshield_event_parse(const gchar *line, gssize length,
         g_object_unref(parser);
         return invalid_event(error, "The helper event type is unsupported.");
     }
+    parsed.code = g_strdup(code);
     g_object_unref(parser);
     *event = parsed;
     return TRUE;
@@ -216,6 +229,7 @@ void octoshield_event_clear(OctoshieldEvent *event)
 {
     if (event != NULL) {
         g_clear_pointer(&event->text, g_free);
+        g_clear_pointer(&event->code, g_free);
         *event = (OctoshieldEvent){0};
     }
 }

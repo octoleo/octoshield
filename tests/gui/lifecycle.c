@@ -58,7 +58,7 @@ static void fixture_teardown(Fixture *fixture, gconstpointer data)
     g_byte_array_unref(operation->err.line);
     g_string_free(operation->review, TRUE);
     g_free(operation->title);
-    g_free(operation->deferred_confirmation);
+    octoshield_event_clear(&operation->deferred);
     g_free(operation->answer);
     g_free(operation->failure_reason);
     clear_activity(app);
@@ -94,15 +94,35 @@ static void test_next_confirmation_before_write_callback(Fixture *fixture,
     (void)data;
     queue_answer_without_dispatching_callback(fixture);
     receive(fixture, "{\"type\":\"log\",\"text\":\"Exact second review\"}");
-    receive(fixture, "{\"type\":\"confirm\",\"id\":2,\"text\":\"Second decision?\"}");
+    receive(fixture, "{\"type\":\"confirm\",\"id\":2,\"code\":\"usb_include\",\"text\":\"Second decision?\"}");
     g_assert_false(fixture->operation.protocol_failed);
-    g_assert_cmpstr(fixture->operation.deferred_confirmation, ==, "Second decision?");
+    g_assert_cmpstr(fixture->operation.deferred.text, ==, "Second decision?");
     g_assert_null(fixture->app.confirmation);
     wait_for_answer(fixture);
-    g_assert_null(fixture->operation.deferred_confirmation);
+    g_assert_null(fixture->operation.deferred.text);
     g_assert_nonnull(fixture->app.confirmation);
+    g_assert_cmpstr(adw_message_dialog_get_response_label(fixture->app.confirmation, "accept"), ==, "Include");
+    g_assert_cmpstr(adw_message_dialog_get_response_label(fixture->app.confirmation, "decline"), ==, "Skip");
     g_assert_cmpuint(fixture->operation.current_prompt_id, ==, 2);
     g_assert_false(fixture->operation.protocol_failed);
+}
+
+static void test_result_metadata(Fixture *fixture, gconstpointer data)
+{
+    (void)data;
+    Operation *op = &fixture->operation;
+    op->profile_save = TRUE;
+    receive(fixture, "{\"type\":\"log\",\"text\":\"OctoShield: Saved profile synthetic.\"}");
+    receive(fixture, "{\"type\":\"log\",\"text\":\"ERROR: device label\"}");
+    g_assert_false(op->preferences_saved);
+    g_assert_null(op->failure_reason);
+    receive(fixture, "{\"type\":\"log\",\"text\":\"Recorded\",\"code\":\"profile_saved\"}");
+    receive(fixture, "{\"type\":\"log\",\"text\":\"Apply failed\",\"code\":\"error\"}");
+    receive(fixture, "{\"type\":\"done\",\"success\":false,\"change_started\":true}");
+    g_assert_true(op->preferences_saved);
+    g_assert_cmpstr(op->failure_reason, ==, "Apply failed");
+    g_assert_true(op->done_seen);
+    g_assert_false(op->reported_success);
 }
 
 static void test_done_before_write_callback(Fixture *fixture, gconstpointer data)
@@ -355,6 +375,8 @@ int main(int argc, char **argv)
     adw_init();
     g_test_add("/ui-lifecycle/next-confirm-before-write-callback", Fixture, NULL,
                fixture_setup, test_next_confirmation_before_write_callback, fixture_teardown);
+    g_test_add("/ui-lifecycle/result-metadata", Fixture, NULL,
+               fixture_setup, test_result_metadata, fixture_teardown);
     g_test_add("/ui-lifecycle/done-before-write-callback", Fixture, NULL,
                fixture_setup, test_done_before_write_callback, fixture_teardown);
     g_test_add("/ui-lifecycle/exact-review-visible", Fixture, NULL,

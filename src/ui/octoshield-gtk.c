@@ -225,10 +225,9 @@ struct Operation {
     guint editor_revision;
     gboolean profile_create;
     gboolean profile_delete;
-    gchar *deferred_confirmation;
+    OctoshieldEvent deferred;
     guint64 last_prompt_id;
     guint64 current_prompt_id;
-    guint64 deferred_prompt_id;
     gchar *answer;
     gboolean exited;
     gboolean exit_success;
@@ -480,7 +479,7 @@ struct App {
 static void operation_maybe_finish(Operation *operation);
 static void update_actions(App *app);
 static void read_next(Reader *reader);
-static void show_confirmation(Operation *operation, guint64 id, const char *text);
+static void show_confirmation(Operation *operation, const OctoshieldEvent *event);
 static gboolean refresh_status(gpointer data);
 static void handle_data_log(App *app, const char *text);
 static const char *selected_profile(App *app, GtkDropDown *selector);
@@ -650,11 +649,6 @@ static void append_output(App *app, const char *text, gboolean diagnostic)
     if (app->operation != NULL && app->operation->review != NULL &&
         (!diagnostic || app->operation->automatic)) {
         Operation *operation = app->operation;
-        const char *message = g_str_has_prefix(text, "OctoShield: ") ? text + strlen("OctoShield: ") : text;
-        if (operation->failure_reason == NULL && g_str_has_prefix(message, "ERROR: ") && message[7])
-            operation->failure_reason = g_utf8_substring(message + 7, 0, MIN(360, g_utf8_strlen(message + 7, -1)));
-        if (operation->profile_save && g_str_has_prefix(message, "Saved profile "))
-            operation->preferences_saved = TRUE;
         if (operation->waiting_confirmation && app->confirmation != NULL) {
             adw_message_dialog_set_body(app->confirmation, "The review changed. Cancel and review the new information.");
             adw_message_dialog_set_response_enabled(app->confirmation, "accept", FALSE);
@@ -754,7 +748,7 @@ static void protocol_error(Operation *operation, const char *message)
     }
     close_answers(operation);
     if (operation->session_operation) session_revoke(operation->app, "The administrator connection was interrupted. Unlock to continue.");
-    g_clear_pointer(&operation->deferred_confirmation, g_free);
+    octoshield_event_clear(&operation->deferred);
     operation->waiting_confirmation = FALSE;
     if (operation->app->confirmation != NULL) {
         AdwMessageDialog *dialog = operation->app->confirmation;
@@ -777,10 +771,10 @@ static void answer_written(GObject *source, GAsyncResult *result, gpointer data)
     g_clear_pointer(&operation->answer, g_free);
     if (operation->input_closed && !operation->session_operation)
         g_output_stream_close(operation->answers, NULL, NULL);
-    if (operation->deferred_confirmation != NULL && !operation->protocol_failed &&
+    if (operation->deferred.text != NULL && !operation->protocol_failed &&
         !operation->exited && !operation->done_seen) {
-        g_autofree gchar *prompt = g_steal_pointer(&operation->deferred_confirmation);
-        show_confirmation(operation, operation->deferred_prompt_id, prompt);
+        show_confirmation(operation, &operation->deferred);
+        octoshield_event_clear(&operation->deferred);
     }
     update_actions(operation->app);
     operation_maybe_finish(operation);
@@ -823,12 +817,13 @@ static void confirmation_response(AdwMessageDialog *dialog, const char *response
     update_actions(app);
 }
 
-static void show_confirmation(Operation *operation, guint64 id, const char *text)
+static void show_confirmation(Operation *operation, const OctoshieldEvent *event)
 {
     App *app = operation->app;
     operation_present_details(operation);
     operation->waiting_confirmation = TRUE;
-    operation->current_prompt_id = id;
+    const char *text = event->text;
+    operation->current_prompt_id = event->id;
     end_progress(app);
     GtkWidget *dialog = adw_message_dialog_new(app->window, operation->title, NULL);
     gtk_widget_add_css_class(dialog, "shield-dialog");
@@ -838,8 +833,8 @@ static void show_confirmation(Operation *operation, guint64 id, const char *text
      * plain text, including long device and firewall rule lists. */
     g_autofree gchar *review = g_strconcat(text, "\n\n", operation->review->str, NULL);
     adw_message_dialog_set_extra_child(ADW_MESSAGE_DIALOG(dialog), plain_text_scroller(review));
-    gboolean enrollment = g_str_has_prefix(text, "Include this device in USB profile ");
-    gboolean identify = g_str_has_prefix(text, "Do you physically recognize this device on port ");
+    gboolean enrollment = g_strcmp0(event->code, "usb_include") == 0;
+    gboolean identify = g_strcmp0(event->code, "usb_identify") == 0;
     adw_message_dialog_add_responses(ADW_MESSAGE_DIALOG(dialog), "decline", enrollment ? "Skip" : "Cancel",
                                      "accept", enrollment ? "Include" : identify ? "Recognize device" : "Apply change", NULL);
     adw_message_dialog_set_response_appearance(ADW_MESSAGE_DIALOG(dialog), "accept", ADW_RESPONSE_SUGGESTED);
@@ -888,6 +883,10 @@ static void handle_line(Reader *reader)
         }
         break;
     case OCTOSHIELD_EVENT_LOG:
+        if (operation->failure_reason == NULL && g_strcmp0(event.code, "error") == 0 && *event.text)
+            operation->failure_reason = g_utf8_substring(event.text, 0, MIN(360, g_utf8_strlen(event.text, -1)));
+        if (operation->profile_save && g_strcmp0(event.code, "profile_saved") == 0)
+            operation->preferences_saved = TRUE;
         /* Keep private profile records out of the operation log. */
         if (operation->inspection != PROFILE_INSPECTION) append_log(operation->app, event.text);
         if (operation->data_output != NULL && !operation->data_truncated && !operation->structured_data) {
@@ -902,20 +901,20 @@ static void handle_line(Reader *reader)
         break;
     case OCTOSHIELD_EVENT_CONFIRM:
         if (event.id <= operation->last_prompt_id || operation->waiting_confirmation ||
-            operation->deferred_confirmation != NULL || operation->input_closed) {
+            operation->deferred.text != NULL || operation->input_closed) {
             protocol_error(operation, "The helper sent an unexpected or overlapping confirmation request.");
         } else {
             operation->last_prompt_id = event.id;
             if (operation->answer_pending) {
-                operation->deferred_confirmation = g_strdup(event.text);
-                operation->deferred_prompt_id = event.id;
+                operation->deferred = event;
+                event = (OctoshieldEvent){0};
             } else {
-                show_confirmation(operation, event.id, event.text);
+                show_confirmation(operation, &event);
             }
         }
         break;
     case OCTOSHIELD_EVENT_DONE:
-        if (operation->waiting_confirmation || operation->deferred_confirmation != NULL) {
+        if (operation->waiting_confirmation || operation->deferred.text != NULL) {
             protocol_error(operation, "The helper finished while a decision was still pending.");
         }
         operation->done_seen = TRUE;
@@ -1017,7 +1016,7 @@ static void release_operation(Operation *operation)
     g_clear_object(&operation->process);
     g_string_free(operation->review, TRUE);
     if (operation->data_output != NULL) g_string_free(operation->data_output, TRUE);
-    g_free(operation->deferred_confirmation);
+    octoshield_event_clear(&operation->deferred);
     g_free(operation->answer);
     g_free(operation->profile_target);
     g_free(operation->failure_reason);
@@ -1051,7 +1050,7 @@ static void remember_result(Operation *op, gboolean success, int outcome)
             op->profile_target != NULL ? "Choose the profile again and inspect its saved settings." :
             op->changes ? "Check the last change in Recovery before retrying." :
             "Refresh this view and retry the inspection.";
-        const char *warning = op->access_withdrawal && !g_str_has_prefix(reason, "Closure unconfirmed") ? "Closure unconfirmed. " : "";
+        const char *warning = op->access_withdrawal && !op->failure_reason ? "Closure unconfirmed. " : "";
         app->result_summary = g_strdup_printf("%s%s\n\n%s %s", warning, reason, effect, next);
     }
     if (app->activity_button != NULL) {
@@ -1534,7 +1533,7 @@ static void session_revoke(App *app, const char *reason)
         g_string_truncate(app->operation->review, 0);
         if (app->operation->data_output != NULL) g_string_truncate(app->operation->data_output, 0);
         app->operation->waiting_confirmation = FALSE;
-        g_clear_pointer(&app->operation->deferred_confirmation, g_free);
+        octoshield_event_clear(&app->operation->deferred);
         if (app->confirmation != NULL) {
             AdwMessageDialog *dialog = app->confirmation;
             app->confirmation = NULL;

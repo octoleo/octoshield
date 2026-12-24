@@ -310,7 +310,7 @@ usb::_select_devices() {
         [[ $USB_DEVICE_PORT != usb* && $USB_DEVICE_TARGET == allow ]] || continue
         rule=$(usb::_canonical "$line") || return
         printf '%s\n' "$line" | LC_ALL=C sed -n l || return
-        if core::confirm "Include this device in USB profile $name? Choose only devices you physically recognize. Skip leaves it out."; then
+        if CORE_PROMPT=usb_include core::confirm "Include this device in USB profile $name? Choose only devices you physically recognize. Skip leaves it out."; then
             selected+="$rule"$'\n'
         elif [[ ${CORE_DECLINED:-false} == true ]]; then
             CORE_DECLINED=false
@@ -319,14 +319,14 @@ usb::_select_devices() {
     selected=${selected%$'\n'}
     core::log "USB profile $name • blocked devices stay out. Review the changes to trusted devices."
     while IFS= read -r line; do
-        [[ -z $line ]] || grep -Fxq -- "$line" <<<"$previous" || printf 'Add: %s\n' "$line"
-    done <<<"$selected"
-    while IFS= read -r line; do
         [[ -z $line || $line == '#'* ]] || grep -Fxq -- "$line" <<<"$selected" || printf 'Remove: %s\n' "$line"
     done <<<"$previous"
     core::log "Final trusted devices for $name (an empty list blocks every non-controller device):"
-    printf '%s\n' "$selected"
-    core::confirm "I physically recognize ALL listed devices and want to remember this exact set ONLY for USB profile $name. Continue?" || return 3
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        if grep -Fxq -- "$line" <<<"$previous"; then printf 'Keep: %s\n' "$line"; else printf 'Add: %s\n' "$line"; fi
+    done <<<"$selected"
+    core::confirm "Remember this exact set only for USB profile $name?" || return 3
     USB_SELECTED_POLICY=$selected
 }
 
@@ -335,7 +335,7 @@ usb::profile_preflight() {
     core::require_root && usb::_profile_name "$name" && usb::_paths || return 1
     if [[ ! -f "$USB_STATE_DIR/enrolled" ]]; then
         core::log 'USB protection needs initial enrollment. Its installation masks remain in place until you physically review connected devices.'
-        usb::apply || return
+        usb::apply "$name" || return
         core::log 'Initial USB protection is now active with your physically reviewed policy. Canceling the upcoming profile switch keeps that protection active; no additional devices will be trusted.'
     fi
     usb::_managed || return
@@ -836,7 +836,7 @@ usb::apply() {
         usb::_pending_message
         return 1
     }
-    usb::_enroll || {
+    usb::_enroll "${1-}" || {
         result=$?
         [[ -f "$USB_STATE_DIR/enrolled" ]] || usb::_pending_message
         return "$result"
@@ -844,7 +844,14 @@ usb::apply() {
 }
 
 usb::_enroll() {
-    local policy current line
+    local policy current line profile=${1-} prompt='Enable USBGuard with only the devices just reviewed?'
+    # A new profile asks about each attachment immediately after startup.
+    # Confirm the initial set together here. This authorizes no profile copy.
+    if [[ -n $profile && $profile != legacy && ! -e "$USB_STATE_DIR/profiles/$profile.rules" ]]; then
+        prompt="I physically recognize every device listed. Enable USBGuard with this initial set? Choose devices for USB profile $profile separately next."
+    else
+        profile=''
+    fi
     policy=$(usbguard generate-policy --with-ports) || return
     if ! usb::_valid_policy <<<"$policy"; then
         core::die 'USBGuard did not produce a nonempty, device-specific policy. Enrollment stopped.'
@@ -855,11 +862,13 @@ usb::_enroll() {
         [[ -n $line && $line != '#'* ]] || continue
         usb::_identity "$line" || return 1
         printf '%s\n' "$line" | LC_ALL=C sed -n l || return
-        core::confirm "Do you physically recognize this device on port $USB_DEVICE_PORT? Cancel setup if unsure." || return 3
+        if [[ -z $profile ]]; then
+            CORE_PROMPT=usb_identify core::confirm "Do you physically recognize this device on port $USB_DEVICE_PORT? Cancel setup if unsure." || return 3
+        fi
     done <<<"$policy"
     core::log 'These are the exact initial trusted rules. Input devices, storage and networking can be affected.'
-    printf '%s\n' "$policy" | LC_ALL=C sed -n l || return
-    core::confirm 'Enable USBGuard with only the devices just reviewed?' || return 3
+    if [[ -z $profile ]]; then printf '%s\n' "$policy" | LC_ALL=C sed -n l || return; fi
+    core::confirm "$prompt" || return 3
     current=$(usbguard generate-policy --with-ports) || return
     if [[ $current != "$policy" ]]; then
         core::die 'The USB device set changed during review. No policy was enrolled. Rerun setup and review again.'
