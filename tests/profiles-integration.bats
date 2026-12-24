@@ -222,3 +222,17 @@ setup() {
     grep -q ' DECLINED$' "$CORE_STATE"/backups/*/actions.log
     grep -q ' PARTIAL later step declined' "$CORE_STATE"/backups/*/actions.log
 }
+
+@test 'batch review reports saved settings separately from a failed apply and stops before later changes' {
+    run api::main profile apply office <<<'1 yes'
+    [ "$status" -eq 0 ]
+    : >"$TEST_CALLS"
+    TEST_FAIL_CONTROL=services
+    run api::main profile save office true,false,baseline,baseline,disabled,disabled,disabled,disabled,true false,false,disabled,baseline,disabled,disabled,disabled,disabled,false <<<'1 yes'
+    [ "$status" -eq 4 ]
+    jq -se '([.[]|select(.type=="confirm")]|length)==1 and
+        any(.[];.type=="log" and (.text|contains("Saved profile office."))) and
+        any(.[];.type=="log" and (.text|contains("services"))) and .[-1].success==false' <<<"$output"
+    [ "$(grep '^apply ' "$TEST_CALLS")" = $'apply network office\napply services office' ]
+    profiles::state | jq -e '.profiles.office.monitor.enabled==false and .results.services.status=="failed" and .results.monitor.status=="pending" and .results.network.status=="applied"'
+}
