@@ -367,6 +367,7 @@ struct App {
     GtkDropDown *access_network;
     GtkDropDown *access_protocol;
     GtkDropDown *access_duration;
+    GtkCheckButton *access_disconnect;
     GtkEditable *access_ports;
     GtkEditable *access_source;
     GtkEditable *access_interface;
@@ -4532,6 +4533,21 @@ static void access_choices_changed(GObject *object, GParamSpec *property, gpoint
     guint scope = gtk_drop_down_get_selected(app->access_scope);
     gtk_widget_set_visible(app->access_network_row, scope == 0);
     gtk_widget_set_visible(app->access_address, scope == 1);
+    gtk_widget_set_visible(gtk_widget_get_ancestor(GTK_WIDGET(app->access_disconnect), ADW_TYPE_ACTION_ROW),
+        scope == 0 && gtk_drop_down_get_selected(app->access_duration) < 3);
+}
+
+static void access_set_duration(App *app, gint64 expires, gboolean stop_on_disconnect)
+{
+    GtkStringList *durations = GTK_STRING_LIST(gtk_drop_down_get_model(app->access_duration));
+    if (g_list_model_get_n_items(G_LIST_MODEL(durations)) > 4) gtk_string_list_remove(durations, 4);
+    if (expires > 0) {
+        g_autoptr(GDateTime) deadline = g_date_time_new_from_unix_local(expires);
+        g_autofree gchar *label = deadline != NULL ? g_date_time_format(deadline, "Keep expiry · %d %b %H:%M:%S") : g_strdup("Keep expiry");
+        gtk_string_list_append(durations, label);
+    }
+    gtk_drop_down_set_selected(app->access_duration, !app->access_edit_id ? 1 : expires > 0 ? 4 : 3);
+    gtk_check_button_set_active(app->access_disconnect, stop_on_disconnect);
 }
 
 static void access_cancel_edit(GtkButton *button, gpointer data)
@@ -4543,9 +4559,7 @@ static void access_cancel_edit(GtkButton *button, gpointer data)
     gtk_drop_down_set_selected(app->access_preset, 0);
     gtk_drop_down_set_selected(app->access_scope, 0);
     gtk_drop_down_set_selected(app->access_protocol, 0);
-    gtk_drop_down_set_selected(app->access_duration, 1);
-    GtkStringList *durations = GTK_STRING_LIST(gtk_drop_down_get_model(app->access_duration));
-    if (g_list_model_get_n_items(G_LIST_MODEL(durations)) > 4) gtk_string_list_remove(durations, 4);
+    access_set_duration(app, 0, TRUE);
     gtk_editable_set_text(app->access_ports, "");
     gtk_editable_set_text(app->access_source, "");
     gtk_editable_set_text(app->access_interface, "");
@@ -4592,10 +4606,6 @@ static GStrv access_arguments(App *app, GError **error)
         }
     } else if (scope == 2) {
         source = "any"; interface = "any";
-    } else if (scope == 3) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-            "This connection only is unavailable. UFW cannot reliably end a rule on disconnect. No permission changed.");
-        return NULL;
     }
     static const char *const durations[] = {"30", "60", "240", "0", "keep"};
     guint duration = gtk_drop_down_get_selected(app->access_duration);
@@ -4612,7 +4622,9 @@ static GStrv access_arguments(App *app, GError **error)
     if (app->access_edit_id != NULL) g_ptr_array_add(args, g_strdup(app->access_edit_id));
     g_ptr_array_add(args, g_strdup(ports)); g_ptr_array_add(args, g_strdup(protocol));
     g_ptr_array_add(args, g_strdup(source)); g_ptr_array_add(args, g_strdup(interface));
-    g_ptr_array_add(args, g_strdup(durations[duration])); g_ptr_array_add(args, NULL);
+    gboolean disconnect = selected_lan && duration < 3 && gtk_check_button_get_active(app->access_disconnect);
+    g_ptr_array_add(args, disconnect ? g_strconcat(durations[duration], "+disconnect", NULL) : g_strdup(durations[duration]));
+    g_ptr_array_add(args, NULL);
     return (GStrv)g_ptr_array_free(args, FALSE);
 }
 
@@ -4653,20 +4665,15 @@ static void access_edit_clicked(GtkButton *button, gpointer data)
     gtk_editable_set_text(app->access_source, string_member(binding->rule, "source", ""));
     gtk_editable_set_text(app->access_interface, string_member(binding->rule, "interface", ""));
     gtk_drop_down_set_selected(app->access_protocol, g_str_equal(string_member(binding->rule, "protocol", "tcp"), "udp") ? 1 : 0);
-    GtkStringList *durations = GTK_STRING_LIST(gtk_drop_down_get_model(app->access_duration));
-    if (g_list_model_get_n_items(G_LIST_MODEL(durations)) > 4) gtk_string_list_remove(durations, 4);
-    gint64 expires = json_object_get_int_member(binding->rule, "expires_at");
-    if (expires > 0) {
-        g_autoptr(GDateTime) deadline = g_date_time_new_from_unix_local(expires);
-        g_autofree gchar *label = deadline != NULL ? g_date_time_format(deadline, "Keep expiry · %d %b %H:%M:%S") : g_strdup("Keep expiry");
-        gtk_string_list_append(durations, label);
-    }
-    gtk_drop_down_set_selected(app->access_duration, expires > 0 ? 4 : 3);
+    gboolean disconnect = boolean_member(binding->rule, "stop_on_disconnect");
+    access_set_duration(app, json_object_get_int_member(binding->rule, "expires_at"), disconnect);
     gtk_expander_set_label(app->access_form, "Edit permission");
     gtk_expander_set_expanded(app->access_form, TRUE);
     gtk_widget_set_visible(GTK_WIDGET(app->access_editing), TRUE);
     g_autofree gchar *label = octoshield_text_sanitize(string_member(binding->rule, "label", "incoming access"), -1);
-    g_autofree gchar *editing = g_strdup_printf("Editing %s in %s. Choose a new duration only to change the expiry.", label, app->access_edit_profile);
+    g_autofree gchar *editing = g_strdup_printf("Editing %s in %s. %s", label, app->access_edit_profile, disconnect ?
+        "Keep expiry retains disconnect cleanup. For a new timer with cleanup, select a local network again." :
+        "Choose a new duration only to change the expiry.");
     gtk_label_set_text(app->access_editing, editing);
     gtk_button_set_label(app->access_submit, "Review and update access");
     gtk_widget_grab_focus(GTK_WIDGET(app->access_ports));
@@ -4736,6 +4743,9 @@ static gboolean access_result_valid(JsonObject *root)
             expiry == NULL || !JSON_NODE_HOLDS_VALUE(expiry) || json_node_get_value_type(expiry) != G_TYPE_INT64 ||
             json_node_get_int(expiry) < 0 || json_node_get_int(expiry) > G_GINT64_CONSTANT(9007199254740991)) return FALSE;
         if (strchr(string_member(rule, "interface", ""), '@')) return FALSE;
+        if (json_object_has_member(rule, "stop_on_disconnect") &&
+            (!boolean_member_valid(rule, "stop_on_disconnect") ||
+             (boolean_member(rule, "stop_on_disconnect") && json_node_get_int(expiry) == 0))) return FALSE;
         if (g_str_equal(string_member(rule, "state", ""), "active") &&
             (!g_str_equal(profile, assigned) || !boolean_member(root, "managed") ||
              (json_node_get_int(expiry) > 0 && json_node_get_int(expiry) <= json_node_get_int(checked)))) return FALSE;
@@ -4816,9 +4826,10 @@ static gboolean show_access(App *app, JsonObject *root)
         g_autoptr(GDateTime) when = expires > 0 ? g_date_time_new_from_unix_local(expires) : NULL;
         g_autofree gchar *expiry = when != NULL ? g_date_time_format(when, "Expiry %d %b %Y %H:%M:%S") :
             g_strdup(expires == 0 ? "Until revoked" : "Expiry unavailable");
-        g_autofree gchar *raw = g_strdup_printf("%s · %s/%s · From %s on %s\nProfile %s · %s", state_label,
+        g_autofree gchar *raw = g_strdup_printf("%s · %s/%s · From %s on %s\nProfile %s · %s%s", state_label,
             string_member(rule, "ports", "?"), string_member(rule, "protocol", "?"),
-            string_member(rule, "source", "?"), string_member(rule, "interface", "?"), profile, expiry);
+            string_member(rule, "source", "?"), string_member(rule, "interface", "?"), profile, expiry,
+            boolean_member(rule, "stop_on_disconnect") ? " · Stop on disconnect" : "");
         g_autofree gchar *subtitle = octoshield_text_sanitize(raw, -1);
         adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
         AccessRule *binding = g_new0(AccessRule, 1);
@@ -5511,7 +5522,7 @@ static void build_office(App *app)
     app->access_protocol = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"TCP", "UDP", NULL}));
     group_add(app->access_custom, control_row("Protocol", NULL, GTK_WIDGET(app->access_protocol)));
     group = group_new(form, "", NULL);
-    app->access_scope = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Subnet and interface", "Specific address or subnet…", "Any network · unrestricted", "This connection only · unavailable", NULL}));
+    app->access_scope = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Subnet and interface", "Specific address or subnet…", "Any network · unrestricted", NULL}));
     group_add(group, control_row("Who may connect?", NULL, GTK_WIDGET(app->access_scope)));
     app->access_network = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
     bound_dropdown(app->access_network);
@@ -5522,8 +5533,13 @@ static void build_office(App *app)
     app->access_interface = GTK_EDITABLE(input_row(app->access_address, "Incoming interface"));
     group = group_new(form, "", NULL);
     app->access_duration = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"30 minutes", "1 hour", "4 hours", "Until I revoke it", NULL}));
-    gtk_drop_down_set_selected(app->access_duration, 1);
     group_add(group, control_row("How long?", "Timed access starts on approval. Reloading the firewall or rebooting can end it early.", GTK_WIDGET(app->access_duration)));
+    app->access_disconnect = GTK_CHECK_BUTTON(gtk_check_button_new());
+    GtkWidget *disconnect = control_row("Stop sharing when this network disconnects",
+        "Unexpected disconnects can delay cleanup. The timer still limits access.", GTK_WIDGET(app->access_disconnect));
+    adw_action_row_set_activatable_widget(ADW_ACTION_ROW(disconnect), GTK_WIDGET(app->access_disconnect));
+    group_add(group, disconnect);
+    access_set_duration(app, 0, TRUE);
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(buttons, GTK_ALIGN_END);
     gtk_box_append(GTK_BOX(buttons), managed_button(app, "Cancel", G_CALLBACK(access_cancel_edit)));
@@ -5531,10 +5547,11 @@ static void build_office(App *app)
     gtk_widget_add_css_class(GTK_WIDGET(app->access_submit), "suggested-action");
     gtk_box_append(GTK_BOX(buttons), GTK_WIDGET(app->access_submit));
     gtk_box_append(GTK_BOX(form), buttons);
-    GtkWidget *fields[] = {GTK_WIDGET(app->access_preset), GTK_WIDGET(app->access_scope), GTK_WIDGET(app->access_network), GTK_WIDGET(app->access_protocol), GTK_WIDGET(app->access_duration), GTK_WIDGET(app->access_ports), GTK_WIDGET(app->access_source), GTK_WIDGET(app->access_interface)};
+    GtkWidget *fields[] = {GTK_WIDGET(app->access_preset), GTK_WIDGET(app->access_scope), GTK_WIDGET(app->access_network), GTK_WIDGET(app->access_protocol), GTK_WIDGET(app->access_duration), disconnect, GTK_WIDGET(app->access_ports), GTK_WIDGET(app->access_source), GTK_WIDGET(app->access_interface)};
     for (guint i = 0; i < G_N_ELEMENTS(fields); i++) g_ptr_array_add(app->operation_widgets, fields[i]);
     g_signal_connect(app->access_preset, "notify::selected", G_CALLBACK(access_choices_changed), app);
     g_signal_connect(app->access_scope, "notify::selected", G_CALLBACK(access_choices_changed), app);
+    g_signal_connect(app->access_duration, "notify::selected", G_CALLBACK(access_choices_changed), app);
     g_signal_connect(app->access_profile, "notify::selected", G_CALLBACK(access_profile_changed), app);
     access_choices_changed(NULL, NULL, app);
     GtkWidget *advanced = gtk_expander_new("Enable and start a service");

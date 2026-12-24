@@ -433,6 +433,7 @@ profile_controls::_firewall_apply() {
     local profile=$1 defaults listing count index config=${2-} mode=${3-}
     [[ -n $config ]] || config=$(profiles::get "$profile" firewall) || return 1
     [[ $mode == expire ]] || profile_controls::_expiry_ready "$config" || return 1
+    if [[ $config == *'"activation"'* ]]; then access::check_activations "$config" || return 1; fi
     profile_controls::_restrict_discovery || return 1
     defaults=$(controls::ufw_defaults "$PROFILE_ETC/default/ufw") || return 1
     core::write_file "$PROFILE_ETC/default/ufw" 0644 <<<"$defaults" || return 1
@@ -452,6 +453,7 @@ profile_controls::_firewall_apply() {
     profile_controls::_permanent_rules "$profile" "$config" || return 1
     ufw logging low || return 1
     ufw reload || return 1
+    if [[ $config == *'"activation"'* ]]; then access::check_activations "$config" || return 1; fi
     profile_firewall::temporary_apply "$config" || return 1
     if ! profile_controls::_firewall_verified "$config"; then
         # Finite grants must not survive a failed first application without an

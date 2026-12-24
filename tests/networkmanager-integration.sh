@@ -135,3 +135,21 @@ profiles::restore network
 nmcli connection reload
 [[ $(nmcli -g connection.autoconnect connection show uuid "$wifi") == no ]]
 printf 'PASS: actual saved Wi-Fi autoconnect, MAC and discovery settings persist and restore; radio association is not tested\n'
+
+# This namespace runs NetworkManager in the foreground, outside systemd.
+# Use a fixed invocation ID but real nmcli output across two activations.
+(
+    # shellcheck disable=SC2317,SC2329
+    connections::_nm_instance() { printf '%032d\n' 1; }
+    nmcli connection add type dummy ifname octolink0 con-name octolink-test connection.autoconnect no \
+        ipv4.method manual ipv4.addresses 192.0.2.9/24 ipv6.method disabled
+    nmcli --wait 15 connection up octolink-test
+    token=$(connections::activations | awk '$2=="octolink0" {print $3}')
+    [[ $token =~ ^[0-9a-f]{64}$ ]]
+    nmcli --wait 15 connection down octolink-test
+    [[ $(connections::activations) != *"$token"* ]]
+    nmcli --wait 15 connection up octolink-test
+    renewed=$(connections::activations | awk '$2=="octolink0" {print $3}')
+    [[ $renewed =~ ^[0-9a-f]{64}$ && $token != "$renewed" ]]
+    printf 'PASS: reconnecting the same saved connection produces a different activation\n'
+)

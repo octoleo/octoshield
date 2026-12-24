@@ -95,7 +95,7 @@ firewall_test::isolated() {
 
     # Real production transactions, private snapshots, native adapters and
     # verification are all retained. Only operator consent is automated.
-    for program in core controls profiles profile_controls profile_firewall_verify access status; do
+    for program in core controls profiles profile_controls profile_firewall_verify access status office; do
         # shellcheck source=/dev/null
         source "$root/src/lib/$program.sh"
     done
@@ -278,6 +278,41 @@ firewall_test::isolated() {
     firewall_test::web_scope blocked
     firewall_test::probe allowed octolan 4 192.168.77.2 192.168.77.1 9000
     profiles::get office firewall | jq --exit-status '.rules | length == 1 and .[0].port == 9000' >/dev/null
+
+    FIREWALL_TEST_CASE='withdraw grouped temporary sharing on disconnect'
+    # The namespace has no NM or systemd. Supply only their observations,
+    # leaving kernel deadlines, policy checks, withdrawal and TCP probes real.
+    (
+        local lan_uuid=11111111-1111-1111-1111-111111111111
+        local token
+        printf -v token '%064d' 1
+        # shellcheck disable=SC2317,SC2329
+        systemctl() {
+            case "$2" in
+                --property=LoadState) echo loaded ;;
+                --property=UnitFileState) echo enabled ;;
+                --property=ActiveState) echo active ;;
+                *) return 1 ;;
+            esac
+        }
+        # shellcheck disable=SC2317,SC2329
+        connections::_active() { echo "$lan_uuid:octolan0"; }
+        # shellcheck disable=SC2317,SC2329
+        connections::_connection() {
+            jq -cn --arg uuid "$lan_uuid" '{active_known:true,active:true,lan_candidate:true,uuid:$uuid,
+                interface:"octolan0",subnets:["192.168.77.0/24"]}'
+        }
+        # shellcheck disable=SC2317,SC2329
+        connections::activations() { echo "$lan_uuid octolan0 $token"; }
+        firewall_test::change access::dispatch allow office 80,443 tcp 192.168.77.0/24 "octolan0@$lan_uuid" 30+disconnect
+        firewall_test::web_scope allowed
+        printf -v token '%064d' 2
+        access::cleanup_disconnected
+        firewall_test::web_scope blocked
+        firewall_test::probe allowed octolan 4 192.168.77.2 192.168.77.1 9000
+        firewall_test::assert_ready
+        printf 'PASS: changed activation closes new TCP connections and preserves unrelated access\n'
+    )
 
     FIREWALL_TEST_CASE='external disable with retained empty native chains'
     # Stock UFW keeps its empty primary chains and built-in hooks after disable.

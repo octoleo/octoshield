@@ -9,6 +9,7 @@ UI_PACKAGES := gtk4 libadwaita-1 json-glib-1.0 gio-2.0
 SESSION_PACKAGES := gio-2.0 json-glib-1.0
 CLI_FILES := $(shell bash -c 'source src/lib/install.sh; install::files')
 DESTDIR ?=
+NM_DISPATCHER = $(DESTDIR)/usr/lib/NetworkManager/dispatcher.d
 
 .PHONY: all gui ui-test ui-display-test test-gui check lint format test sanitize session-sanitize install package clean
 all: build/octoshield-monitor
@@ -79,6 +80,11 @@ install: all gui
 	@test -n "$(DESTDIR)" || { echo 'Use make package or supply a staging DESTDIR.' >&2; exit 1; }
 	@for file in $(CLI_FILES); do install -D -m 0644 "$$file" "$(DESTDIR)/usr/lib/octoshield/$$file"; done
 	chmod 0755 "$(DESTDIR)/usr/lib/octoshield/src/octoshield" "$(DESTDIR)/usr/lib/octoshield/src/notify.sh" "$(DESTDIR)/usr/lib/octoshield/src/status-daemon"
+	install -D -m 0755 src/nm-dispatcher.sh "$(NM_DISPATCHER)/90-octoshield"
+	sed -i 's@/usr/local/@/usr/@g' "$(NM_DISPATCHER)/90-octoshield"
+	install -d -m 0755 "$(NM_DISPATCHER)/pre-up.d" "$(NM_DISPATCHER)/pre-down.d"
+	ln -sfT ../90-octoshield "$(NM_DISPATCHER)/pre-up.d/90-octoshield"
+	ln -sfT ../90-octoshield "$(NM_DISPATCHER)/pre-down.d/90-octoshield"
 	install -D -m 0755 build/octoshield-monitor "$(DESTDIR)/usr/lib/octoshield/bin/octoshield-monitor"
 	install -D -m 0755 build/octoshield-gtk "$(DESTDIR)/usr/bin/octoshield-gtk"
 	install -D -m 0755 src/octoshield-helper "$(DESTDIR)/usr/libexec/octoshield-helper"

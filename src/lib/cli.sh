@@ -36,6 +36,8 @@ Usage: octoshield [COMMAND]
                             Review, apply and verify a permission immediately
   access update PROFILE ID PORTS PROTO SOURCE INTERFACE MINUTES|keep
                             Review and replace one permission
+                            For a selected LAN use INTERFACE@UUID and MINUTES+disconnect
+                            to request early withdrawal. A disconnect can delay cleanup.
   access revoke PROFILE ID  Revoke a permission immediately
   access recover PROFILE    Review and reapply only this saved firewall profile
   access restore            Review and restore the original firewall settings
@@ -390,6 +392,7 @@ cli::select_item() {
 
 cli::access_menu() {
     local document profile action selected identifier='' ports protocol=tcp source interface minutes networks choices scope transaction
+    local disconnect=y answer default_duration=60
     core::require_local || return 1
     document=$(cli::system access list) || return 1
     profile=$(jq -er '.profile' <<<"$document") || return 1
@@ -398,7 +401,8 @@ cli::access_menu() {
     jq '.recovery.observed.summary//"Native inspection unavailable."' <<<"$document" | cli::safe_text || return 1
     jq '.recovery.message//"No earlier operation details are available."' <<<"$document" | cli::safe_text || return 1
     document=$(jq -c '.rules |= map(.label += (" · "+(.protocol//"")+" "+(.ports//"")+" · "+.state+", from "+.source+" on "+.interface+" · "+
-        (if .expires_at == 0 then "until revoked" else try (.expires_at|todateiso8601) catch "expiry unavailable" end)))' <<<"$document") || return 1
+        (if .expires_at == 0 then "until revoked" else try (.expires_at|todateiso8601) catch "expiry unavailable" end) +
+        (if .stop_on_disconnect then " · Stop on disconnect" else "" end)))' <<<"$document") || return 1
     jq -c '.rules[].label' <<<"$document" | cli::safe_text || return 1
     printf '\n1) Allow a service\n2) Edit a permission\n3) Stop sharing (new connections only)\n4) Inspect current firewall\n5) Review and apply selected firewall profile\n6) Restore original firewall settings\n7) Review external firewall changes\n8) Inspect last firewall change\nChoice (empty returns): '
     IFS= read -r action || return 1
@@ -451,6 +455,10 @@ cli::access_menu() {
                 return
             fi
             action=update
+            default_duration=keep
+            if jq -e '.stop_on_disconnect' <<<"$selected" >/dev/null; then
+                printf 'Keep expiry retains disconnect cleanup. For a new timer with cleanup, select a local network again.\n'
+            else disconnect=n; fi
             ;;
         *) return 2 ;;
     esac
@@ -468,7 +476,7 @@ cli::access_menu() {
             ;;
         *) return 2 ;;
     esac
-    printf '\nWho may connect?\n1) Devices on a selected local network\n2) A specific address or subnet\n3) Any source (all reachable networks)\n4) This connection only (unavailable)\nScope: '
+    printf '\nWho may connect?\n1) Devices on a selected local network\n2) A specific address or subnet\n3) Any source (all reachable networks)\nScope: '
     IFS= read -r scope || return 1
     case "$scope" in
         '') return 0 ;;
@@ -485,27 +493,29 @@ cli::access_menu() {
             [[ $source != any ]] || return 2
             printf 'Incoming interface (or any): '
             IFS= read -r interface || return 1
+            [[ $interface != *@* ]] || return 2
             ;;
         3) source=any interface=any ;;
-        4)
-            printf 'This connection only is unavailable. UFW cannot end a rule reliably on disconnect. No permission changed.\n' >&2
-            return 2
-            ;;
         *) return 2 ;;
     esac
-    if [[ $action == update ]]; then
-        printf 'Duration in minutes (Enter = keep current expiry, 0 = permanent): '
-        IFS= read -r minutes || return 1
-        minutes=${minutes:-keep}
-        access::validate update "$profile" "$identifier" "$ports" "$protocol" "$source" "$interface" "$minutes" || return 2
-        cli::system access update "$profile" "$identifier" "$ports" "$protocol" "$source" "$interface" "$minutes"
-    else
-        printf 'Duration in minutes (Enter = 60, 0 = permanent): '
-        IFS= read -r minutes || return 1
-        minutes=${minutes:-60}
-        access::validate allow "$profile" "$ports" "$protocol" "$source" "$interface" "$minutes" || return 2
-        cli::system access allow "$profile" "$ports" "$protocol" "$source" "$interface" "$minutes"
+    printf 'Duration in minutes (Enter = %s, 0 = permanent): ' "${default_duration/keep/keep current expiry}"
+    IFS= read -r minutes || return 1
+    minutes=${minutes:-$default_duration}
+    [[ $minutes != *+* ]] || return 2
+    if [[ $scope == 1 && $minutes =~ ^[1-9][0-9]{0,4}$ ]]; then
+        printf 'Unexpected disconnects can delay cleanup. The timer still limits access.\n'
+        printf 'Stop sharing when this network disconnects? '
+        if [[ $disconnect == y ]]; then printf '[Y/n] '; else printf '[y/N] '; fi
+        IFS= read -r answer || return 1
+        case ${answer:-$disconnect} in
+            [yY] | [yY][eE][sS]) minutes+=+disconnect ;;
+            [nN] | [nN][oO]) ;;
+            *) return 2 ;;
+        esac
     fi
+    local -a request=("$action" "$profile" ${identifier:+"$identifier"} "$ports" "$protocol" "$source" "$interface" "$minutes")
+    access::validate "${request[@]}" || return 2
+    cli::system access "${request[@]}"
 }
 
 cli::connections_menu() {

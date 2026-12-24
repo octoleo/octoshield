@@ -212,6 +212,13 @@ test::reject_privileged() {
     test::privileged_parity connections save "$uuid" "$token" restore accept keep
     test::privileged_parity connections save "$uuid" "$token" accept restore restore
     test::privileged_parity access allow home 443 tcp 192.0.2.0/24 "wlan0@$uuid" 15
+    test::privileged_parity access allow home 80,443 tcp 192.0.2.0/24 "wlan0@$uuid" 15+disconnect
+    test::privileged_parity access update home g1-2-3 443 tcp 2001:db8::/64 "eth0@$uuid" 10080+disconnect
+    test::reject_privileged access allow home 443 tcp 192.0.2.0/24 wlan0 15+disconnect
+    local duration
+    for duration in 0+disconnect 10081+disconnect keep+disconnect 15+disconnect+disconnect 15+; do
+        test::reject_privileged access update home g1-2-3 443 tcp 192.0.2.0/24 "wlan0@$uuid" "$duration"
+    done
     test::privileged_parity diagnostics show containers 0 "$token"
     test::privileged_parity diagnostics show services 0 "$token"
     test::privileged_parity diagnostics show containers 20

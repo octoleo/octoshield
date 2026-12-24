@@ -260,17 +260,23 @@ cups.service'
                 ;;
         esac
     }
-    run cli::access_menu <<<'1
-1
-1
-1
-30'
+    run cli::access_menu <<<$'1\n1\n1\n1\n30\n'
     [ "$status" -eq 0 ]
-    [[ $output == *'SYSTEM <access> <allow> <office> <80,443> <tcp> <192.0.2.0/24> <enp3s0@12345678-abcd-1234-5678-123456789abc> <30>' ]]
+    [[ $output == *'SYSTEM <access> <allow> <office> <80,443> <tcp> <192.0.2.0/24> <enp3s0@12345678-abcd-1234-5678-123456789abc> <30+disconnect>' ]]
+    [[ $output == *'delay cleanup'* && $output == *'[Y/n]'* ]]
     [[ $output != *'Docker · docker0'* ]]
+    run cli::access_menu <<<$'1\n1\n1\n1\n30\nn'
+    [ "$status" -eq 0 ]
+    [[ $output == *'<30>' && $output != *'+disconnect>'* ]]
+    run cli::access_menu <<<$'1\n1\n1\n1\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'<0>' && $output != *'Stop sharing when'* ]]
+    run cli::access_menu <<<$'1\n1\n1\n1\n30\ninvalid'
+    [ "$status" -eq 2 ]
+    [[ $output != *'SYSTEM <access> <allow>'* ]]
     run cli::access_menu <<<$'1\n1\n4'
-    [ "$status" -ne 0 ]
-    [[ $output == *'This connection only is unavailable'* && $output != *'SYSTEM <access> <allow>'* ]]
+    [ "$status" -eq 2 ]
+    [[ $output != *'This connection only'* && $output != *'SYSTEM <access> <allow>'* ]]
     run access::validate allow office 80,443 tcp 192.0.2.0/24 enp3s0 connection
     [ "$status" -ne 0 ]
 }
@@ -519,12 +525,23 @@ SCRIPT
 @test 'guided edit shows the previous deadline, keeps it and reuses the selected source only explicitly' {
     cli::system() {
         if [[ $1 == access && $2 == list ]]; then
-            printf '%s\n' '{"profile":"office","ready":true,"summary":"Verified","rules":[{"id":"g123-4-5","label":"Web","state":"active","source":"192.0.2.0/24","interface":"enp3s0","ports":"80,443","protocol":"tcp","expires_at":1893456000}]}'
+            printf '{"profile":"office","ready":true,"summary":"Verified","rules":[{"id":"g123-4-5","label":"Web","state":"active","source":"192.0.2.0/24","interface":"enp3s0","ports":"80,443","protocol":"tcp","expires_at":1893456000,"stop_on_disconnect":%s}]}\n' "$guarded"
+        elif [[ $1 == connections && $2 == list ]]; then
+            printf '%s\n' '{"connections":[{"name":"Lab","uuid":"12345678-abcd-1234-5678-123456789abc","active":true,"lan_candidate":true,"interface":"enp3s0","subnets":["192.0.2.0/24"]}]}'
         else printf 'SYSTEM %s\n' "$*"; fi
     }
+    local guarded=true
     run cli::access_menu <<<$'2\n1\n1\n2\n192.0.2.0/24\nenp3s0\n'
     [ "$status" -eq 0 ]
     [[ $output == *'2030-01-01T00:00:00Z'* && $output == *'SYSTEM access update office g123-4-5 80,443 tcp 192.0.2.0/24 enp3s0 keep'* ]]
+    [[ $output == *'Stop on disconnect'* && $output == *'Keep expiry retains disconnect cleanup'* ]]
+    run cli::access_menu <<<$'2\n1\n1\n1\n1\n60\n'
+    [ "$status" -eq 0 ]
+    [[ $output == *'SYSTEM access update office g123-4-5 '*" 60+disconnect" ]]
+    guarded=false
+    run cli::access_menu <<<$'2\n1\n1\n1\n1\n60\n'
+    [ "$status" -eq 0 ]
+    [[ $output == *'SYSTEM access update office g123-4-5 '*" 60" ]]
     run cli::access_menu <<<$'1\n1\n2\nany\nany\n0'
     [ "$status" -eq 2 ]
     [[ $output != *SYSTEM* ]]

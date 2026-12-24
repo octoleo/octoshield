@@ -397,6 +397,9 @@ static gboolean access_action(gsize argc, const gchar *const *args)
     g_auto(GStrv) target = g_strsplit(args[offset + 3], "@", 2);
     if (target[0] == NULL || (target[1] && (!g_uuid_string_is_valid(target[1]) ||
         g_str_equal(target[0], "any") || g_str_equal(args[offset + 2], "any")))) return FALSE;
+    g_auto(GStrv) duration = g_strsplit(args[offset + 4], "+", 2);
+    if (!duration[0] || (duration[1] && (!target[1] || !g_str_equal(duration[1], "disconnect") ||
+        !decimal(duration[0], 10080)))) return FALSE;
     g_auto(GStrv) ports = g_strsplit(args[offset], ",", -1);
     if (g_strv_length(ports) > 32) return FALSE;
     for (guint i = 0; ports[i] != NULL; i++) {
@@ -405,7 +408,7 @@ static gboolean access_action(gsize argc, const gchar *const *args)
             if (g_str_equal(ports[i], ports[j])) return FALSE;
         /* Reuse the same strict protocol/address/interface/duration checks. */
         const gchar *rule[] = {"profile", "rule-add", args[2], ports[i], args[offset + 1], args[offset + 2], target[0],
-            update && g_str_equal(args[offset + 4], "keep") ? "0" : args[offset + 4]};
+            update && g_str_equal(duration[0], "keep") ? "0" : duration[0]};
         if (!profile_action(8, rule)) return FALSE;
     }
     return TRUE;

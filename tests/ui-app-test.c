@@ -1521,6 +1521,7 @@ static void test_access_recovery_uses_session_and_retains_failure(void)
 
 static void test_guided_access_and_connections(void)
 {
+    access_cancel_edit(NULL, &test_app);
     ready_access_fixture();
     g_autoptr(JsonParser) parser = json_parser_new();
     const char *data = "{\"kind\":\"connections\",\"connections\":["
@@ -1546,16 +1547,26 @@ static void test_guided_access_and_connections(void)
     g_assert_cmpstr(args[4], ==, "tcp");
     g_assert_cmpstr(args[5], ==, "192.168.20.0/24");
     g_assert_cmpstr(args[6], ==, "wlp2s0@11111111-1111-1111-1111-111111111111");
-    g_assert_cmpstr(args[7], ==, "60");
+    g_assert_cmpstr(args[7], ==, "60+disconnect");
     g_auto(GStrv) checked = octoshield_action_argv(TRUE, g_strv_length(args), (const char *const *)args, &error);
     g_assert_no_error(error); g_assert_nonnull(checked);
-    gtk_drop_down_set_selected(test_app.access_scope, 3);
-    g_auto(GStrv) connection_only = access_arguments(&test_app, &error);
-    g_assert_null(connection_only);
-    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
-    g_assert_nonnull(strstr(error->message, "This connection only"));
-    g_clear_error(&error);
+    GtkWidget *disconnect = gtk_widget_get_ancestor(GTK_WIDGET(test_app.access_disconnect), ADW_TYPE_ACTION_ROW);
+    g_assert_true(gtk_widget_get_visible(disconnect));
+    gtk_check_button_set_active(test_app.access_disconnect, FALSE);
+    g_auto(GStrv) ordinary = access_arguments(&test_app, &error);
+    g_assert_no_error(error); g_assert_cmpstr(ordinary[7], ==, "60");
+    gtk_check_button_set_active(test_app.access_disconnect, TRUE);
+    gtk_drop_down_set_selected(test_app.access_duration, 3);
+    g_assert_false(gtk_widget_get_visible(disconnect));
+    g_auto(GStrv) permanent = access_arguments(&test_app, &error);
+    g_assert_no_error(error); g_assert_cmpstr(permanent[7], ==, "0");
+    gtk_drop_down_set_selected(test_app.access_duration, 1);
+    gtk_drop_down_set_selected(test_app.access_scope, 2);
+    g_assert_false(gtk_widget_get_visible(disconnect));
+    g_auto(GStrv) unrestricted = access_arguments(&test_app, &error);
+    g_assert_no_error(error); g_assert_cmpstr(unrestricted[7], ==, "60");
     gtk_drop_down_set_selected(test_app.access_scope, 0);
+    g_assert_true(gtk_widget_get_visible(disconnect));
     g_assert_false(gtk_widget_get_visible(test_app.access_custom));
     g_assert_true(json_parser_load_from_data(parser, "{\"kind\":\"connections\",\"connections\":[]}", -1, NULL));
     g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));
@@ -1727,7 +1738,9 @@ static void test_access_rows_and_edit(void)
     g_assert_cmpstr(args[3], ==, "g123-456-789"); g_assert_cmpstr(args[4], ==, "80,443");
     g_assert_cmpstr(args[8], ==, "0");
     json_object_set_int_member(binding->rule, "expires_at", g_get_real_time() / G_USEC_PER_SEC + 3599);
+    json_object_set_boolean_member(binding->rule, "stop_on_disconnect", TRUE);
     access_edit_clicked(NULL, binding);
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.access_editing), "Keep expiry retains disconnect cleanup"));
     g_auto(GStrv) timed = access_arguments(&test_app, &error);
     g_assert_no_error(error);
     g_assert_cmpstr(timed[8], ==, "keep");
@@ -1778,6 +1791,7 @@ static void test_access_rows_and_edit(void)
     row = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules));
     binding = g_object_get_data(G_OBJECT(row), "access-rule");
     g_assert_true(gtk_widget_get_sensitive(binding->revoke));
+    g_assert_nonnull(strstr(adw_action_row_get_subtitle(ADW_ACTION_ROW(row)), "Stop on disconnect"));
     g_assert_false(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_submit)));
     json_object_set_string_member(root, "profile", "missing-custom-profile");
     access_fixture_recovery(root, "ready", TRUE);
