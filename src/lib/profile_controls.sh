@@ -290,10 +290,13 @@ profile_controls::_capture() {
     document=$(jq -cn --argjson before "$before" --arg expected "$(profile_controls::_hash <<<"$before")" '{schema:1,before:$before,expected:$expected,desired:""}') || return 1
     profile_controls::_write "$control" "$document"
 }
-profile_controls::remember_desired() {
-    local control=$1 profile=$2 saved desired policy
+# A per-connection save can succeed while other profile settings are pending.
+# Only associate a policy with the readback when the entire control matches it.
+profile_controls::verify_and_record() {
+    local control=$1 profile=$2 current=$3 saved desired policy
     saved=$(profile_controls::_read "$control") || return 1
     policy=$(profiles::get "$profile" "$control") || return 1
+    profile_controls::_satisfies "$control" "$policy" "$current" "$saved" || return 5
     desired=$(profile_controls::_hash <<<"$policy") || return 1
     saved=$(jq -c --arg desired "$desired" --argjson policy "$policy" '.desired=$desired|.policy=$policy' <<<"$saved") || return 1
     profile_controls::_write "$control" "$saved"
@@ -554,7 +557,7 @@ profile_controls::_services_apply() {
     done <<<"$plan"
 }
 profile_controls::apply() {
-    local control=$1 profile=$2 success=0 value current config saved
+    local control=$1 profile=$2 success=0 value current
     profile_controls::conflict "$control" "${3-}" || return 1
     [[ $control != firewall ]] || profile_controls::_firewall_replacement || return 1
     profile_controls::_capture "$control" || return 1
@@ -580,10 +583,7 @@ profile_controls::apply() {
     fi
     profile_controls::_record_actual "$control" "$current" || return 1
     ((success == 1)) || return 1
-    config=$(profiles::get "$profile" "$control") || return 5
-    saved=$(profile_controls::_read "$control") || return 5
-    profile_controls::_satisfies "$control" "$config" "$current" "$saved" || return 5
-    profile_controls::remember_desired "$control" "$profile"
+    profile_controls::verify_and_record "$control" "$profile" "$current"
 }
 profile_controls::_restore_native() {
     local control=$1 saved before directory temporary unit enabled active uuid autoconnect llmnr mdns mac type content mode current restore_expected preview

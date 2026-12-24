@@ -547,11 +547,12 @@ connections::_save() {
     fi
     if [[ $profile != unmanaged ]]; then
         # Other pending profile edits remain pending. Never absorb unrelated work.
-        if profile_controls::_satisfies network "$profile" "$after"; then
-            profile_controls::remember_desired network "$profile" || return 1
+        if profile_controls::verify_and_record network "$profile" "$after"; then
             profiles::_result network applied 'Saved connection verified. Active settings are inspected separately.' || return 1
-        else
+        elif [[ $? == 5 ]]; then
             profiles::_result network pending 'Saved connection verified. Other profile settings still need Apply.' || return 1
+        else
+            return 1
         fi
     fi
     core::record "CONNECTION $uuid $profile $auto $discovery $mac" || return 1
