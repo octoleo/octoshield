@@ -593,9 +593,12 @@ static void test_profile_catalog_selection(void)
 static void test_recovery_activity(void)
 {
     GtkWidget *activity = gtk_widget_get_ancestor(GTK_WIDGET(test_app.history), ADW_TYPE_PREFERENCES_GROUP);
-    GtkWidget *restore = gtk_widget_get_ancestor(GTK_WIDGET(test_app.restore_rows[0]), ADW_TYPE_PREFERENCES_GROUP);
+    GtkWidget *restore = gtk_widget_get_ancestor(GTK_WIDGET(test_app.restore_rows[0]), GTK_TYPE_EXPANDER);
     g_assert_true(gtk_widget_get_next_sibling(test_app.unfinished) == activity);
     g_assert_true(gtk_widget_get_next_sibling(activity) == restore);
+    g_assert_true(GTK_IS_EXPANDER(restore));
+    g_assert_false(gtk_expander_get_expanded(GTK_EXPANDER(restore)));
+    g_assert_true(widget_has_label_text(restore, "Restore all…"));
     g_autoptr(JsonParser) parser = json_parser_new();
     const char *data = "{\"records\":[{\"id\":\"20261012T120000Z-123\",\"action\":\"profile apply office network\",\"outcome\":\"Partial\"}],\"incomplete\":true}";
     g_assert_true(json_parser_load_from_data(parser, data, -1, NULL));
