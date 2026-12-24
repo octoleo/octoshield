@@ -309,9 +309,7 @@ setup() {
     run usb::allow 7
     [ "$status" -ne 0 ]
     run ! grep -q 'usbguard allow-device' "$TEST_CALLS"
-    run usb::status
-    [ "$status" -eq 0 ]
-    [[ $output == *'NOT active'* ]]
+    usb::profile_snapshot | jq -e '.status.state == "unknown" and .status.action == "resume" and (.available | not)'
 }
 
 @test "USB enrollment steps distinguish new interrupted and independently managed policies" {

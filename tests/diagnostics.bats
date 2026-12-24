@@ -28,7 +28,8 @@ docker_fixture() {
     [ "$status" -ne 0 ]
     run diagnostics::validate delete containers
     [ "$status" -ne 0 ]
-    run diagnostics::mutates show containers
+    source "$BATS_TEST_DIRNAME/../src/lib/api.sh"
+    run api::mutates diagnostics show containers
     [ "$status" -ne 0 ]
 }
 

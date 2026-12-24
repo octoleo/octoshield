@@ -642,7 +642,7 @@ usb::devices_json() {
 }
 
 usb::profile_snapshot() {
-    local state=unknown action=retry summary='USB protection cannot be verified.' profile=legacy policy devices='[]' pending=null remembered=0 verified=false deviations available=false policy_verified=false
+    local state=unknown action=retry summary='USB protection cannot be verified.' profile=legacy policy devices='[]' pending=null verified=false deviations available=false policy_verified=false
     if ! usb::_managed >/dev/null 2>&1; then
         if [[ -f "$USB_STATE_DIR/enrolled" ]]; then
             action=review
@@ -662,8 +662,6 @@ usb::profile_snapshot() {
         action=start
         summary='USBGuard is not running. Start it with the previously enrolled rules.'
     elif profile=$(usb::active_profile) && policy=$(usb::_profile_policy "$profile"); then
-        remembered=$(usb::_policy_lines <<<"$policy" | wc -l)
-        [[ -n $(usb::_policy_lines <<<"$policy") ]] || remembered=0
         if [[ -e "$USB_STATE_DIR/profile-pending" ]] || ! cmp -s "$USB_CONFIG_DIR/rules.conf" <(printf '%s\n' "$policy") || ! usb::_verified_policy "$policy"; then
             state=partial
             action=review
@@ -689,8 +687,8 @@ usb::profile_snapshot() {
         else devices='[]'; fi
     fi
     jq -cn --arg state "$state" --arg action "$action" --arg summary "$summary" --arg profile "$profile" \
-        --argjson pending "$pending" --argjson remembered "$remembered" --argjson verified "$verified" --argjson available "$available" --argjson devices "$devices" \
-        '{status:{state:$state,action:$action,summary:$summary,profile:$profile,pending:$pending,remembered:$remembered,verified:$verified},available:$available,devices:$devices}'
+        --argjson pending "$pending" --argjson verified "$verified" --argjson available "$available" --argjson devices "$devices" \
+        '{status:{state:$state,action:$action,summary:$summary,profile:$profile,pending:$pending,verified:$verified},available:$available,devices:$devices}'
 }
 
 usb::profile_status() {
@@ -1127,14 +1125,4 @@ usb::list() {
     local devices
     devices=$(usbguard list-devices) || return
     printf '%s\n' "$devices" | LC_ALL=C sed -n l
-}
-
-usb::status() {
-    if systemctl is-active --quiet usbguard.service; then
-        core::log 'USBGuard: active (inspect rules with sudo usbguard list-rules).'
-    elif [[ -f "$USB_STATE_DIR/pending" ]]; then
-        core::log 'USBGuard: enrollment incomplete; USB protection is NOT active.'
-    else
-        core::log 'USBGuard: inactive.'
-    fi
 }
