@@ -156,6 +156,7 @@ static int refresh_session_fixture(gboolean privacy)
             if (json_array_get_length(args) == 2) {
                 privacy_pages++;
                 fixture_text_event("data", id, "{\"kind\":\"connections\",\"incomplete\":true,\"next_cursor\":\"" OFFLINE_UUID "\","
+                    "\"findings\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"field\":\"added\",\"expected\":\"Absent\",\"saved\":\"Present\"}],"
                     "\"connections\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"Wired\",\"active\":true,"
                     "\"runtime\":{\"state\":\"unknown\",\"summary\":\"Resolver unavailable\"}}]}");
             } else if (privacy_pages >= 3) {
@@ -2429,14 +2430,14 @@ static void test_privacy_review_pages(void)
     g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, OFFLINE_UUID);
     GtkWidget *focus = gtk_window_get_focus(test_app.window);
     g_assert_nonnull(focus);
-    g_assert_true(focus == GTK_WIDGET(test_app.privacy_discovery) ||
-        gtk_widget_is_ancestor(focus, GTK_WIDGET(test_app.privacy_discovery)));
+    GtkWidget *restore = widget_find_label(GTK_WIDGET(test_app.privacy_findings), "Restore Off");
+    g_assert_nonnull(restore);
+    GtkWidget *decision = gtk_widget_get_ancestor(restore, GTK_TYPE_BUTTON);
+    g_assert_true(focus == decision || gtk_widget_is_ancestor(focus, decision));
     g_assert_true(gtk_widget_get_visible(test_app.privacy_first));
     g_assert_false(gtk_widget_get_visible(test_app.privacy_next));
     save_widget_png(GTK_WIDGET(test_app.window), "build/ui-privacy-warning.png");
-    GtkWidget *restore = widget_find_label(GTK_WIDGET(test_app.privacy_findings), "Restore Off");
-    g_assert_nonnull(restore);
-    g_signal_emit_by_name(gtk_widget_get_ancestor(restore, GTK_TYPE_BUTTON), "clicked");
+    g_signal_emit_by_name(decision, "clicked");
     refresh_test_drain();
     g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, OFFLINE_UUID);
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 1);
@@ -2471,6 +2472,7 @@ static void test_offline_privacy_draft(void)
     const char *data =
         "{\"profile\":\"office\",\"connections\":["
         "{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"Wired lab\",\"type\":\"ethernet\",\"active\":true,"
+        "\"token\":\"" OFFLINE_TOKEN "\",\"autoconnect\":\"yes\",\"mdns\":\"2\",\"llmnr\":\"2\","
         "\"runtime\":{\"state\":\"unknown\",\"summary\":\"DNS discovery cannot be verified.\"}},"
         "{\"uuid\":\"22222222-2222-2222-2222-222222222222\",\"name\":\"Workshop\",\"type\":\"wifi\",\"active\":false,"
         "\"token\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
@@ -2484,6 +2486,21 @@ static void test_offline_privacy_draft(void)
     gtk_drop_down_set_selected(test_app.privacy_connection, 0);
     g_assert_false(gtk_widget_get_visible(test_app.privacy_mac_row));
     g_assert_false(gtk_widget_get_visible(test_app.privacy_connect));
+    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_findings)));
+    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_discovery)));
+    g_assert_true(gtk_widget_get_visible(test_app.privacy_edit));
+    g_assert_false(gtk_widget_get_visible(test_app.privacy_save));
+    /* Resolver visibility is independent of changing the saved configuration. */
+    g_assert_true(gtk_widget_get_sensitive(test_app.privacy_edit));
+    g_signal_emit_by_name(test_app.privacy_edit, "clicked");
+    gtk_drop_down_set_selected(test_app.privacy_discovery, 1);
+    g_assert_true(gtk_widget_get_sensitive(test_app.privacy_save));
+    g_auto(GStrv) connected = privacy_request(&test_app, selected_connection(&test_app), -1, NULL);
+    g_assert_nonnull(connected);
+    g_assert_cmpstr(connected[2], ==, "11111111-1111-1111-1111-111111111111");
+    g_assert_cmpstr(connected[5], ==, "false");
+    g_signal_emit_by_name(test_app.privacy_discard, "clicked");
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 0);
     test_app.review_focus = "network";
     focus_reviewed_row(&test_app);
     g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, offline);
@@ -2504,6 +2521,19 @@ static void test_offline_privacy_draft(void)
     g_assert_cmpstr(keep[2], ==, offline);
     g_assert_cmpstr(keep[4], ==, "accept");
     g_assert_cmpstr(keep[5], ==, "keep");
+    g_signal_emit_by_name(test_app.privacy_edit, "clicked");
+    g_assert_true(gtk_widget_get_visible(test_app.privacy_save));
+    g_assert_false(gtk_widget_get_sensitive(test_app.privacy_save));
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_discovery)));
+    g_assert_false(gtk_widget_get_sensitive(GTK_WIDGET(test_app.privacy_connection)));
+    g_assert_cmpuint(g_list_model_get_n_items(gtk_drop_down_get_model(test_app.privacy_mac)), ==, 2);
+    gtk_drop_down_set_selected(test_app.privacy_autoconnect, 1);
+    g_assert_true(gtk_widget_get_sensitive(test_app.privacy_save));
+    g_signal_emit_by_name(test_app.privacy_discard, "clicked");
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_autoconnect), ==, 0);
+    g_assert_false(gtk_widget_get_visible(test_app.privacy_save));
+    g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.privacy_connection)));
+    g_signal_emit_by_name(test_app.privacy_edit, "clicked");
     gtk_drop_down_set_selected(test_app.privacy_autoconnect, 1);
     gtk_drop_down_set_selected(test_app.privacy_mac, 1);
     g_assert_true(show_connections(&test_app, root));

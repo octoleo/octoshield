@@ -117,6 +117,12 @@ setup() {
     [[ $output != *DO-NOT-EXPOSE* ]]
 }
 
+@test 'connected networks appear first without mixing up source files' {
+    jq '.[0].interface=""' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    connections::list | jq -e --arg id "$SECOND" '.connections[0].uuid==$id and .connections[0].source_files==[]
+        and (.connections[1].source_files[0]|endswith("office.nmconnection"))'
+}
+
 @test 'validation permits only fixed per-connection settings and proper UUIDs' {
     connections::validate set "$UUID" discovery false
     connections::validate set "$UUID" mac permanent
@@ -438,6 +444,14 @@ privacy_fixture() {
     [[ $output != *PRIVATE_CONTENT* ]]
 }
 
+@test 'an unrelated interface change does not invalidate the reviewed connection' {
+    local token
+    token=$(connections::list | jq -er '.connections[0].token')
+    core::confirm() { jq '.[1].interface=""' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"; }
+    connections::dispatch save "$UUID" "$token" false keep keep
+    jq -e '.[0].autoconnect=="no" and .[1].interface==""' "$NET"
+}
+
 @test 'identity and active connection are checked before and after a batch review' {
     local token
     token=$(connections::list | jq -er '.connections[0].token')
@@ -465,7 +479,7 @@ privacy_fixture() {
     connections::dispatch reconnect "$UUID" "$token"
     grep -q 'ifname wlan0' "$CALLS"
     jq '.[0].interface=""' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
-    token=$(connections::list | jq -er '.connections[0].token')
+    token=$(connections::list | jq -er --arg id "$UUID" '.connections[]|select(.uuid==$id and .active==false)|.token')
     run ! connections::dispatch reconnect "$UUID" "$token"
     ACTIVATE=yes connections::dispatch connect "$UUID" "$token"
     jq -e '.[0].interface=="wlan0"' "$NET"
