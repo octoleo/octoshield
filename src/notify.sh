@@ -87,7 +87,7 @@ notify::status_changes() {
     local previous=$1 current=$2 pending old_pending signature old_signature fingerprint old_fingerprint previous_json
     previous_json=$previous
     [[ -n $previous_json ]] || previous_json='{}'
-    pending=$(jq -er .usb.pending <<<"$current") || return 1
+    pending=$(jq -er '.usb.pending // -1' <<<"$current") || return 1
     old_pending=$(jq -er '.usb.pending // 0' <<<"$previous_json") || old_pending=0
     signature=$(jq -c '.usb.devices | map(select(.state == "blocked" or .state == "rejected") | {id,state})' <<<"$current") || return 1
     old_signature=$(jq -c '.usb.devices // [] | map(select(.state == "blocked" or .state == "rejected") | {id,state})' <<<"$previous_json") || old_signature='[]'

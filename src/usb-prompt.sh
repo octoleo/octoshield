@@ -89,8 +89,8 @@ usb_prompt::read_seen() {
     printf '%s\n' "$document"
 }
 
-usb_prompt::write_seen() (
-    local document=$1 temporary file="$USB_PROMPT_DIRECTORY/seen.json"
+usb_prompt::write_keys() (
+    local document=$2 temporary file="$USB_PROMPT_DIRECTORY/$1.json"
     [[ ! -L $file ]] || return 1
     if [[ -e $file ]]; then usb_prompt::private_file "$file" 32768 || return 1; fi
     temporary=$(mktemp "$USB_PROMPT_DIRECTORY/.seen.XXXXXXXX") || return 1
@@ -129,15 +129,16 @@ usb_prompt::poll() {
     # Prune only against a successfully validated full device snapshot. A stale
     # or missing cache must not erase dismissed attachments and cause a storm.
     retained=$(jq -cn --argjson seen "$seen" --argjson keys "$keys" '$seen - ($seen - $keys.connected)') || return 1
-    if [[ $retained != "$seen" ]]; then usb_prompt::write_seen "$retained" || return 1; fi
+    if [[ $retained != "$seen" ]]; then usb_prompt::write_keys seen "$retained" || return 1; fi
     usb_prompt::enabled && usb_prompt::unlocked && usb_prompt::available || return 0
     pending=$(jq -cn --argjson seen "$retained" --argjson keys "$keys" '$keys.pending - $seen') || return 1
     [[ $pending != '[]' ]] || return 0
     next=$(jq -cn --argjson seen "$retained" --argjson pending "$pending" '$seen + $pending | unique') || return 1
-    # Record before launching. Cancelled authentication, a dismissed dialog, or
-    # an unavailable GUI leaves USB blocked without repeated automatic prompts.
-    usb_prompt::write_seen "$next" || return 1
-    usb_prompt::launch
+    # Deliver only new attachments. A failed exec can retry, whereas cancelling
+    # authentication or dismissing a delivered prompt must not reopen it.
+    usb_prompt::write_keys pending "$pending" || return 1
+    usb_prompt::launch || return 1
+    usb_prompt::write_keys seen "$next"
 }
 
 usb_prompt::run() {
