@@ -690,14 +690,15 @@ static void test_repair_status_and_removed_control(void)
 
 static void test_data_models(void)
 {
-    Operation operation = {.app = &test_app, .inspection = USB_DEVICES_INSPECTION, .title = "Translated inspection"};
-    test_app.operation = &operation;
-    handle_data_log(&test_app, "[{\"id\":22,\"state\":\"blocked\",\"name\":\"<b>untrusted keyboard</b>\"},{\"id\":0,\"name\":\"invalid\"}]");
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser, "[{\"id\":22,\"state\":\"blocked\",\"name\":\"<b>untrusted keyboard</b>\"},{\"id\":0,\"name\":\"invalid\"}]", -1, NULL));
+    show_usb_devices(&test_app, json_node_get_array(json_parser_get_root(parser)));
     g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 1);
     UsbDevice *device = g_ptr_array_index(test_app.usb_inventory_rows, 0);
     g_assert_cmpstr(device->id, ==, "22");
     g_assert_cmpstr(device->name, ==, "<b>untrusted keyboard</b>");
-    operation.inspection = RELEASE_INSPECTION;
+    Operation operation = {.app = &test_app, .inspection = RELEASE_INSPECTION, .title = "Translated inspection"};
+    test_app.operation = &operation;
     handle_data_log(&test_app, "{\"current\":\"1.1.0\",\"latest\":\"1.2.0\",\"message\":\"Update available\",\"download_url\":\"https://evil.invalid/package.deb\"}");
     g_assert_cmpstr(gtk_link_button_get_uri(test_app.update_link), ==, "https://github.com/octoleo/octoshield/releases/latest");
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.update_status), "1.2.0"));
@@ -715,7 +716,6 @@ static void test_data_models(void)
     handle_data_log(&test_app, "{\"current\":\"fake\",\"latest\":\"fake\",\"message\":\"fake\"}");
     g_assert_null(strstr(gtk_label_get_text(test_app.update_status), "fake"));
     test_app.operation = NULL;
-    test_app.usb_inventory = FALSE;
     render_status(&test_app, NULL);
     update_actions(&test_app);
 }
@@ -835,21 +835,19 @@ static void test_large_data_records(void)
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.profile_details), "Saved firewall exceptions: 80"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.profile_details), "r1791830500-123-79"));
     g_string_free(profile, TRUE);
-    operation.inspection = USB_DEVICES_INSPECTION;
-    operation.data_seen = FALSE;
-    g_string_truncate(operation.data_output, 0);
     GString *devices = g_string_new("[");
     for (guint i = 0; i < 100; i++)
         g_string_append_printf(devices, "%s{\"id\":%u,\"state\":\"blocked\",\"name\":\"USB device with a keyboard interface\"}", i > 0 ? "," : "", i + 1);
     g_string_append_c(devices, ']');
     g_assert_cmpuint(devices->len, >, 4096);
-    receive_data_chunks(&operation, devices->str);
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser, devices->str, -1, NULL));
+    show_usb_devices(&test_app, json_node_get_array(json_parser_get_root(parser)));
     g_assert_cmpuint(test_app.usb_inventory_rows->len, ==, 100);
     g_string_free(devices, TRUE);
     g_string_free(operation.review, TRUE);
     g_string_free(operation.data_output, TRUE);
     test_app.operation = NULL;
-    test_app.usb_inventory = FALSE;
     render_status(&test_app, NULL);
     update_actions(&test_app);
 }
