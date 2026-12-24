@@ -364,6 +364,9 @@ office_editor() {
     source "$BATS_TEST_DIRNAME/../src/lib/monitor.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/cli.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/api.sh"
+    profile_controls::_read() { printf '{}'; }
+    profile_controls::snapshot() { printf '{"units":[{"enabled":"enabled","active":"active"}]}'; }
+    profile_controls::conflict() { :; }
     core::require_local() { :; }
     core::timeout_program() { :; }
     core::begin() { :; }
