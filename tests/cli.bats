@@ -250,7 +250,7 @@ cups.service'
     cli::system() {
         case "$1 $2" in
             'access list') printf '%s\n' '{"kind":"access","profile":"office","ready":true,"summary":"Current permissions","rules":[]}' ;;
-            'connections list') printf '%s\n' '{"connections":[{"name":"Office cable","active":true,"lan_candidate":true,"interface":"enp3s0","subnets":["192.0.2.0/24"]},{"name":"Docker","active":true,"lan_candidate":false,"interface":"docker0","subnets":["172.17.0.0/16"]}]}' ;;
+            'connections list') printf '%s\n' '{"connections":[{"name":"Office cable","uuid":"12345678-abcd-1234-5678-123456789abc","active":true,"lan_candidate":true,"interface":"enp3s0","subnets":["192.0.2.0/24"]},{"name":"Docker","active":true,"lan_candidate":false,"interface":"docker0","subnets":["172.17.0.0/16"]}]}' ;;
             *)
                 printf 'SYSTEM'
                 printf ' <%s>' "$@"
@@ -264,7 +264,7 @@ cups.service'
 1
 30'
     [ "$status" -eq 0 ]
-    [[ $output == *'SYSTEM <access> <allow> <office> <80,443> <tcp> <192.0.2.0/24> <enp3s0> <30>' ]]
+    [[ $output == *'SYSTEM <access> <allow> <office> <80,443> <tcp> <192.0.2.0/24> <enp3s0@12345678-abcd-1234-5678-123456789abc> <30>' ]]
     [[ $output != *'Docker · docker0'* ]]
 }
 

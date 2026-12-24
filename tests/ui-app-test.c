@@ -16,6 +16,7 @@ static gchar *test_executable;
 static void access_fixture_recovery(JsonObject *root, const char *reason, gboolean ready)
 {
     const char *profile = string_member(root, "profile", "home");
+    json_object_set_int_member(root, "checked_at", g_get_real_time() / G_USEC_PER_SEC);
     json_object_set_string_member(root, "assigned_profile", g_str_equal(reason, "unmanaged") ? "unmanaged" : profile);
     json_object_set_boolean_member(root, "managed", !g_str_equal(reason, "unmanaged"));
     json_object_set_boolean_member(root, "ready", ready);
@@ -1308,8 +1309,10 @@ static void test_guided_access_and_connections(void)
     g_assert_cmpstr(args[3], ==, "80,443");
     g_assert_cmpstr(args[4], ==, "tcp");
     g_assert_cmpstr(args[5], ==, "192.168.20.0/24");
-    g_assert_cmpstr(args[6], ==, "wlp2s0");
+    g_assert_cmpstr(args[6], ==, "wlp2s0@11111111-1111-1111-1111-111111111111");
     g_assert_cmpstr(args[7], ==, "60");
+    g_auto(GStrv) checked = octoshield_action_argv(TRUE, g_strv_length(args), (const char *const *)args, &error);
+    g_assert_no_error(error); g_assert_nonnull(checked);
     g_assert_false(gtk_widget_get_visible(test_app.access_custom));
     g_assert_true(json_parser_load_from_data(parser, "{\"kind\":\"connections\",\"connections\":[]}", -1, NULL));
     g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));
@@ -1325,7 +1328,10 @@ static void test_guided_access_and_connections(void)
     update_actions(&test_app);
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_submit)));
     select_page(&test_app, "office");
+    g_assert_cmpstr(gtk_expander_get_label(test_app.access_form), ==, "Allow service");
+    gtk_expander_set_expanded(test_app.access_form, TRUE);
     save_widget_png(GTK_WIDGET(test_app.window), "build/ui-guided-access.png");
+    gtk_expander_set_expanded(test_app.access_form, FALSE);
     select_page(&test_app, "privacy");
     save_widget_png(GTK_WIDGET(test_app.window), "build/ui-connection-privacy.png");
 }
@@ -1352,7 +1358,7 @@ static void test_ambiguous_network_and_privacy(void)
     g_auto(GStrv) chosen = access_arguments(&test_app, &error);
     g_assert_no_error(error); g_assert_nonnull(chosen);
     g_assert_cmpstr(chosen[5], ==, "192.168.30.0/24");
-    g_assert_cmpstr(chosen[6], ==, "enp1s0");
+    g_assert_cmpstr(chosen[6], ==, "enp1s0@33333333-3333-3333-3333-333333333333");
     g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_network), ==, 1);
     g_auto(GStrv) preserved = access_arguments(&test_app, &error);
@@ -1367,7 +1373,7 @@ static void test_ambiguous_network_and_privacy(void)
     g_auto(GStrv) reordered = access_arguments(&test_app, &error);
     g_assert_no_error(error); g_assert_nonnull(reordered);
     g_assert_cmpstr(reordered[5], ==, "192.168.30.0/24");
-    g_assert_cmpstr(reordered[6], ==, "enp1s0");
+    g_assert_cmpstr(reordered[6], ==, "enp1s0@33333333-3333-3333-3333-333333333333");
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_autoconnect), ==, 2);
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 2);
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_mac), ==, 2);
@@ -1388,6 +1394,12 @@ static void test_ambiguous_network_and_privacy(void)
     }
     g_assert_true(refused);
     g_object_unref(save);
+    /* A new connection can reuse the exact same subnet and interface. */
+    json_object_set_string_member(json_array_get_object_element(connections, 0), "uuid", "44444444-4444-4444-4444-444444444444");
+    g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_network), ==, 2);
+    g_auto(GStrv) replaced = access_arguments(&test_app, &error);
+    g_assert_null(replaced); g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT); g_clear_error(&error);
     /* A disappearing selection must not silently become another single LAN
      * on either the first inspection or a later refresh. */
     json_array_remove_element(connections, 0);
@@ -1412,10 +1424,20 @@ static void test_access_rows_and_edit(void)
     g_assert_true(ADW_IS_ACTION_ROW(row));
     g_assert_cmpstr(adw_preferences_row_get_title(ADW_PREFERENCES_ROW(row)), ==, "Web server");
     g_assert_nonnull(strstr(adw_action_row_get_subtitle(ADW_ACTION_ROW(row)), "Active · 80,443/tcp"));
-    g_assert_true(widget_has_label_text(row, "Edit")); g_assert_true(widget_has_label_text(row, "Revoke"));
+    g_assert_true(widget_has_label_text(row, "Edit"));
+    g_assert_true(widget_has_label_text(row, "Stop sharing"));
+    g_assert_nonnull(strstr(adw_action_row_get_subtitle(ADW_ACTION_ROW(row)), "Profile home · Until revoked"));
+    g_assert_false(gtk_widget_get_visible(test_app.access_recovery));
+    g_assert_false(gtk_widget_get_visible(test_app.access_pending));
+    g_assert_false(gtk_expander_get_expanded(test_app.access_form));
+    g_assert_true(g_str_has_prefix(gtk_label_get_text(test_app.access_stamp), "Checked "));
+    test_app.access_observed_at -= 31;
+    access_refresh_stamp(&test_app);
+    g_assert_true(g_str_has_prefix(gtk_label_get_text(test_app.access_stamp), "Stale · Last checked "));
     AccessRule *binding = g_object_get_data(G_OBJECT(row), "access-rule");
     gtk_drop_down_set_selected(test_app.access_duration, 1);
     access_edit_clicked(NULL, binding);
+    g_assert_true(gtk_expander_get_expanded(test_app.access_form));
     g_assert_cmpstr(test_app.access_edit_id, ==, "g123-456-789");
     g_assert_true(gtk_widget_get_visible(test_app.access_custom));
     g_assert_true(gtk_widget_get_visible(test_app.access_address));
@@ -1429,7 +1451,17 @@ static void test_access_rows_and_edit(void)
     g_auto(GStrv) timed = access_arguments(&test_app, &error);
     g_assert_no_error(error);
     g_assert_cmpstr(timed[8], ==, "keep");
+    gtk_editable_set_text(test_app.access_source, "any");
+    gtk_editable_set_text(test_app.access_interface, "any");
+    g_auto(GStrv) broad = access_arguments(&test_app, &error);
+    g_assert_null(broad); g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT); g_clear_error(&error);
+    gtk_drop_down_set_selected(test_app.access_scope, 2);
     gtk_drop_down_set_selected(test_app.access_duration, 3);
+    g_auto(GStrv) explicit = access_arguments(&test_app, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(explicit[6], ==, "any");
+    g_assert_cmpstr(explicit[7], ==, "any");
+    g_assert_cmpstr(explicit[8], ==, "0");
     access_cancel_edit(NULL, &test_app);
     g_assert_null(test_app.access_edit_id);
     g_assert_cmpstr(gtk_editable_get_text(test_app.access_ports), ==, "");
@@ -1438,11 +1470,31 @@ static void test_access_rows_and_edit(void)
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_preset), ==, 0);
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_scope), ==, 0);
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_duration), ==, 1);
+    g_assert_false(gtk_expander_get_expanded(test_app.access_form));
     g_assert_true(gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules)) == row);
     JsonObject *root = json_node_get_object(json_parser_get_root(parser));
     access_fixture_recovery(root, "pending", FALSE);
     json_object_set_string_member(object_member(root, "recovery"), "last_result", "applied");
+    /* A saved edit can precede the independently observed active rule. */
+    JsonArray *rules = json_array_new();
+    JsonObject *pending = json_object_new();
+    json_object_set_string_member(pending, "id", "g123-456-789");
+    json_object_set_string_member(pending, "ports", "8080");
+    json_object_set_string_member(pending, "protocol", "tcp");
+    json_object_set_string_member(pending, "source", "192.168.20.0/24");
+    json_object_set_string_member(pending, "interface", "wlp2s0");
+    json_object_set_int_member(pending, "expires_at", 0);
+    json_object_set_string_member(pending, "state", "pending");
+    json_array_add_object_element(rules, pending);
+    json_array_add_object_element(rules, json_object_ref(binding->rule));
+    json_object_set_array_member(root, "rules", rules);
     g_assert_true(show_access(&test_app, root));
+    g_assert_true(gtk_widget_get_visible(test_app.access_recovery));
+    g_assert_true(gtk_widget_get_visible(test_app.access_pending));
+    GtkWidget *draft = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_saved));
+    g_assert_nonnull(strstr(adw_action_row_get_subtitle(ADW_ACTION_ROW(draft)), "8080/tcp"));
+    AccessRule *saved = g_object_get_data(G_OBJECT(draft), "access-rule");
+    g_assert_false(gtk_widget_get_visible(saved->revoke));
     row = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules));
     binding = g_object_get_data(G_OBJECT(row), "access-rule");
     g_assert_true(gtk_widget_get_sensitive(binding->revoke));
@@ -1452,6 +1504,7 @@ static void test_access_rows_and_edit(void)
     g_assert_false(show_access(&test_app, root));
     g_assert_false(test_app.access_loaded);
     g_assert_null(gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules)));
+    g_assert_null(gtk_widget_get_first_child(GTK_WIDGET(test_app.access_saved)));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.access_summary), "missing from the current profile list"));
     g_auto(GStrv) unknown = access_arguments(&test_app, &error);
     g_assert_null(unknown); g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT); g_clear_error(&error);
@@ -1511,7 +1564,8 @@ static void test_access_recovery_readiness_and_draft(void)
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_apply)));
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_restore)));
     g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.access_last_change)));
-    GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules));
+    g_assert_true(gtk_widget_get_visible(test_app.access_pending));
+    GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_saved));
     AccessRule *binding = g_object_get_data(G_OBJECT(row), "access-rule");
     g_assert_nonnull(binding);
     g_assert_false(gtk_widget_get_sensitive(binding->revoke));
@@ -1550,7 +1604,7 @@ static void test_access_recovery_readiness_and_draft(void)
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_reconcile)));
     json_object_set_boolean_member(root, "ready", TRUE);
     g_assert_false(show_access(&test_app, root));
-    for (guint i = 0; i < 7; i++) {
+    for (guint i = 0; i < 9; i++) {
         access_fixture_recovery(root, "ready", TRUE);
         JsonObject *recovery = object_member(root, "recovery");
         if (i == 0) json_object_set_string_member(root, "ready", "true");
@@ -1559,7 +1613,9 @@ static void test_access_recovery_readiness_and_draft(void)
         if (i == 3) json_object_set_string_member(object_member(recovery, "observed"), "state", "complete");
         if (i == 4) json_object_remove_member(root, "recovery");
         if (i == 5) json_object_set_string_member(object_member(recovery, "observed"), "state", "unknown");
-        if (i == 6) json_object_set_string_member(rule, "expires_at", "unexpected text");
+        if (i == 6) json_object_remove_member(root, "checked_at");
+        if (i == 7) json_object_set_int_member(root, "checked_at", g_get_real_time() / G_USEC_PER_SEC + 600);
+        if (i == 8) json_object_set_string_member(rule, "expires_at", "unexpected text");
         g_assert_false(show_access(&test_app, root));
         g_assert_false(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_submit)));
         g_assert_false(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_apply)));
@@ -1573,6 +1629,18 @@ static void test_access_recovery_readiness_and_draft(void)
     g_assert_true(show_access(&test_app, root));
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_submit)));
     access_cancel_edit(NULL, &test_app);
+}
+
+static void test_access_withdrawal_unconfirmed(void)
+{
+    clear_activity(&test_app);
+    Operation op = {.app = &test_app, .title = "Stop sharing", .changes = TRUE,
+                    .firewall_change = TRUE, .access_withdrawal = TRUE, .background = TRUE};
+    /* Interrupted before the helper could return its own closure result. */
+    remember_result(&op, FALSE, 0);
+    g_assert_true(g_str_has_prefix(test_app.result_summary, "Closure unconfirmed."));
+    g_assert_nonnull(strstr(test_app.result_summary, "Refresh Access & exceptions"));
+    clear_activity(&test_app);
 }
 
 static void test_access_profile_freshness(void)
@@ -1881,6 +1949,70 @@ static void settle_window(void)
     }
 }
 
+static void test_offline_privacy_draft(void)
+{
+    select_page(&test_app, "privacy");
+    settle_window();
+    g_autoptr(JsonParser) parser = json_parser_new();
+    const char *offline = "22222222-2222-2222-2222-222222222222";
+    const char *data =
+        "{\"profile\":\"office\",\"connections\":["
+        "{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"Wired lab\",\"type\":\"ethernet\",\"active\":true,"
+        "\"runtime\":{\"state\":\"unknown\",\"summary\":\"DNS discovery cannot be verified.\"}},"
+        "{\"uuid\":\"22222222-2222-2222-2222-222222222222\",\"name\":\"Workshop\",\"type\":\"wifi\",\"active\":false,"
+        "\"token\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
+        "\"autoconnect\":\"yes\",\"mdns\":\"0\",\"llmnr\":\"2\",\"mac\":\"stable\",\"expected\":{\"autoconnect\":\"no\"},"
+        "\"runtime\":{\"state\":\"inactive\",\"summary\":\"Offline. Saved settings are available.\"}}],"
+        "\"findings\":[{\"uuid\":\"22222222-2222-2222-2222-222222222222\",\"field\":\"autoconnect\",\"expected\":\"Off\",\"saved\":\"On\"},"
+        "{\"uuid\":\"\",\"field\":\"shared\",\"expected\":\"Recorded configuration\",\"saved\":\"Changed configuration\"}]}";
+    g_assert_true(json_parser_load_from_data(parser, data, -1, NULL));
+    JsonObject *root = json_node_get_object(json_parser_get_root(parser));
+    g_assert_true(show_connections(&test_app, root));
+    gtk_drop_down_set_selected(test_app.privacy_connection, 0);
+    g_assert_false(gtk_widget_get_visible(test_app.privacy_mac_row));
+    g_assert_false(gtk_widget_get_visible(test_app.privacy_connect));
+    test_app.review_focus = "network";
+    focus_reviewed_row(&test_app);
+    g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, offline);
+    g_assert_true(gtk_widget_get_visible(test_app.privacy_mac_row));
+    g_assert_true(gtk_widget_get_visible(test_app.privacy_connect));
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(test_app.privacy_connect)), ==, "Connect…");
+    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.privacy_findings), "Restore Off"));
+    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.privacy_findings), "Keep On in Office"));
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 2);
+    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-offline-privacy.png");
+    g_auto(GStrv) keep = privacy_request(&test_app, selected_connection(&test_app), 0, 0);
+    g_assert_nonnull(keep);
+    g_assert_cmpstr(keep[2], ==, offline);
+    g_assert_cmpstr(keep[4], ==, "true");
+    g_assert_cmpstr(keep[5], ==, "keep");
+    gtk_drop_down_set_selected(test_app.privacy_autoconnect, 1);
+    gtk_drop_down_set_selected(test_app.privacy_mac, 1);
+    g_assert_true(show_connections(&test_app, root));
+    g_auto(GStrv) edit = privacy_request(&test_app, selected_connection(&test_app), -1, 2);
+    g_assert_nonnull(edit);
+    g_assert_cmpstr(edit[2], ==, offline);
+    g_assert_cmpstr(edit[4], ==, "false");
+    g_assert_cmpstr(edit[5], ==, "keep");
+    g_assert_cmpstr(edit[6], ==, "permanent");
+    JsonArray *items = array_member(root, "connections");
+    json_object_set_string_member(json_array_get_object_element(items, 1), "token",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    g_assert_true(show_connections(&test_app, root));
+    g_assert_false(gtk_widget_get_sensitive(test_app.privacy_save));
+    g_assert_null(privacy_request(&test_app, selected_connection(&test_app), -1, 2));
+    json_array_remove_element(items, 1);
+    for (guint i = 0; i < 2; i++) {
+        g_assert_true(show_connections(&test_app, root));
+        g_assert_null(selected_connection(&test_app));
+        g_assert_cmpstr(test_app.privacy_target, ==, offline);
+        g_assert_false(gtk_widget_get_sensitive(test_app.privacy_save));
+    }
+    privacy_discard_clicked(NULL, &test_app);
+    g_assert_null(test_app.privacy_target);
+    select_page(&test_app, "overview");
+}
+
 static void test_adaptive_window(void)
 {
     GtkSettings *settings = gtk_settings_get_default();
@@ -2089,10 +2221,12 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/status/large-profile-and-device-records", test_large_data_records);
     g_test_add_func("/ui/status/profile-copy-target", test_profile_copy_target);
     g_test_add_func("/ui/status/overview-requests-new-evidence", test_overview_requests_new_evidence);
+    g_test_add_func("/ui/privacy/offline-drift-preserved-draft", test_offline_privacy_draft);
     g_test_add_func("/ui/access/guided-web-and-physical-networks", test_guided_access_and_connections);
     g_test_add_func("/ui/access/ambiguous-networks-and-unknown-privacy", test_ambiguous_network_and_privacy);
     g_test_add_func("/ui/access/inline-rules-and-atomic-edit", test_access_rows_and_edit);
     g_test_add_func("/ui/access/stale-status-retains-effective-profile", test_access_profile_freshness);
+    g_test_add_func("/ui/access/withdrawal-closure-unconfirmed", test_access_withdrawal_unconfirmed);
     g_test_add_func("/ui/access/recovery-readiness-and-preserved-draft", test_access_recovery_readiness_and_draft);
     g_test_add_func("/ui/diagnostics/private-data-rejection-and-queue", test_private_data_rejection_and_queue);
     g_test_add_func("/ui/diagnostics/encryption-independent-of-profile", test_independent_encryption_and_details);

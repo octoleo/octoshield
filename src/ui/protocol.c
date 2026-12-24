@@ -375,6 +375,9 @@ static gboolean access_action(gsize argc, const gchar *const *args)
     } else if (!g_str_equal(args[1], "allow")) return FALSE;
     guint offset = update ? 4 : 3;
     if (argc != offset + 5 || strlen(args[offset]) > 191) return FALSE;
+    g_auto(GStrv) target = g_strsplit(args[offset + 3], "@", 2);
+    if (target[0] == NULL || (target[1] && (!g_uuid_string_is_valid(target[1]) ||
+        g_str_equal(target[0], "any") || g_str_equal(args[offset + 2], "any")))) return FALSE;
     g_auto(GStrv) ports = g_strsplit(args[offset], ",", -1);
     if (g_strv_length(ports) > 32) return FALSE;
     for (guint i = 0; ports[i] != NULL; i++) {
@@ -382,7 +385,7 @@ static gboolean access_action(gsize argc, const gchar *const *args)
         for (guint j = 0; j < i; j++)
             if (g_str_equal(ports[i], ports[j])) return FALSE;
         /* Reuse the same strict protocol/address/interface/duration checks. */
-        const gchar *rule[] = {"profile", "rule-add", args[2], ports[i], args[offset + 1], args[offset + 2], args[offset + 3],
+        const gchar *rule[] = {"profile", "rule-add", args[2], ports[i], args[offset + 1], args[offset + 2], target[0],
             update && g_str_equal(args[offset + 4], "keep") ? "0" : args[offset + 4]};
         if (!profile_action(8, rule)) return FALSE;
     }
@@ -393,7 +396,15 @@ static gboolean connections_action(gsize argc, const gchar *const *args)
 {
     if (argc == 2 && (g_str_equal(args[1], "list") || g_str_equal(args[1], "reconcile"))) return TRUE;
     if (argc < 3 || !g_uuid_string_is_valid(args[2])) return FALSE;
-    if (g_str_equal(args[1], "reconnect")) return argc == 3;
+    if (g_str_equal(args[1], "reconnect") && argc == 3) return TRUE;
+    if (argc >= 4 && strlen(args[3]) == 64 && g_regex_match_simple("^[0-9a-f]{64}$", args[3], 0, 0)) {
+        if (argc == 4) return g_str_equal(args[1], "connect") || g_str_equal(args[1], "reconnect");
+        static const gchar *const flags[] = {"true", "false", "keep", NULL};
+        static const gchar *const macs[] = {"stable", "permanent", "keep", NULL};
+        return argc == 7 && g_str_equal(args[1], "save") && one_of(args[4], flags) &&
+            one_of(args[5], flags) && one_of(args[6], macs) &&
+            !(g_str_equal(args[4], "keep") && g_str_equal(args[5], "keep") && g_str_equal(args[6], "keep"));
+    }
     if (argc != 5 || !g_str_equal(args[1], "set")) return FALSE;
     if (g_str_equal(args[3], "mac"))
         return g_str_equal(args[4], "stable") || g_str_equal(args[4], "permanent");

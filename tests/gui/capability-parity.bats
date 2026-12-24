@@ -193,6 +193,12 @@ test::reject_privileged() {
     test::privileged_parity connections set "$uuid" mac stable
     test::privileged_parity connections set "$uuid" mac permanent
     test::privileged_parity connections reconnect "$uuid"
+    local token
+    token=$(printf '%064d' 7)
+    test::privileged_parity connections connect "$uuid" "$token"
+    test::privileged_parity connections reconnect "$uuid" "$token"
+    test::privileged_parity connections save "$uuid" "$token" false keep stable
+    test::privileged_parity access allow home 443 tcp 192.0.2.0/24 "wlan0@$uuid" 15
     for topic in disk_encryption containers forwarding network; do
         test::privileged_parity diagnostics show "$topic"
     done
@@ -236,6 +242,10 @@ test::reject_privileged() {
     test::reject_privileged access allow home 443 tcp 1.2.3.999/24 any 0
     test::reject_privileged access allow home 443 tcp any 'wlan0;id' 0
     test::reject_privileged access allow home 443 tcp any any 10081
+    test::reject_privileged connections save "$uuid" stale false keep stable
+    test::reject_privileged connections save "$uuid" "$(printf '%064d' 1)" keep keep keep
+    test::reject_privileged connections connect "$uuid" short
+    test::reject_privileged access allow home 443 tcp 192.0.2.0/24 'wlan0@not-a-uuid' 15
     test::reject_privileged connections set "$uuid" discovery yes
     test::reject_privileged connections set "$uuid" mac true
     test::reject_privileged connections reconnect "\$(nmcli)"
