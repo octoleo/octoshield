@@ -17,10 +17,12 @@ profile_firewall::defaults() {
         profile_firewall::_failure 'The UFW defaults file is missing or unsafe.'
         return 1
     }
-    awk -F= '
+    awk -F= -v mode="${2-}" '
       /^[[:space:]]*(IPV6|DEFAULT_INPUT_POLICY|DEFAULT_OUTPUT_POLICY|DEFAULT_FORWARD_POLICY)[[:space:]]*=/ {
         key=$1; gsub(/[[:space:]]/, "", key)
         expected=(key=="IPV6" ? "yes" : (key=="DEFAULT_OUTPUT_POLICY" ? "ACCEPT" : "DROP"))
+        if (mode=="review" && key!="DEFAULT_OUTPUT_POLICY")
+          expected=(key=="IPV6" ? "(yes|no)" : "(ACCEPT|DROP|REJECT)")
         value=$0; sub(/^[^=]*=/, "", value)
         expression="^[[:space:]]*(" expected "|\"" expected "\"|\047" expected "\047)[[:space:]]*(#.*)?$"
         if (++seen[key] != 1 || value !~ expression) invalid=1
@@ -28,7 +30,11 @@ profile_firewall::defaults() {
       END { exit (invalid || seen["IPV6"]!=1 || seen["DEFAULT_INPUT_POLICY"]!=1 ||
         seen["DEFAULT_OUTPUT_POLICY"]!=1 || seen["DEFAULT_FORWARD_POLICY"]!=1) }
     ' "$file" || {
-        profile_firewall::_failure 'UFW must configure IPv6, DROP for incoming and forwarded traffic, and ACCEPT for outgoing traffic.'
+        if [[ ${2-} == review ]]; then
+            profile_firewall::_failure 'Review the UFW defaults. An outgoing restriction or unrecognized policy cannot be replaced safely.'
+        else
+            profile_firewall::_failure 'UFW must configure IPv6, DROP for incoming and forwarded traffic, and ACCEPT for outgoing traffic.'
+        fi
         return 1
     }
 }

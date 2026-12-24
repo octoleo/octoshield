@@ -48,7 +48,7 @@ office::service() {
     local -a units=()
     core::require_root || return 1
     [[ $# -eq 1 ]] && office::valid_service "$1" || return 1
-    core::confirm "Unmask and start $1? Firewall exceptions must be configured separately." || return 1
+    core::confirm "Unmask $1 and its related units, then enable and start $1? Firewall exceptions must be configured separately." || return 1
     case "$1" in
         ssh.service) units=(ssh.service ssh.socket) ;;
         avahi-daemon.service) units=(avahi-daemon.service avahi-daemon.socket) ;;

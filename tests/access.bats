@@ -114,7 +114,6 @@ setup() {
             printf '{"state":"partial","summary":"Native rules differ from the selected policy."}\n'
         fi
     }
-    ufw() { printf 'Existing UFW rule for TCP 9000\n'; }
     profiles::_save "$(profiles::_defaults)"
     profiles::_result firewall applied 'Test policy' home
     profile_controls::apply firewall home
@@ -247,15 +246,14 @@ setup() {
     [ "$status" -eq 1 ]
 }
 
-@test 'first adoption previews native exceptions before consent and keeps cancellation read-only' {
+@test 'first adoption runs firewall preflight before consent and keeps cancellation read-only' {
     profiles::_save "$(profiles::_defaults)"
     rm -f "$SAVED"
     before=$(profiles::state)
     CONFIRM=no
     run access::dispatch allow home 80,443 tcp 192.168.1.0/24 eth0 0
     [ "$status" -ne 0 ]
-    [[ $output == *'Existing UFW rule for TCP 9000'* ]]
-    [[ $output == *'replaces its current UFW exceptions'* ]]
+    [ "$(head -n2 "$CALLS")" = $'preflight firewall home\nconfirm' ]
     [ "$(profiles::state)" = "$before" ]
     run grep -q '^apply ' "$CALLS"
     [ "$status" -eq 1 ]
@@ -591,6 +589,92 @@ access_reconcile_fixture() {
     [ "$status" -eq 5 ]
     [[ $output == *'Closure unconfirmed'* ]]
     profiles::state | jq -e '.results.firewall.status=="failed"'
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
+}
+
+# Two saved networks can reuse the same private subnet on the same device.
+mock_lan() {
+    selected=11111111-1111-1111-1111-111111111111
+    other=22222222-2222-2222-2222-222222222222
+    active_lan="$selected"
+    connections::_active() { printf '%s:wlan0\n%s:eth0\n' "$active_lan" "$other"; }
+    connections::_connection() {
+        grep -Fxq "$1:wlan0" <<<"$2" || return 1
+        jq -cn --arg uuid "$1" '{uuid:$uuid,interface:"wlan0",active:true,active_known:true,
+          lan_candidate:true,subnets:["192.168.1.0/24"]}'
+    }
+}
+
+@test 'LAN grants recheck active UUID, exact subnet and interface without changing saved scope' {
+    mock_lan
+    run access::validate allow home 80 tcp 192.168.1.0/24 wlan0@bogus 60
+    [ "$status" -ne 0 ]
+    run access::dispatch allow home 80 tcp 192.168.0.0/16 "wlan0@$selected" 60
+    [ "$status" -ne 0 ]
+    run access::dispatch allow home 80 tcp 192.168.1.0/24 "eth0@$selected" 60
+    [ "$status" -ne 0 ]
+    run access::dispatch allow home 80 tcp 192.168.1.0/24 "wlan0@$selected" 60
+    [ "$status" -eq 0 ]
+    jq -e '.rules[0].interface=="wlan0" and .rules[0].expires_at==5600' "$LIVE"
+    [ "$(grep -c '^confirm' "$CALLS")" -eq 1 ]
+    access::list | jq -e '.checked_at==2000 and .rules[0].interface=="wlan0"'
+}
+
+@test 'LAN changes during review and application cannot silently retarget a grant' {
+    mock_lan
+    before=$(profiles::state)
+    core::confirm() { active_lan="$other"; }
+    run access::dispatch allow home 80 tcp 192.168.1.0/24 "wlan0@$selected" 60
+    [ "$status" -ne 0 ]
+    [[ $output == *'selected connection'* ]]
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
+    [ "$(profiles::state)" = "$before" ]
+    core::confirm() { :; }
+    profile_controls::verify() {
+        touch "$BATS_TEST_TMPDIR/switched"
+        printf '{"state":"active"}\n'
+    }
+    connections::_active() {
+        if [[ -e $BATS_TEST_TMPDIR/switched ]]; then active_lan="$other"; fi
+        printf '%s:wlan0\n' "$active_lan"
+    }
+    run access::dispatch allow home 80 tcp 192.168.1.0/24 "wlan0@$selected" 60
+    [ "$status" -ne 0 ]
+    [[ $output == *'previous firewall policy was restored'* ]]
+    [ "$(profiles::state)" = "$before" ]
+    jq -e '.rules==[]' "$LIVE"
+}
+
+@test 'a pending operation stays pending when a verified permission is withdrawn' {
+    access::dispatch allow home 22 tcp any any 0
+    identifier=$(jq -r '.rules[0].group' "$LIVE")
+    profiles::_result firewall pending 'Pending review'
+    access::list | jq -e '(.ready|not) and .rules[0].state=="active"'
+    : >"$CALLS"
+    access::dispatch revoke home "$identifier"
+    profiles::state | jq -e '.results.firewall.status=="pending"'
+    jq -e '.rules==[]' "$LIVE"
+    run grep -q '^apply ' "$CALLS"
+    [ "$status" -eq 1 ]
+}
+
+@test 'revoking a permanent grant never reopens timed permissions ended by a native reload' {
+    access::dispatch allow home 22 tcp any any 0
+    identifier=$(jq -r '.rules[0].group' "$LIVE")
+    access::dispatch allow home 80,443 tcp 192.0.2.0/24 eth0 60
+    : >"$CALLS"
+    profile_controls::_permanent_rules() {
+        test_withdraw "$2" "$3" || return 1
+        jq -c '.rules|=map(select(.expires_at==0))' "$LIVE" >"$LIVE.next" && mv "$LIVE.next" "$LIVE"
+    }
+    run access::dispatch revoke home "$identifier"
+    [ "$status" -eq 0 ]
+    [[ $output == *'ended early'* ]]
+    jq -e '.rules==[]' "$LIVE"
+    jq -e '.policy.rules==[]' "$SAVED"
+    access::list | jq -e '(.ready|not) and .rules[0].state=="pending" and .rules[0].ports=="80,443" and .rules[0].expires_at==5600'
     run grep -q '^apply ' "$CALLS"
     [ "$status" -eq 1 ]
 }
