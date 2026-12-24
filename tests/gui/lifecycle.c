@@ -285,7 +285,7 @@ static void test_suspend_invalidates_queued_replies(Fixture *fixture, gconstpoin
     fixture->operation.request_id = 7;
     fixture->operation.data_output = g_string_new("private result");
     app->alert_topic = "firewall";
-    g_strlcpy(app->alert_token, "queued-review", sizeof app->alert_token);
+    app->alert_targets = g_strsplit("first-review,second-review", ",", -1);
     app->pending_request = g_new0(Request, 1);
     g_queue_push_tail(&session.writes, g_strdup("queued answer"));
     receive(fixture, "{\"type\":\"log\",\"text\":\"private review\"}");
@@ -298,7 +298,7 @@ static void test_suspend_invalidates_queued_replies(Fixture *fixture, gconstpoin
     g_assert_null(app->pending_request);
     g_assert_true(g_queue_is_empty(&session.writes));
     g_assert_null(app->alert_topic);
-    g_assert_cmpstr(app->alert_token, ==, "");
+    g_assert_null(app->alert_targets);
     g_assert_null(app->confirmation);
     g_assert_true(fixture->operation.revoked);
     g_assert_cmpuint(fixture->operation.data_output->len, ==, 0);
