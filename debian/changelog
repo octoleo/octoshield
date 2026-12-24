@@ -1,3 +1,15 @@
+octoshield (1.4.0) unstable; urgency=medium
+
+  * Simplify profile editing and show which protections are active.
+    Keep USB approvals and network privacy choices in the selected profile.
+  * Link warnings to the affected setting and reduce repeated alerts when
+    containers restart without changing network exposure.
+  * Add disconnect cleanup for timed LAN sharing through NetworkManager.
+    Keep the kernel deadline and preserve unrelated firewall permissions.
+  * Align desktop and terminal reviews, activity and recovery actions.
+
+ -- OctoLeo <octoleo@users.noreply.github.com>  Thu, 24 Dec 2026 20:10:30 +0000
+
 octoshield (1.3.5) unstable; urgency=medium
 
   * Publish the Ubuntu 24.04 and 26.04 amd64 packages to the signed OctoLeo APT feed.

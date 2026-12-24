@@ -22,10 +22,7 @@ if [[ $# -eq 3 ]]; then
     [[ -f $baseline && $(dpkg-deb --field "$baseline" Package) == octoshield ]] || fail 'upgrade baseline must be an actual OctoShield package'
     baseline_version=$(dpkg-deb --field "$baseline" Version)
     [[ $baseline_version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail 'upgrade baseline is not a stable version'
-    # Development builds retain the current release number until publication.
-    if [[ $baseline_version != 1.3.5 || $destination_version != 1.3.5 ]]; then
-        dpkg --compare-versions "$destination_version" gt "$baseline_version" || fail 'upgrade destination is not newer than the supplied baseline'
-    fi
+    dpkg --compare-versions "$destination_version" gt "$baseline_version" || fail 'upgrade destination is not newer than the supplied baseline'
 fi
 if [[ $(dpkg-query -W -f='${Status}' octoshield 2>/dev/null || :) == 'install ok installed' ]]; then
     fail 'OctoShield is already installed; this does not appear to be a fresh disposable test system'
@@ -184,13 +181,6 @@ upgrade_with_observer_fixture() {
 export DEBIAN_FRONTEND=noninteractive
 apt-get install --yes --no-install-recommends "$baseline"
 [[ $(dpkg-query -W -f='${Version}' octoshield) == "$(dpkg-deb --field "$baseline" Version)" ]] || fail 'baseline version was not installed'
-if [[ ${baseline_version:-} == 1.3.5 && $destination_version == 1.3.5 ]]; then
-    # Version alone cannot distinguish a replacement from a no-op.
-    dpkg-deb --control "$archive" "$observer_fixture/candidate"
-    if cmp -s "$observer_fixture/candidate/md5sums" /var/lib/dpkg/info/octoshield.md5sums; then
-        fail 'same-version test requires a distinct candidate payload'
-    fi
-fi
 /usr/bin/octoshield --help >/dev/null
 /usr/bin/octoshield --version
 [[ -x /usr/bin/octoshield-gtk && -x /usr/libexec/octoshield-helper ]] || fail 'desktop executable or fixed privileged helper is missing'
@@ -291,10 +281,9 @@ elif [[ ${baseline_version:-} == 1.2.1 ]]; then
     [[ $(grep -Fxc 'stop octoshield-status.service' "$PACKAGE_LIFECYCLE_OBSERVER_LOG") == 1 ]] || fail 'the corrected baseline did not complete a single observer shutdown during upgrade'
     printf 'PASS: published %s upgrades normally with an active shared-lock observer.\n' "$baseline_version"
 fi
-[[ $(dpkg-query -W -f='${Version}' octoshield) == "$(dpkg-deb --field "$archive" Version)" ]] || fail 'new version was not installed'
-if [[ -d $observer_fixture/candidate ]]; then
-    cmp -s "$observer_fixture/candidate/md5sums" /var/lib/dpkg/info/octoshield.md5sums || fail 'same-version replacement did not install the candidate payload'
-fi
+[[ $(dpkg-query -W -f='${Version}' octoshield) == "$destination_version" ]] || fail 'new version was not installed'
+dpkg-deb --control "$archive" "$observer_fixture/candidate"
+cmp -s "$observer_fixture/candidate/md5sums" /var/lib/dpkg/info/octoshield.md5sums || fail 'installed file manifest differs from the candidate package'
 /usr/bin/octoshield --help >/dev/null
 [[ ! -e /run/octoshield-package-maintenance ]] || fail 'upgrade did not release maintenance exclusion'
 [[ -x /usr/libexec/octoshield-session && $(stat -c '%u:%g:%a' /usr/libexec/octoshield-session) == 0:0:755 ]] || fail 'session broker is missing or has unsafe ownership/permissions'
