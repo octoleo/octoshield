@@ -60,6 +60,8 @@ static void fixture_teardown(Fixture *fixture, gconstpointer data)
     g_free(operation->title);
     g_free(operation->deferred_confirmation);
     g_free(operation->answer);
+    g_free(operation->failure_reason);
+    clear_activity(app);
     gtk_window_destroy(app->window);
     g_ptr_array_unref(app->operation_widgets);
 }
@@ -163,10 +165,29 @@ static void test_oversized_review_cannot_be_approved(Fixture *fixture,
     g_assert_false(adw_message_dialog_get_response_enabled(fixture->app.confirmation, "accept"));
 }
 
+static void test_changed_review_denied(Fixture *fixture, gconstpointer data)
+{
+    (void)data;
+    receive(fixture, "{\"type\":\"log\",\"text\":\"Reviewed settings\"}");
+    receive(fixture, "{\"type\":\"confirm\",\"id\":1,\"text\":\"Apply these settings?\"}");
+    AdwMessageDialog *dialog = fixture->app.confirmation;
+    g_assert_nonnull(dialog);
+    g_assert_true(adw_message_dialog_get_response_enabled(dialog, "accept"));
+    receive(fixture, "{\"type\":\"log\",\"text\":\"Additional change after review\"}");
+    g_assert_false(adw_message_dialog_get_response_enabled(dialog, "accept"));
+    /* Simulate a delayed activation bypassing the disabled button. */
+    confirmation_response(dialog, "accept", &fixture->app);
+    wait_for_answer(fixture);
+    GMemoryOutputStream *answers = G_MEMORY_OUTPUT_STREAM(fixture->operation.answers);
+    g_assert_cmpmem(g_memory_output_stream_get_data(answers), g_memory_output_stream_get_data_size(answers), "1 no\n", 5);
+    gtk_window_destroy(GTK_WINDOW(dialog));
+}
+
 static void test_session_stderr_is_not_structured_data(Fixture *fixture, gconstpointer data)
 {
     (void)data;
     Session session = {.app = &fixture->app, .ready = TRUE};
+    fixture->app.session = &session;
     session.line = g_byte_array_new();
     fixture->operation.session_operation = TRUE;
     fixture->operation.request_id = 7;
@@ -181,6 +202,7 @@ static void test_session_stderr_is_not_structured_data(Fixture *fixture, gconstp
     g_assert_cmpstr(fixture->operation.data_output->str, ==, "{\"devices\":[]}");
     g_string_free(fixture->operation.data_output, TRUE);
     fixture->operation.data_output = NULL;
+    fixture->app.session = NULL;
     fixture->operation.session_operation = FALSE;
     g_byte_array_unref(session.line);
 }
@@ -220,6 +242,51 @@ static void test_lock_dismisses_pending_confirmation(Fixture *fixture, gconstpoi
     g_assert_false(fixture->operation.answer_pending);
     fixture->app.session = NULL;
     fixture->operation.session_operation = FALSE;
+}
+
+static void test_suspend_invalidates_queued_replies(Fixture *fixture, gconstpointer data)
+{
+    (void)data;
+    App *app = &fixture->app;
+    Session session = {.app = app, .ready = TRUE, .input = fixture->operation.answers};
+    session.line = g_byte_array_new();
+    app->session = &session;
+    app->local_session_ready = TRUE;
+    LoginDiscovery old = {.app = app, .generation = app->login_generation};
+    g_assert_true(login_current(&old));
+    fixture->operation.session_operation = TRUE;
+    fixture->operation.request_id = 7;
+    fixture->operation.data_output = g_string_new("private result");
+    app->pending_request = g_new0(Request, 1);
+    g_queue_push_tail(&session.writes, g_strdup("queued answer"));
+    receive(fixture, "{\"type\":\"log\",\"text\":\"private review\"}");
+    receive(fixture, "{\"type\":\"confirm\",\"id\":1,\"text\":\"Apply?\"}");
+    g_assert_nonnull(app->confirmation);
+    g_autoptr(GVariant) sleeping = g_variant_ref_sink(g_variant_new("(b)", TRUE));
+    login_signal(NULL, NULL, NULL, NULL, "PrepareForSleep", sleeping, app);
+    g_assert_true(session.closed);
+    g_assert_false(app->local_session_ready);
+    g_assert_null(app->pending_request);
+    g_assert_true(g_queue_is_empty(&session.writes));
+    g_assert_null(app->confirmation);
+    g_assert_true(fixture->operation.revoked);
+    g_assert_cmpuint(fixture->operation.data_output->len, ==, 0);
+    g_assert_cmpuint(fixture->operation.review->len, ==, 0);
+    app->suspending = FALSE;
+    g_assert_false(login_current(&old));
+    const char *ready = "{\"type\":\"ready\"}";
+    g_byte_array_append(session.line, (const guint8 *)ready, strlen(ready));
+    session_event(&session);
+    g_assert_false(session.ready);
+    receive(fixture, "{\"type\":\"log\",\"text\":\"late review\"}");
+    receive(fixture, "{\"type\":\"confirm\",\"id\":2,\"text\":\"Late approval?\"}");
+    g_assert_null(app->confirmation);
+    g_assert_cmpint(gtk_text_buffer_get_char_count(app->log), ==, 0);
+    g_string_free(fixture->operation.data_output, TRUE);
+    fixture->operation.data_output = NULL;
+    app->session = NULL;
+    fixture->operation.session_operation = FALSE;
+    g_byte_array_unref(session.line);
 }
 
 static void test_close_cancels_only_pending_authentication(Fixture *fixture, gconstpointer data)
@@ -265,12 +332,16 @@ int main(int argc, char **argv)
                fixture_setup, test_stale_confirmation_denied, fixture_teardown);
     g_test_add("/ui-lifecycle/truncated-review-denied", Fixture, NULL,
                fixture_setup, test_oversized_review_cannot_be_approved, fixture_teardown);
+    g_test_add("/ui-lifecycle/changed-review-denied", Fixture, NULL,
+               fixture_setup, test_changed_review_denied, fixture_teardown);
     g_test_add("/ui-lifecycle/session-stderr-excluded-from-data", Fixture, NULL,
                fixture_setup, test_session_stderr_is_not_structured_data, fixture_teardown);
     g_test_add("/ui-lifecycle/session-correlation-revokes-authority", Fixture, NULL,
                fixture_setup, test_session_wrong_request_revokes_authority, fixture_teardown);
     g_test_add("/ui-lifecycle/lock-dismisses-pending-confirmation", Fixture, NULL,
                fixture_setup, test_lock_dismisses_pending_confirmation, fixture_teardown);
+    g_test_add("/ui-lifecycle/suspend-rejects-stale-replies", Fixture, NULL,
+               fixture_setup, test_suspend_invalidates_queued_replies, fixture_teardown);
     g_test_add("/ui-lifecycle/close-cancels-only-pending-authentication", Fixture, NULL,
                fixture_setup, test_close_cancels_only_pending_authentication, fixture_teardown);
     return g_test_run();

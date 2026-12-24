@@ -4,4 +4,9 @@
     <file>OctoShield-dark.png</file>
     <file>OctoShield-light.png</file>
   </gresource>
+  <gresource prefix="/io/vdm/OctoShield/ui">
+    <file>common.css</file>
+    <file>light.css</file>
+    <file>dark.css</file>
+  </gresource>
 </gresources>

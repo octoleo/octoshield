@@ -1,0 +1,44 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+window.shield-window, window.shield-dialog { background-color: @shield_bg; color: @shield_fg; }
+.shield-sidebar, .shield-sidebar list { background-color: @shield_side; color: @shield_fg; }
+.shield-sidebar list { padding: 0; }
+.shield-sidebar row { border-radius: 10px; padding: 10px 12px; min-height: 24px; }
+.shield-sidebar row:selected {
+  background-color: alpha(@shield_accent, .13);
+  color: @shield_accent;
+  box-shadow: inset 3px 0 @shield_accent;
+  font-weight: 600;
+}
+.shield-sidebar row:selected:dir(rtl) { box-shadow: inset -3px 0 @shield_accent; }
+.shield-sidebar button { padding: 8px 12px; }
+.shield-header { background-color: @shield_bg; border-bottom: 1px solid @shield_line; }
+.shield-window .boxed-list, .shield-card, .shield-progress {
+  background-color: @shield_panel;
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px @shield_line;
+}
+.shield-window .boxed-list > row + row { border-top-color: @shield_line; }
+.shield-card { padding: 14px; }
+.shield-window .boxed-list button { padding: 5px 8px; }
+.shield-window .dim-label, .shield-dialog .dim-label { opacity: .76; }
+.shield-window .title-1 { font-size: 1.85em; }
+.shield-window button.suggested-action, .shield-dialog button.suggested-action {
+  background-color: @shield_accent;
+  color: @shield_on_accent;
+}
+.shield-window .boxed-list button.suggested-action { background-color: alpha(@shield_accent,.12); color: @shield_accent; }
+.shield-window button.suggested-action:hover { background-image: image(alpha(currentColor,.10)); }
+.shield-window button.suggested-action:active { background-image: image(alpha(currentColor,.18)); }
+.shield-hero {
+  background-image: linear-gradient(110deg, @shield_start, @shield_end);
+  border: 1px solid alpha(@shield_accent,.25);
+  border-radius: 16px;
+  padding: 20px;
+}
+.shield-gate { background-image: radial-gradient(ellipse at 50% 40%, @shield_start, @shield_bg 72%); }
+.shield-gate button.suggested-action { min-width: 182px; min-height: 34px; }
+.shield-kicker { font-size: .86em; font-weight: 700; letter-spacing: 1px; color: @shield_accent; }
+.shield-progress { padding: 10px 14px; }
+.shield-progress spinner, .shield-hero image { color: @shield_accent; }
+.shield-tile { background-color: alpha(@shield_accent,.10); color: @shield_accent; border-radius: 10px; padding: 8px; }
+.shield-status { background-color: alpha(currentColor,.10); padding: 4px 8px; border-radius: 8px; font-size: .92em; font-weight: 600; }
