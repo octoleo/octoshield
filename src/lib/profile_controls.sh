@@ -177,14 +177,25 @@ profile_controls::_network_snapshot() {
     config=$(profile_controls::_network_config) || return 1
     jq -cn --argjson connections "$result" --argjson config "$config" '{connections:$connections,config:$config}'
 }
+# Keep the snapshot order stable. The first unit is required when enabling a
+# group. Other installed units are activation partners, except for nmbd.
+PROFILE_SERVICE_GROUPS='{
+    "ssh":["ssh.service","ssh.socket"],
+    "discovery":["avahi-daemon.service","avahi-daemon.socket"],
+    "printing":["cups.service","cups.socket","cups.path","cups-browsed.service"],
+    "bluetooth":["bluetooth.service"],
+    "samba":["smbd.service","nmbd.service"],
+    "remote_desktop":["gnome-remote-desktop.service"]
+}'
 profile_controls::_units() {
     case "$1" in
-        services) printf '%s\n' ssh.service ssh.socket avahi-daemon.service avahi-daemon.socket cups.service cups.socket cups.path cups-browsed.service bluetooth.service smbd.service nmbd.service gnome-remote-desktop.service ;;
+        services) jq -r '.[][]' <<<"$PROFILE_SERVICE_GROUPS" ;;
         monitor) printf '%s\n' octoshield-monitor.service ;;
     esac
 }
 profile_controls::_services_snapshot() {
-    local control=$1 unit load enabled active object result='[]'
+    local control=$1 units unit load enabled active object result='[]'
+    units=$(profile_controls::_units "$control") && [[ -n $units ]] || return 1
     while IFS= read -r unit; do
         load=$(systemctl show --property=LoadState --value "$unit") || return 1
         [[ $load != not-found ]] || continue
@@ -195,7 +206,7 @@ profile_controls::_services_snapshot() {
         case "$active" in active | inactive | failed) ;; *) return 1 ;; esac
         object=$(jq -cn --arg unit "$unit" --arg enabled "$enabled" --arg active "$active" '{unit:$unit,enabled:$enabled,active:$active}') || return 1
         result=$(jq -c --argjson item "$object" '.+[$item]' <<<"$result") || return 1
-    done < <(profile_controls::_units "$control")
+    done <<<"$units"
     jq -cn --argjson units "$result" '{units:$units}'
 }
 profile_controls::snapshot() {
@@ -381,7 +392,9 @@ profile_controls::preflight() {
             jq -r 'to_entries[] | "  " + ({"ssh":"SSH","remote_desktop":"System remote desktop","samba":"File sharing",
                 "discovery":"Local discovery","printing":"Printing","bluetooth":"Bluetooth"}[.key]) + " " +
                 (if .value=="baseline" then "restore original Ubuntu state" else .value end)' <<<"$config" >&2 || return 1
-            profile_controls::_required_services "$config" "$(profile_controls::_services_snapshot services)" || return 1
+            value=$(profile_controls::_services_snapshot services) || return 1
+            value=$(profile_controls::_service_checks "$value" "$config" '{}') || return 1
+            profile_controls::_required_services "$value" || return 1
             ;;
         monitor)
             if jq -e .enabled <<<"$config" >/dev/null; then core::log 'Enable system monitoring.'; else core::log 'Disable system monitoring.'; fi
@@ -496,49 +509,61 @@ profile_controls::_unit_restore() {
     esac
     if [[ $active == active ]]; then systemctl start "$unit"; else systemctl stop "$unit"; fi
 }
+# The preview, writer, verifier and private diagnostics all use this plan.
+# Without an assignment, inspect the same stopped/masked condition as status.
+profile_controls::_service_checks() {
+    jq -ce --argjson groups "$PROFILE_SERVICE_GROUPS" --argjson config "$2" --argjson saved "$3" '
+        INDEX(.units[]; .unit) as $now |
+        INDEX($saved.before.units[]?; .unit) as $before |
+        INDEX($saved.observed.units[]?; .unit) as $last |
+        [$groups | to_entries[] | .key as $group | .value[0] as $required | .value[] as $unit |
+         ($unit==$required or $unit=="nmbd.service") as $primary |
+         $config[$group] as $policy | $now[$unit] as $actual |
+         ($before[$unit]//{enabled:"disabled",active:"inactive"}) as $original |
+         ($unit==$required and $policy=="enabled" and $actual==null) as $missing |
+         ($saved.policy!=null and $saved.policy[$group]!=$policy) as $edited |
+         select($actual or $missing or $last[$unit] or ($edited and $unit==$required)) |
+         {unit:$unit,group:$group,primary:$primary,policy:$policy,actual:$actual,original:$original,
+          missing:$missing,edited:$edited,previous:$last[$unit],
+          changed:($saved.observed!=null and $last[$unit]!=$actual)} +
+         (if $missing then {expected:"installed, enabled and active",verified:false}
+          elif $actual==null then {expected:"absent or configured as requested",verified:true}
+          elif $config==null then {expected:"masked and inactive",verified:($actual.enabled=="masked" and $actual.active=="inactive")}
+          elif $policy=="disabled" then {expected:"masked and stopped",verified:($actual.enabled=="masked" and $actual.active!="active")}
+          elif $policy=="enabled" and $primary then {expected:"enabled and active",verified:($actual.enabled=="enabled" and $actual.active=="active")}
+          elif $policy=="enabled" then {expected:"unmasked",verified:($actual.enabled!="masked" and $actual.enabled!="masked-runtime")}
+          elif $policy=="baseline" then {expected:($original.enabled+", "+$original.active),verified:($actual.enabled==$original.enabled and $actual.active==$original.active)}
+          else error("Invalid service policy") end)]' <<<"$1"
+}
+profile_controls::_required_services() {
+    local missing
+    missing=$(jq -r '[.[]|select(.missing)|.group][0]//empty' <<<"$1") || return 1
+    [[ -z $missing ]] || {
+        core::die "Cannot enable $missing: its primary service is not installed."
+        return 1
+    }
+}
 profile_controls::_services_apply() {
-    local profile=$1 config baseline snapshot unit policy enabled active group
+    local profile=$1 config baseline snapshot checks plan unit policy primary enabled active
     config=$(profiles::get "$profile" services) || return 1
     baseline=$(profile_controls::_read services) || return 1
     snapshot=$(profile_controls::_services_snapshot services) || return 1
-    profile_controls::_required_services "$config" "$snapshot" || return 1
+    checks=$(profile_controls::_service_checks "$snapshot" "$config" "$baseline") || return 1
+    profile_controls::_required_services "$checks" || return 1
+    plan=$(jq -r '.[]|select(.actual)|[.unit,.policy,.primary,.original.enabled,.original.active]|@tsv' <<<"$checks") || return 1
+    [[ -n $plan ]] || return 0
     # Socket/path dependencies must be unmasked before any primary is started.
-    while IFS= read -r unit; do
-        case "$unit" in cups*) group=printing ;; bluetooth*) group=bluetooth ;; ssh.*) group=ssh ;; avahi-*) group=discovery ;;
-        smbd.* | nmbd.*) group=samba ;;
-        gnome-remote-desktop.*) group=remote_desktop ;; *) continue ;; esac
-        policy=$(jq -r --arg key "$group" '.[$key]' <<<"$config") || return 1
+    while IFS=$'\t' read -r unit policy _; do
         [[ $policy == disabled ]] || systemctl unmask "$unit" || return 1
-    done < <(jq -r '.units[].unit' <<<"$snapshot")
-    while IFS= read -r unit; do
-        [[ -n $unit ]] || continue
-        case "$unit" in
-            cups*) group=printing ;;
-            bluetooth*) group=bluetooth ;;
-            ssh.*) group=ssh ;;
-            avahi-*) group=discovery ;;
-            smbd.* | nmbd.*) group=samba ;;
-            gnome-remote-desktop.*) group=remote_desktop ;;
-            *) group= ;;
-        esac
-        policy=disabled
-        [[ -z $group ]] || policy=$(jq -r --arg key "$group" '.[$key]' <<<"$config") || return 1
+    done <<<"$plan"
+    while IFS=$'\t' read -r unit policy primary enabled active; do
         case "$policy" in
             disabled) systemctl mask --now "$unit" || return 1 ;;
-            enabled)
-                systemctl unmask "$unit" || return 1
-                # Start the primary service, unmasking its socket/path partners;
-                # do not broadly enable every activation unit or sharing daemon.
-                case "$unit" in cups.service | bluetooth.service | ssh.service | avahi-daemon.service | smbd.service | nmbd.service | gnome-remote-desktop.service) systemctl enable --now "$unit" || return 1 ;; esac
-                ;;
-            baseline)
-                enabled=$(jq -r --arg unit "$unit" '[.before.units[]|select(.unit==$unit)|.enabled][0]//"disabled"' <<<"$baseline") || return 1
-                active=$(jq -r --arg unit "$unit" '[.before.units[]|select(.unit==$unit)|.active][0]//"inactive"' <<<"$baseline") || return 1
-                profile_controls::_unit_restore "$unit" "$enabled" "$active" || return 1
-                ;;
+            enabled) [[ $primary != true ]] || systemctl enable --now "$unit" || return 1 ;;
+            baseline) profile_controls::_unit_restore "$unit" "$enabled" "$active" || return 1 ;;
             *) return 1 ;;
         esac
-    done < <(jq -r '.units[].unit' <<<"$snapshot")
+    done <<<"$plan"
 }
 profile_controls::apply() {
     local control=$1 profile=$2 success=0 value current
@@ -873,7 +898,7 @@ profile_controls::verify() {
 # A successful command is not proof of the requested state. Compare observed
 # native settings to desired policy in addition to detecting later drift.
 profile_controls::_satisfies() {
-    local control=$1 profile=$2 current=$3 config baseline unit group policy enabled active original actual
+    local control=$1 profile=$2 current=$3 config baseline policy
     config=$(profiles::get "$profile" "$control") || return 1
     baseline=$(profile_controls::_read "$control") || return 1
     case "$control" in
@@ -888,27 +913,8 @@ profile_controls::_satisfies() {
             jq -e --argjson policy "$policy" 'all(.connections[]; .==(.+$policy[.uuid]))' <<<"$current" >/dev/null
             ;;
         services)
-            profile_controls::_required_services "$config" "$current" || return 1
-            while IFS=$'\t' read -r unit enabled active; do
-                case "$unit" in cups*) group=printing ;; bluetooth*) group=bluetooth ;; ssh.*) group=ssh ;; avahi-*) group=discovery ;;
-                smbd.* | nmbd.*) group=samba ;;
-                gnome-remote-desktop.*) group=remote_desktop ;; *) group= ;; esac
-                policy=disabled
-                [[ -z $group ]] || policy=$(jq -r --arg group "$group" '.[$group]' <<<"$config") || return 1
-                case "$policy" in
-                    disabled) [[ $enabled == masked && $active != active ]] || return 1 ;;
-                    enabled)
-                        [[ $enabled != masked && $enabled != masked-runtime ]] || return 1
-                        case "$unit" in cups.service | bluetooth.service | ssh.service | avahi-daemon.service | smbd.service | nmbd.service | gnome-remote-desktop.service) [[ $active == active && $enabled == enabled ]] || return 1 ;; esac
-                        ;;
-                    baseline)
-                        original=$(jq -c --arg unit "$unit" '[.before.units[]|select(.unit==$unit)|{enabled,active}][0]//{enabled:"disabled",active:"inactive"}' <<<"$baseline") || return 1
-                        actual=$(jq -cn --arg enabled "$enabled" --arg active "$active" '{enabled:$enabled,active:$active}') || return 1
-                        [[ $original == "$actual" ]] || return 1
-                        ;;
-                    *) return 1 ;;
-                esac
-            done < <(jq -r '.units[]|[.unit,.enabled,.active]|@tsv' <<<"$current")
+            policy=$(profile_controls::_service_checks "$current" "$config" "$baseline") || return 1
+            jq -e 'all(.[]; .verified)' <<<"$policy" >/dev/null
             ;;
         *) return 1 ;;
     esac
@@ -1119,16 +1125,4 @@ profile_controls::firewall_observe() {
         summary="Live UFW host-input permissions and default policies match $profile. Container forwarding is inspected separately."
     fi
     jq -cn --arg state "$state" --arg summary "$summary" '{state:$state,summary:$summary}'
-}
-
-profile_controls::_required_services() {
-    local config=$1 current=$2 group unit
-    for group in printing bluetooth ssh discovery samba remote_desktop; do
-        [[ $(jq -r --arg group "$group" '.[$group]' <<<"$config") == enabled ]] || continue
-        case "$group" in printing) unit=cups.service ;; bluetooth) unit=bluetooth.service ;; ssh) unit=ssh.service ;; discovery) unit=avahi-daemon.service ;; samba) unit=smbd.service ;; remote_desktop) unit=gnome-remote-desktop.service ;; esac
-        jq -e --arg unit "$unit" 'any(.units[];.unit==$unit)' <<<"$current" >/dev/null || {
-            core::die "Cannot enable $group: its primary service is not installed."
-            return 1
-        }
-    done
 }

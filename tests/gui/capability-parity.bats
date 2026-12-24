@@ -198,6 +198,7 @@ test::reject_privileged() {
 @test "connection controls and detail topics have compiled frontend helper CLI parity" {
     local uuid=11111111-2222-3333-4444-555555555555 topic
     test::privileged_parity connections list
+    test::privileged_parity connections list "$uuid"
     test::privileged_parity connections set "$uuid" autoconnect true
     test::privileged_parity connections set "$uuid" discovery false
     test::privileged_parity connections set "$uuid" mac stable
@@ -212,8 +213,9 @@ test::reject_privileged() {
     test::privileged_parity connections save "$uuid" "$token" accept restore restore
     test::privileged_parity access allow home 443 tcp 192.0.2.0/24 "wlan0@$uuid" 15
     test::privileged_parity diagnostics show containers 0 "$token"
+    test::privileged_parity diagnostics show services 0 "$token"
     test::privileged_parity diagnostics show containers 20
-    for topic in disk_encryption containers forwarding network secure_boot thunderbolt; do
+    for topic in disk_encryption containers forwarding network secure_boot thunderbolt services; do
         test::privileged_parity diagnostics show "$topic"
     done
 }
@@ -258,6 +260,8 @@ test::reject_privileged() {
     test::reject_privileged access allow home 443 tcp any any 10081
     test::reject_privileged connections save "$uuid" stale false keep stable
     test::reject_privileged connections save "$uuid" "$(printf '%064d' 1)" keep keep keep
+    test::reject_privileged connections list invalid
+    test::reject_privileged connections list "$uuid" "$uuid"
     test::reject_privileged connections connect "$uuid" short
     test::reject_privileged access allow home 443 tcp 192.0.2.0/24 'wlan0@not-a-uuid' 15
     test::reject_privileged connections set "$uuid" discovery yes
@@ -268,6 +272,8 @@ test::reject_privileged() {
     test::reject_privileged diagnostics show containers 10000
     test::reject_privileged diagnostics show containers 00
     test::reject_privileged diagnostics show containers 0 invalid
+    test::reject_privileged diagnostics show services 0 ssh.service
+    test::reject_privileged diagnostics show services 1 "$(printf '%064d' 1)"
     test::reject_privileged diagnostics show network 0 "$(printf '%064d' 1)"
     test::reject_privileged diagnostics show containers 1 "$(printf '%064d' 1)"
 }

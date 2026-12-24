@@ -118,12 +118,16 @@ static void fixture_text_event(const char *type, gint64 request, const char *tex
     puts(line);
 }
 
-static int refresh_session_fixture(void)
+#define OFFLINE_UUID "22222222-2222-2222-2222-222222222222"
+#define OFFLINE_TOKEN "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+static int refresh_session_fixture(gboolean privacy)
 {
     fputs("{\"type\":\"ready\"}\n", stdout); fflush(stdout);
     char line[8192];
     guint count = 0;
     gboolean saved = FALSE;
+    guint privacy_pages = 0;
     while (fgets(line, sizeof(line), stdin) != NULL) {
         g_autoptr(JsonParser) parser = json_parser_new();
         if (!json_parser_load_from_data(parser, line, -1, NULL)) return 70;
@@ -142,7 +146,33 @@ static int refresh_session_fixture(void)
         count++;
         g_usleep(60000); /* Navigate while a genuine asynchronous read is in flight. */
         gboolean success = TRUE;
-        if (g_str_equal(kind, "connections") && g_str_equal(command, "list")) {
+        if (privacy && g_str_equal(kind, "connections") && g_str_equal(command, "save")) {
+            const char *expected[] = {"connections", "save", OFFLINE_UUID, OFFLINE_TOKEN, "keep", "restore", "keep"};
+            if (json_array_get_length(args) != G_N_ELEMENTS(expected)) return 80;
+            for (guint i = 0; i < G_N_ELEMENTS(expected); i++)
+                if (g_strcmp0(json_array_get_string_element(args, i), expected[i])) return 81;
+            saved = TRUE;
+        } else if (privacy && g_str_equal(kind, "connections") && g_str_equal(command, "list")) {
+            if (json_array_get_length(args) == 2) {
+                privacy_pages++;
+                fixture_text_event("data", id, "{\"kind\":\"connections\",\"incomplete\":true,\"next_cursor\":\"" OFFLINE_UUID "\","
+                    "\"connections\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"Wired\",\"active\":true,"
+                    "\"runtime\":{\"state\":\"unknown\",\"summary\":\"Resolver unavailable\"}}]}");
+            } else if (privacy_pages >= 3) {
+                fixture_text_event("data", id, "{\"kind\":\"connections\",\"cursor\":\"" OFFLINE_UUID "\","
+                    "\"connections\":[{\"uuid\":\"33333333-3333-3333-3333-333333333333\",\"name\":\"Other\",\"active\":true}],"
+                    "\"findings\":[{\"uuid\":\"" OFFLINE_UUID "\",\"field\":\"removed\",\"expected\":\"Present\",\"saved\":\"Absent\"}]}");
+            } else {
+                if (json_array_get_length(args) != 3 || g_strcmp0(json_array_get_string_element(args, 2), OFFLINE_UUID)) return 82;
+                g_autofree gchar *page = g_strdup_printf("{\"kind\":\"connections\",\"profile\":\"office\",\"cursor\":\"" OFFLINE_UUID "\","
+                    "\"connections\":[{\"uuid\":\"" OFFLINE_UUID "\",\"name\":\"Workshop\",\"type\":\"ethernet\",\"active\":false,"
+                    "\"runtime\":{\"state\":\"inactive\",\"summary\":\"Saved settings will be used on the next connection.\"},"
+                    "\"autoconnect\":\"no\",\"token\":\"" OFFLINE_TOKEN "\",\"mdns\":\"%s\",\"llmnr\":\"%s\",\"expected\":{\"autoconnect\":\"no\",\"mdns\":\"0\",\"llmnr\":\"0\"}}],"
+                    "\"findings\":[%s]}", saved ? "0" : "2", saved ? "0" : "2", saved ? "" :
+                    "{\"uuid\":\"" OFFLINE_UUID "\",\"field\":\"discovery\",\"expected\":\"Off\",\"saved\":\"On\"}");
+                fixture_text_event("data", id, page);
+            }
+        } else if (g_str_equal(kind, "connections") && g_str_equal(command, "list")) {
             fixture_text_event("data", id, count == 5 ? "{invalid" : "{\"kind\":\"connections\",\"connections\":[]}");
         } else if (g_str_equal(kind, "access") && g_str_equal(command, "list")) {
             const char *profile = json_array_get_length(args) > 2 ? json_array_get_string_element(args, 2) : "office";
@@ -152,6 +182,27 @@ static int refresh_session_fixture(void)
             g_autoptr(JsonGenerator) generator = json_generator_new();
             json_generator_set_root(generator, node);
             g_autofree gchar *json = json_generator_to_data(generator, NULL);
+            fixture_text_event("data", id, json);
+        } else if (g_str_equal(kind, "diagnostics") && g_str_equal(command, "show") &&
+                   g_str_equal(json_array_get_string_element(args, 2), "containers")) {
+            if (json_array_get_length(args) != 5 || g_strcmp0(json_array_get_string_element(args, 4),
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) return 76;
+            fixture_text_event("data", id, count == 1 ?
+                "{\"kind\":\"diagnostics\",\"topic\":\"containers\",\"title\":\"Selected service\",\"findings\":[{\"title\":\"demo / web\",\"state\":\"partial\",\"detail\":\"Published beyond localhost\"}]}" :
+                "{\"kind\":\"diagnostics\",\"topic\":\"containers\",\"title\":\"Selected service\",\"summary\":\"Service has disappeared\",\"findings\":[]}");
+        } else if (g_str_equal(kind, "diagnostics") && g_str_equal(command, "show") &&
+                   g_str_equal(json_array_get_string_element(args, 2), "services")) {
+            const char *token = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+            gboolean targeted = json_array_get_length(args) == 5;
+            if (targeted && g_strcmp0(json_array_get_string_element(args, 4), token)) return 77;
+            gboolean fixed = targeted && count >= 3;
+            g_autofree gchar *json = g_strdup_printf("{\"kind\":\"diagnostics\",\"topic\":\"services\","
+                "\"title\":\"System sharing services\",\"summary\":\"Checking system services assigned to office. Starting a service does not open firewall access.\","
+                "\"findings\":[{\"title\":\"cups.service\",\"state\":\"%s\",\"service_token\":\"%s\","
+                "\"detail\":\"Expected masked and stopped. Observed %s.\",\"action\":\"%s\"}%s]}",
+                fixed ? "active" : "partial", token, fixed ? "masked, inactive" : "enabled, active",
+                fixed ? "No change is required for this unit." : "Review the external change with your administrator.",
+                targeted ? "" : ",{\"title\":\"ssh.service\",\"state\":\"active\"}");
             fixture_text_event("data", id, json);
         } else if (g_str_equal(kind, "profile") && g_str_equal(command, "create")) {
             if (g_strcmp0(json_array_get_string_element(args, 2), "travel") ||
@@ -184,7 +235,8 @@ static int refresh_session_fixture(void)
 
 static int fixture(const char *name)
 {
-    if (g_str_equal(name, "refresh-session")) return refresh_session_fixture();
+    if (g_str_equal(name, "refresh-session") || g_str_equal(name, "privacy-session"))
+        return refresh_session_fixture(g_str_equal(name, "privacy-session"));
     if (g_str_equal(name, "access-session")) {
         fputs("{\"type\":\"ready\"}\n", stdout); fflush(stdout);
         char line[8192];
@@ -390,13 +442,20 @@ static void test_window(void)
     save_widget_png(GTK_WIDGET(test_app.window), "build/ui-overview.png");
 }
 
-static gboolean widget_has_label_text(GtkWidget *widget, const char *text)
+static GtkWidget *widget_find_label(GtkWidget *widget, const char *text)
 {
     if (GTK_IS_LABEL(widget) && g_str_equal(gtk_label_get_text(GTK_LABEL(widget)), text))
-        return TRUE;
-    for (GtkWidget *child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
-        if (widget_has_label_text(child, text)) return TRUE;
-    return FALSE;
+        return widget;
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *label = widget_find_label(child, text);
+        if (label) return label;
+    }
+    return NULL;
+}
+
+static gboolean widget_has_label_text(GtkWidget *widget, const char *text)
+{
+    return widget_find_label(widget, text) != NULL;
 }
 
 static void test_group_text_escaping(void)
@@ -535,39 +594,6 @@ static void test_profile_catalog_selection(void)
     render_status(&test_app, NULL);
     g_assert_false(adw_message_dialog_get_response_enabled(test_app.preview, "review"));
     gtk_window_close(GTK_WINDOW(test_app.preview));
-}
-
-static void test_overview_service_warning(void)
-{
-    g_autoptr(JsonParser) parser = json_parser_new();
-    g_assert_true(json_parser_load_from_data(parser, "{\"checked_at\":123,\"profiles\":{\"active\":\"office\",\"assignments\":{\"services\":\"office\"}},"
-        "\"controls\":{\"services\":{\"state\":\"active\",\"disabled_by_profile\":true},\"monitor\":{\"state\":\"inactive\"}}}", -1, NULL));
-    JsonObject *root = json_node_get_object(json_parser_get_root(parser));
-    render_status(&test_app, root);
-    StatusRow *services = g_ptr_array_index(test_app.status_rows, 3);
-    StatusRow *monitor = g_ptr_array_index(test_app.status_rows, 4);
-    g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Disabled by profile");
-    g_assert_cmpstr(gtk_label_get_text(monitor->badge), ==, "Setup required");
-    g_assert_null(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
-    json_object_set_string_member(object_member(object_member(root, "controls"), "services"), "state", "partial");
-    render_status(&test_app, root);
-    g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Needs attention");
-    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
-    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-overview-warning.png");
-    review_status_clicked(services->review, &test_app);
-    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "protections");
-    gint64 deadline = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
-    while (gtk_stack_get_transition_running(test_app.pages) && g_get_monotonic_time() < deadline) {
-        g_main_context_iteration(NULL, FALSE);
-        g_usleep(1000);
-    }
-    GtkWidget *focus = gtk_window_get_focus(test_app.window);
-    while (focus != NULL && !GTK_IS_DROP_DOWN(focus)) focus = gtk_widget_get_parent(focus);
-    g_assert_nonnull(focus);
-    g_assert_cmpstr(g_object_get_data(G_OBJECT(focus), "assignment-control"), ==, "services");
-    g_assert_cmpstr(selected_profile(&test_app, GTK_DROP_DOWN(focus)), ==, "office");
-    g_assert_null(test_app.operation);
-    select_page(&test_app, "overview");
 }
 
 static void test_recovery_activity(void)
@@ -2015,9 +2041,9 @@ static void refresh_test_drain(void)
     g_assert_cmpuint(test_app.private_refresh_idle, ==, 0);
 }
 
-static Session *refresh_test_open(void)
+static Session *refresh_test_session(const char *fixture_name)
 {
-    const char *const argv[] = {test_executable, "--fixture", "refresh-session", NULL};
+    const char *const argv[] = {test_executable, "--fixture", fixture_name, NULL};
     g_autoptr(GError) error = NULL;
     Session *session = g_new0(Session, 1);
     session->app = &test_app;
@@ -2034,6 +2060,11 @@ static Session *refresh_test_open(void)
     while (!session->ready && g_get_monotonic_time() < deadline) { g_main_context_iteration(NULL, FALSE); g_usleep(1000); }
     g_assert_true(session->ready);
     return session;
+}
+
+static Session *refresh_test_open(void)
+{
+    return refresh_test_session("refresh-session");
 }
 
 static void refresh_test_close(void)
@@ -2144,6 +2175,86 @@ static void test_overview_requests_new_evidence(void)
     g_assert_cmpuint(session->next_request, ==, 1);
     g_assert_true(session->ready);
     refresh_test_close();
+}
+
+static void test_overview_service_warning(void)
+{
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser, "{\"checked_at\":123,\"profiles\":{\"active\":\"office\",\"assignments\":{\"services\":\"office\"}},"
+        "\"controls\":{\"services\":{\"state\":\"active\",\"disabled_by_profile\":true},\"monitor\":{\"state\":\"inactive\"}}}", -1, NULL));
+    JsonObject *root = json_node_get_object(json_parser_get_root(parser));
+    render_status(&test_app, root);
+    StatusRow *services = g_ptr_array_index(test_app.status_rows, 3);
+    StatusRow *monitor = g_ptr_array_index(test_app.status_rows, 4);
+    g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Disabled by profile");
+    g_assert_cmpstr(gtk_label_get_text(monitor->badge), ==, "Setup required");
+    g_assert_null(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
+    json_object_set_string_member(object_member(object_member(root, "controls"), "services"), "state", "partial");
+    render_status(&test_app, root);
+    g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Needs attention");
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
+    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-overview-warning.png");
+    refresh_test_open();
+    review_status_clicked(services->review, &test_app);
+    refresh_test_drain();
+    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "diagnostics");
+    wait_for_page();
+    GtkWidget *list = GTK_WIDGET(test_app.diagnostics_findings);
+    GtkWidget *row = gtk_widget_get_first_child(list);
+    g_assert_true(ADW_IS_EXPANDER_ROW(row));
+    g_assert_true(adw_expander_row_get_expanded(ADW_EXPANDER_ROW(row)));
+    g_assert_true(widget_has_label_text(row, "cups.service"));
+    g_assert_true(widget_has_label_text(row, "Expected masked and stopped. Observed enabled, active."));
+    g_assert_true(widget_has_label_text(row, "Review the external change with your administrator."));
+    g_assert_true(widget_has_label_text(list, "ssh.service"));
+    GtkWidget *focus = gtk_window_get_focus(test_app.window);
+    g_assert_nonnull(focus);
+    g_assert_true(focus == row || gtk_widget_is_ancestor(focus, row));
+
+    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-service-warning.png");
+    GtkWidget *recheck = widget_find_label(row, "Recheck this service");
+    g_assert_nonnull(recheck);
+    g_signal_emit_by_name(gtk_widget_get_ancestor(recheck, GTK_TYPE_BUTTON), "clicked");
+    refresh_test_drain();
+    g_assert_true(widget_has_label_text(list, "cups.service"));
+    g_assert_false(widget_has_label_text(list, "ssh.service"));
+    g_assert_true(widget_has_label_text(list, "Review this difference"));
+    refresh_clicked(test_app.access_inspect, &test_app);
+    refresh_test_drain();
+    g_assert_true(widget_has_label_text(list, "Expected masked and stopped. Observed masked, inactive."));
+    g_assert_true(widget_has_label_text(list, "No change is required for this unit."));
+    g_assert_false(widget_has_label_text(list, "Review this difference"));
+    g_assert_false(widget_has_label_text(list, "ssh.service"));
+
+    select_page(&test_app, "overview");
+    test_app.alert_topic = "services";
+    review_notification(&test_app);
+    refresh_test_drain();
+    g_assert_true(widget_has_label_text(list, "Review this difference"));
+    g_assert_true(widget_has_label_text(list, "ssh.service"));
+    refresh_test_close();
+    select_page(&test_app, "overview");
+}
+
+static void test_alert_rechecks_same_service(void)
+{
+    select_page(&test_app, "overview");
+    refresh_test_open();
+    test_app.alert_topic = "containers";
+    test_app.alert_targets = g_strsplit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ",", -1);
+    review_notification(&test_app);
+    refresh_test_drain();
+    GtkWidget *list = GTK_WIDGET(test_app.diagnostics_findings);
+    g_assert_true(widget_has_label_text(list, "demo / web"));
+    g_assert_true(adw_expander_row_get_expanded(ADW_EXPANDER_ROW(gtk_widget_get_first_child(list))));
+    refresh_clicked(test_app.access_inspect, &test_app);
+    refresh_test_drain();
+    g_assert_cmpstr(gtk_label_get_text(test_app.diagnostics_summary), ==, "Service has disappeared");
+    g_assert_false(widget_has_label_text(list, "demo / web"));
+    g_assert_true(widget_has_label_text(list, "Show all findings"));
+    g_assert_null(test_app.container_apply);
+    refresh_test_close();
+    g_assert_cmpstr(test_app.diagnostics_target, ==, "");
 }
 
 static void test_profile_copy_target(void)
@@ -2266,6 +2377,51 @@ static void settle_window(void)
         while (g_main_context_iteration(NULL, FALSE)) { }
         g_usleep(1000);
     }
+}
+
+static void test_privacy_review_pages(void)
+{
+    select_page(&test_app, "overview");
+    refresh_test_session("privacy-session");
+    StatusRow *network = g_ptr_array_index(test_app.status_rows, 2);
+    review_status_clicked(network->review, &test_app);
+    wait_for_page();
+    refresh_test_drain();
+    g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "privacy");
+    g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, OFFLINE_UUID);
+    GtkWidget *focus = gtk_window_get_focus(test_app.window);
+    g_assert_nonnull(focus);
+    g_assert_true(focus == GTK_WIDGET(test_app.privacy_discovery) ||
+        gtk_widget_is_ancestor(focus, GTK_WIDGET(test_app.privacy_discovery)));
+    g_assert_true(gtk_widget_get_visible(test_app.privacy_first));
+    g_assert_false(gtk_widget_get_visible(test_app.privacy_next));
+    save_widget_png(GTK_WIDGET(test_app.window), "build/ui-privacy-warning.png");
+    GtkWidget *restore = widget_find_label(GTK_WIDGET(test_app.privacy_findings), "Restore Off");
+    g_assert_nonnull(restore);
+    g_signal_emit_by_name(gtk_widget_get_ancestor(restore, GTK_TYPE_BUTTON), "clicked");
+    refresh_test_drain();
+    g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, OFFLINE_UUID);
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 1);
+    g_assert_null(gtk_widget_get_first_child(GTK_WIDGET(test_app.privacy_findings)));
+    g_signal_emit_by_name(test_app.privacy_first, "clicked");
+    refresh_test_drain();
+    g_assert_true(gtk_widget_get_visible(test_app.privacy_next));
+    g_assert_cmpstr(string_member(selected_connection(&test_app), "name", NULL), ==, "Wired");
+    g_signal_emit_by_name(test_app.privacy_next, "clicked");
+    refresh_test_drain();
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 1);
+    review_status_clicked(network->review, &test_app);
+    refresh_test_drain();
+    g_assert_null(selected_connection(&test_app));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.privacy_summary), "disappeared"));
+    g_assert_false(gtk_widget_get_sensitive(test_app.privacy_save));
+    connections_refresh_clicked(NULL, &test_app);
+    refresh_test_drain();
+    g_assert_null(selected_connection(&test_app));
+    refresh_test_close();
+    g_assert_cmpstr(test_app.privacy_cursor, ==, "");
+    g_assert_cmpstr(test_app.privacy_next_cursor, ==, "");
+    select_page(&test_app, "overview");
 }
 
 static void test_offline_privacy_draft(void)
@@ -2544,11 +2700,11 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/status/catalog-preserves-selection", test_profile_catalog_selection);
     g_test_add_func("/ui/status/overview-service-warning", test_overview_service_warning);
     g_test_add_func("/ui/status/device-and-update-models", test_data_models);
-    g_test_add_func("/ui/profiles/individual-fields", test_preference_fields);
     g_test_add_func("/ui/status/profile-choice-freshness", test_profile_choice_freshness);
     g_test_add_func("/ui/status/large-profile-and-device-records", test_large_data_records);
     g_test_add_func("/ui/status/overview-requests-new-evidence", test_overview_requests_new_evidence);
     g_test_add_func("/ui/privacy/offline-drift-preserved-draft", test_offline_privacy_draft);
+    g_test_add_func("/ui/privacy/review-pages", test_privacy_review_pages);
     g_test_add_func("/ui/access/guided-web-and-physical-networks", test_guided_access_and_connections);
     g_test_add_func("/ui/access/ambiguous-networks-and-unknown-privacy", test_ambiguous_network_and_privacy);
     g_test_add_func("/ui/access/changed-grants", test_network_review_groups);
@@ -2570,6 +2726,8 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/session/reuses-authenticated-transport", test_session_reuses_authenticated_transport);
     g_test_add_func("/ui/session/firewall-recovery-reuses-session-and-retains-failure", test_access_recovery_uses_session_and_retains_failure);
     /* Keep mutation toasts out of the synthetic inspection screenshots. */
+    g_test_add_func("/ui/refresh/alert-keeps-service", test_alert_rechecks_same_service);
+    g_test_add_func("/ui/profiles/individual-fields", test_preference_fields);
     g_test_add_func("/ui/profiles/profile-copy-target", test_profile_copy_target);
     g_test_add_func("/ui/process/success-drains-both-streams", test_success);
     g_test_add_func("/ui/process/exit-without-done-fails", test_missing_done);

@@ -529,3 +529,23 @@ SCRIPT
     [ "$status" -eq 2 ]
     [[ $output != *SYSTEM* ]]
 }
+
+@test 'connection menu follows a continuation and restores the exact offline field' {
+    local id=12345678-abcd-1234-5678-123456789abc identity
+    identity=$(printf '%064d' 5)
+    cli::system() {
+        case "$*" in
+            'connections list')
+                printf '{"profile":"office","connections":[],"next_cursor":"%s"}\n' "$id"
+                ;;
+            "connections list $id")
+                printf '{"profile":"office","cursor":"%s","connections":[{"name":"Workshop","uuid":"%s","token":"%s","type":"ethernet","active":false,"active_known":true,"runtime":{"summary":"Offline"}}],
+                    "findings":[{"uuid":"%s","field":"discovery","expected":"Off","saved":"On"}]}\n' "$id" "$id" "$identity" "$id"
+                ;;
+            *) printf 'SYSTEM %s\n' "$*" ;;
+        esac
+    }
+    run cli::connections_menu <<<$'2\n1\n1\n\nr'
+    [ "$status" -eq 0 ]
+    [[ $output == *"SYSTEM connections save $id $identity keep restore keep"* ]]
+}

@@ -8,7 +8,8 @@ CONNECTIONS_DEADLINE=0
 
 connections::validate() {
     case "${1-}" in
-        list | reconcile) [[ $# -eq 1 ]] ;;
+        list) [[ $# -eq 1 ]] || { [[ $# -eq 2 ]] && office::valid_uuid "$2"; } ;;
+        reconcile) [[ $# -eq 1 ]] ;;
         connect | reconnect)
             [[ ($# -eq 2 && $1 == reconnect) || ($# -eq 3 && $3 =~ ^[a-f0-9]{64}$) ]] && office::valid_uuid "$2"
             ;;
@@ -253,7 +254,10 @@ connections::_token() {
     profile_controls::_hash <<<"$identity"
 }
 
+# A cursor is the first UUID to include. Range comparisons use the same
+# ordering as jq, independent of the order NetworkManager returns.
 connections::list() {
+    local LC_ALL=C cursor=${1-} next=''
     local listing active uuid item candidate result='[]' count=0 incomplete=false profile bytes token policy=null
     local baseline previous current config=null findings='[]' defaults document
     document=$(profiles::_read) || return 1
@@ -265,23 +269,21 @@ connections::list() {
         core::die 'Saved connections could not be read. Check that NetworkManager is running.'
         return 1
     }
+    listing=$(LC_ALL=C sort -u <<<"$listing") || return 1
     active=$(connections::_active) || {
         active=unavailable
         incomplete=true
     }
     while IFS= read -r uuid; do
         [[ -n $uuid ]] || continue
-        if ((SECONDS >= CONNECTIONS_DEADLINE)); then
-            incomplete=true
-            break
-        fi
         office::valid_uuid "$uuid" || {
             incomplete=true
             continue
         }
+        [[ $uuid < $cursor ]] && continue
         count=$((count + 1))
-        if ((count > 128)); then
-            incomplete=true
+        if ((count > 128 || SECONDS >= CONNECTIONS_DEADLINE)); then
+            next=$uuid
             break
         fi
         if item=$(connections::_connection "$uuid" "$active"); then
@@ -289,14 +291,16 @@ connections::list() {
             candidate=$(jq -c --argjson item "$item" --arg token "$token" '.+[$item+{token:$token}]' <<<"$result") || return 1
             bytes=$(jq 'tojson|tojson|utf8bytelength' <<<"$candidate") || return 1
             if ((bytes > 40000)); then
-                incomplete=true
+                next=$uuid
                 break
             fi
             result=$candidate
         elif [[ $? != 2 ]]; then incomplete=true; fi
     done <<<"$listing"
     if [[ $baseline != null ]]; then
-        previous=$(jq -ce '.observed//.before' <<<"$baseline") || return 1
+        # Compare only this page. An entry on another page is not a removal.
+        previous=$(jq -ce --arg cursor "$cursor" --arg next "$next" '
+            (.observed//.before) | .connections |= map(select(.uuid >= $cursor and ($next=="" or .uuid < $next)))' <<<"$baseline") || return 1
         defaults=$(profile_controls::_network_config) || return 1
         current=$(jq -cn --argjson connections "$result" --argjson config "$defaults" --argjson incomplete "$incomplete" \
             '{connections:$connections,config:$config,incomplete:$incomplete}') || return 1
@@ -308,12 +312,22 @@ connections::list() {
             ($previous.connections|INDEX(.uuid)) as $old |
             map(.expected=(($old[.uuid]//{})+$policy[.uuid]))' <<<"$result") || return 1
     fi
+    # Keep all findings for one UUID together with its authenticated record.
     jq -cn --arg profile "$profile" --argjson connections "$result" --argjson incomplete "$incomplete" \
-        --argjson findings "$findings" --arg config "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" '
-        {kind:"connections",profile:$profile,connections:$connections,incomplete:$incomplete,findings:$findings,defaults_file:$config,
+        --arg cursor "$cursor" --arg next "$next" --argjson findings "$findings" \
+        --arg config "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" '
+        {kind:"connections",profile:$profile,connections:$connections,incomplete:$incomplete,
+         cursor:$cursor,next_cursor:$next,findings:$findings,defaults_file:$config,
          notice:"A network name or subnet does not prove trust. Discovery and incoming firewall access are separate controls."}
-        | until((tojson|tojson|utf8bytelength)<62000; .incomplete=true |
-            if (.findings|length)>0 then .findings|=.[0:-1] else .connections|=.[0:-1] end)'
+        | until((.findings|length)<=256 and (tojson|tojson|utf8bytelength)<62000;
+            ([.findings[].uuid,.connections[].uuid]|max) as $last
+            | if ($last//"") <= $cursor then error("Connection record exceeds the response limit") else . end
+            | .next_cursor=$last | .connections |= map(select(.uuid!=$last)) | .findings |= map(select(.uuid!=$last)))
+        | if .next_cursor!="" then
+            if .next_cursor <= $cursor then error("Connection inspection timed out")
+            else .incomplete=true | .findings |= map(select(.field!="shared")) end
+          else . end
+        | .findings |= sort_by(.field|IN("autoconnect","discovery","mac")|not)'
 }
 connections::verify_runtime() {
     local snapshot=$1 active uuid interface record runtime state checked=0 pending=0 unknown=0
@@ -602,7 +616,7 @@ connections::_activate() {
 connections::dispatch() {
     connections::validate "$@" || return 2
     case "$1" in
-        list) connections::list ;;
+        list) connections::list "${2-}" ;;
         reconcile) connections::reconcile ;;
         set) connections::set "${@:2}" ;;
         save) connections::_save "${@:2}" ;;

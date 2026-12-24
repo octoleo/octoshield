@@ -509,6 +509,9 @@ static void action_guided_access(void)
         reject_action(FALSE, g_strv_length((gchar **)valid[i]), valid[i]);
     }
     const gchar *token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const gchar *unit[] = {"diagnostics", "show", "services", "0", token, NULL};
+    assert_action(TRUE, unit);
+    reject_action(FALSE, 5, unit);
     const gchar *plan[] = {"containers", "plan", token, NULL};
     const gchar *localize[] = {"containers", "localize", token, token, NULL};
     assert_action(FALSE, plan);
@@ -570,6 +573,9 @@ static void action_guided_reject(void)
 
     const gchar *token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const gchar *bad_container[] = {"containers", "localize", token, "bad", NULL};
+    reject_action(FALSE, 4, bad_container);
+    g_autofree gchar *trailing = g_strconcat(token, "\n", NULL);
+    bad_container[3] = trailing;
     reject_action(FALSE, 4, bad_container);
     bad_container[1] = "plan"; bad_container[2] = "--help";
     reject_action(FALSE, 3, bad_container);

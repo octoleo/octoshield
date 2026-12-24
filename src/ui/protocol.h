@@ -58,6 +58,9 @@ void octoshield_event_clear(OctoshieldEvent *event);
  * length is a byte count, or -1 for NUL-terminated input. Free with g_free(). */
 gchar *octoshield_text_sanitize(const gchar *text, gssize length);
 
+/* Opaque review tokens are exactly 64 lowercase hexadecimal digits. */
+gboolean octoshield_token_valid(const gchar *value);
+
 /* Presets and recovery identifiers cannot be created or deleted. */
 gboolean octoshield_custom_profile_id(const gchar *value);
 
