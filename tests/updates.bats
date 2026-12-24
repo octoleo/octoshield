@@ -60,7 +60,7 @@ release_fixture() {
         run updates::check
         [ "$status" -eq 0 ]
         jq -e '.available == false and .status == "current"' <<<"$output"
-        if [[ $version == 1.0.9 ]]; then jq -e '.download_url == ""' <<<"$output"; fi
+        jq -e '.download_url == ""' <<<"$output"
     done
 }
 
@@ -87,7 +87,7 @@ release_fixture() {
         mv "$UPDATE_RESPONSE.tmp" "$UPDATE_RESPONSE"
         run updates::check
         [ "$status" -eq 0 ]
-        jq -e '.status == "unsupported" and .download_url == "" and .release_url == "https://github.com/octoleo/octoshield/releases/tag/v1.2.0"' <<<"$output"
+        jq -e '.status == "unsupported" and .available == false and .download_url == "" and .release_url == "https://github.com/octoleo/octoshield/releases/tag/v1.2.0"' <<<"$output"
     done
 }
 
@@ -95,7 +95,7 @@ release_fixture() {
     updates::platform() { return 1; }
     run updates::check
     [ "$status" -eq 0 ]
-    jq -e '.status == "unsupported" and .download_url == "" and .platform == ""' <<<"$output"
+    jq -e '.status == "unsupported" and .available == false and .download_url == "" and .platform == ""' <<<"$output"
 }
 
 @test 'network failure is reported without leaking server text or implying current protection' {

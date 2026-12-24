@@ -799,3 +799,16 @@ profile_edit_fixture() {
     [ "$(cat "$USB_STATE_DIR/profiles/office.rules")" = "$TEST_RULE" ]
     [ "$(profiles::dispatch show office)" = "$original" ]
 }
+
+@test "USB restoration confirms after device preflight and preserves the active policy on decline" {
+    usb::profile_apply office
+    usb::allow 8 --permanent
+    local current
+    current=$(cat "$USB_CONFIG_DIR/rules.conf")
+    TEST_DECLINE=yes
+    run usb::profile_restore
+    [ "$status" -eq 3 ]
+    grep -q '^confirm Restore the original USB permissions' "$TEST_CALLS"
+    [ "$(cat "$USB_STATE_DIR/active-profile")" = office ]
+    [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$current" ]
+}

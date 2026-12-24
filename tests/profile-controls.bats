@@ -908,3 +908,16 @@ RULES
     run grep -E '^ufw (default|--force|reload)' "$CALLS"
     [ "$status" -eq 1 ]
 }
+
+@test 'service restoration reviews current and original states and honours a decline' {
+    printf '{"cups.service":{"enabled":"enabled","active":"active"}}' >"$UNITS"
+    profile_controls::apply services conference
+    local current
+    current=$(cat "$UNITS")
+    core::confirm() { return 1; }
+    run profile_controls::restore services
+    [ "$status" -eq 3 ]
+    [[ $output == *'cups.service · masked, inactive → enabled, active'* ]]
+    [ "$(cat "$UNITS")" = "$current" ]
+    profile_controls::_read services >/dev/null
+}

@@ -129,20 +129,55 @@ api::confirm() {
     [[ $answer == "$API_CONFIRM_ID yes" ]]
 }
 
+api::action_log() {
+    api::valid_backup_id "$1" && repair::safe_relative_file "$CORE_STATE" "backups/$1/actions.log"
+}
+
 api::backup_show() {
-    local directory="$CORE_STATE/backups/$1" file="$CORE_STATE/backups/$1/actions.log" owner
-    api::valid_backup_id "$1" || return 1
-    [[ -d $directory && ! -L $directory && -f $file && ! -L $file ]] || {
-        core::die 'That backup action log does not exist or is not a regular file.'
-        return 1
-    }
-    owner=$(stat -c %u -- "$file") || return 1
-    [[ $owner -eq 0 ]] || {
-        core::die 'The backup action log is not root-owned.'
+    api::action_log "$1" || {
+        core::die 'The action record could not be verified as a private administrator file.'
         return 1
     }
     # Configuration snapshots may contain secrets. Only action history is shown.
-    head -c 262144 -- "$file" || return 1
+    head -c 262144 -- "$CORE_STATE/backups/$1/actions.log" || return 1
+}
+
+# Only the authenticated GUI gets this summary. Never index configuration
+# contents, the body of the log, or commands outside our own BEGIN record.
+api::activity() {
+    local listing='' id line rows='' incomplete=false count=0
+    if [[ -e $CORE_STATE || -L $CORE_STATE ]]; then
+        repair::safe_directory "$CORE_STATE" || return 1
+        if [[ -e $CORE_STATE/backups || -L $CORE_STATE/backups ]]; then
+            repair::safe_directory "$CORE_STATE/backups" || return 1
+            listing=$(find "$CORE_STATE/backups" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort -r | sed -n '1,51p') || return 1
+        fi
+    fi
+    while IFS= read -r id; do
+        [[ -n $id ]] || continue
+        count=$((count + 1))
+        if ((count > 50)) || ! api::action_log "$id"; then
+            incomplete=true
+            continue
+        fi
+        line=$(LC_ALL=C awk -v id="$id" '
+            NR==1 && $2=="BEGIN" {
+                for (i=($3=="GUI"?4:3); i<=NF && i<=7; i++) {
+                    if ($i !~ /^[A-Za-z0-9_-]+$/ || length($i)>40) break
+                    action=action (action?" ":"") $i
+                }
+            }
+            {result=$2}
+            END {
+                outcome["COMPLETE"]="Completed"; outcome["DECLINED"]="Declined"; outcome["PARTIAL"]="Partial"
+                outcome["FAILED"]="Failed"; outcome["INTERRUPTED"]="Interrupted"; outcome["UNVERIFIED"]="Unverified"
+                print id "\t" (action?action:"Recorded operation") "\t" (result in outcome?outcome[result]:"No final result")
+            }' "$CORE_STATE/backups/$id/actions.log") || return 1
+        rows+="$line"$'\n'
+    done <<<"$listing"
+    jq -Rsc --argjson incomplete "$incomplete" '
+        {kind:"activity",incomplete:$incomplete,records:[split("\n")[]|select(length>0)|split("\t")|
+        {id:.[0],action:.[1],outcome:.[2]}]}' <<<"$rows"
 }
 
 api::inspect() (
@@ -235,6 +270,10 @@ api::operation() {
     local result=0
     core::require_root || return 1
     core::supported_os || return 1
+    if [[ $1 == backups ]]; then
+        api::activity
+        return
+    fi
     if api::mutates "$@"; then
         core::timeout_program >/dev/null || return 1
         core::begin "GUI $*" || return 1
@@ -276,6 +315,7 @@ api::serve() (
     case "$callback" in api::operation | user_api::dispatch) ;; *) return 2 ;; esac
     shift
     case "$callback:${1-}:${2-}" in
+        api::operation:backups:) structured=activity ;;
         api::operation:usb:saved) structured=usb ;;
         api::operation:access:list) structured=access ;;
         api::operation:connections:list) structured=connections ;;

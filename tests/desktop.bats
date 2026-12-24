@@ -22,6 +22,7 @@ setup() {
     source "$BATS_TEST_DIRNAME/../src/lib/desktop.sh"
     # Functional tests cover policy and recovery without requiring a real desktop.
     desktop::require_session() { return 0; }
+    core::confirm() { return 0; }
     gsettings() {
         local operation=$1 schema=${2:-} key=${3:-} value=${4:-}
         local fixture_key=$key
@@ -358,4 +359,23 @@ setup() {
     [[ $output == *'currently unavailable and will be retained'* ]]
     [ "$(cat "$DESKTOP_FIXTURE/idle-delay")" = 'uint32 600' ]
     [ "$(wc -l <"$XDG_STATE_HOME/octoshield/desktop.tsv")" -eq 9 ]
+}
+
+@test "desktop review names current and proposed values and respects cancellation before saving" {
+    OPTIONAL_SHARING=true
+    core::confirm() { return 1; }
+    run desktop::apply
+    [ "$status" -ne 0 ]
+    [[ $output == *'Idle timeout'*'300 seconds'* && $output == *'Automatic mounting'* && $output == *'RDP'* && $output == *'VNC'* ]]
+    [ ! -e "$XDG_STATE_HOME/octoshield/desktop.tsv" ]
+    [ ! -s "$DESKTOP_FIXTURE/writes" ]
+}
+
+@test "a setting changed during desktop confirmation survives without a write" {
+    core::confirm() { printf 'uint32 75\n' >"$DESKTOP_FIXTURE/idle-delay"; }
+    run desktop::apply
+    [ "$status" -ne 0 ]
+    [[ $output == *'changed during review'* ]]
+    [ ! -s "$DESKTOP_FIXTURE/writes" ]
+    grep -qx 'uint32 75' "$DESKTOP_FIXTURE/idle-delay"
 }
