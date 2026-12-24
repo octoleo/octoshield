@@ -2,15 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Private GUI adapter. All actions use the same modules as the terminal frontend.
 
-api::valid_backup_id() {
-    [[ ${#1} -le 40 && $1 =~ ^[0-9]{8}T[0-9]{6}Z-[1-9][0-9]*$ ]]
-}
-
 api::validate() {
     case "${1-}" in
-        access) access::validate "${@:2}" && return 0 ;;
-        connections) connections::validate "${@:2}" && return 0 ;;
-        diagnostics) diagnostics::validate "${@:2}" && return 0 ;;
+        access | connections | diagnostics) "${1}::validate" "${@:2}" && return 0 ;;
         apply)
             [[ $# -eq 2 ]] || return 1
             case "$2" in firewall | network | services | updates | apparmor | usb | monitor) return 0 ;; esac
@@ -35,13 +29,13 @@ api::validate() {
         profile) profiles::validate "${@:2}" && return 0 ;;
         office)
             case "${2-}" in
-                firewall) [[ $# -eq 4 ]] && office::valid_port "$3" && office::valid_subnet "$4" && return 0 ;;
+                firewall) [[ $# -eq 4 ]] && profiles::valid_port "$3" && office::valid_subnet "$4" && return 0 ;;
                 network) [[ $# -eq 3 ]] && office::valid_uuid "$3" && return 0 ;;
                 service) [[ $# -eq 3 ]] && office::valid_service "$3" && return 0 ;;
             esac
             ;;
         backups | status | inspect | repair) [[ $# -eq 1 ]] && return 0 ;;
-        backup-show) [[ $# -eq 2 ]] && api::valid_backup_id "$2" && return 0 ;;
+        backup-show) [[ $# -eq 2 ]] && profiles::valid_transaction "$2" && return 0 ;;
         monitor)
             [[ $# -eq 2 ]] || return 1
             case "$2" in status | logs | disable) return 0 ;; esac
@@ -135,7 +129,7 @@ api::confirm() {
 }
 
 api::action_log() {
-    api::valid_backup_id "$1" && repair::safe_relative_file "$CORE_STATE" "backups/$1/actions.log"
+    profiles::valid_transaction "$1" && repair::safe_relative_file "$CORE_STATE" "backups/$1/actions.log"
 }
 
 api::backup_show() {
@@ -147,7 +141,7 @@ api::backup_show() {
     head -c 262144 -- "$CORE_STATE/backups/$1/actions.log" || return 1
 }
 
-# Only the authenticated GUI gets this summary. Never index configuration
+# Only authenticated callers get this summary. Never index configuration
 # contents, the body of the log, or commands outside our own BEGIN record.
 api::activity() {
     local listing='' id line rows='' incomplete=false count=0
@@ -233,7 +227,14 @@ api::dispatch() {
             if [[ $2 == list ]]; then api::details "$@"; else "${1}::dispatch" "${@:2}"; fi
             ;;
         diagnostics) api::details "$@" ;;
-        apply) "${CLI_CONTROLS[$2]}" ;;
+        apply)
+            case "$2" in
+                firewall | network | services) controls::apply_conference "$2" ;;
+                updates | apparmor) "controls::apply_$2" ;;
+                monitor | usb) "${2}::apply" ;;
+                *) return 2 ;;
+            esac
+            ;;
         profile) profiles::dispatch "${@:2}" ;;
         usb)
             case "$2" in
@@ -242,18 +243,14 @@ api::dispatch() {
                 saved) usb::saved ;;
                 forget-saved) usb::forget_saved "$3" "$4" ;;
                 enroll) usb::profile_enroll "$3" ;;
-                approve) usb::approve "${@:3}" ;;
-                revoke) usb::revoke "${@:3}" ;;
-                allow) usb::allow "${@:3}" ;;
-                block) usb::block "$3" ;;
-                forget) usb::forget "$3" ;;
+                approve | revoke | allow | block | forget) "usb::$2" "${@:3}" ;;
+                *) return 2 ;;
             esac
             ;;
         office)
             case "$2" in
-                firewall) office::firewall "$3" "$4" ;;
-                network) office::network "$3" ;;
-                service) office::service "$3" ;;
+                firewall | network | service) "office::$2" "${@:3}" ;;
+                *) return 2 ;;
             esac
             ;;
         backups) core::backups ;;
@@ -262,9 +259,8 @@ api::dispatch() {
         repair) repair::run ;;
         monitor)
             case "$2" in
-                status) monitor::status ;;
-                logs) monitor::logs ;;
-                disable) monitor::disable ;;
+                status | logs | disable) "monitor::$2" ;;
+                *) return 2 ;;
             esac
             ;;
         *) return 2 ;;
@@ -272,34 +268,37 @@ api::dispatch() {
 }
 
 api::operation() {
-    local result=0
     core::require_root || return 1
     core::supported_os || return 1
     if [[ $1 == backups ]]; then
         api::activity
-        return
+    elif api::mutates "$@"; then
+        api::change gui "$@"
+    else
+        api::dispatch "$@"
     fi
-    if api::mutates "$@"; then
-        core::timeout_program >/dev/null || return 1
-        core::begin "GUI $*" || return 1
-        API_CHANGE_STARTED=true
-    fi
+}
+
+# Called only after validation in the privileged helper or the root CLI.
+api::change() {
+    local frontend=$1 result=0 label
+    shift
+    label=$*
+    if [[ $frontend == gui ]]; then label="GUI $label"; fi
+    core::timeout_program >/dev/null || return 1
+    core::begin "$label" || return 1
+    if [[ $frontend == gui ]]; then API_CHANGE_STARTED=true; fi
     api::dispatch "$@" || result=$?
-    # The background reader cannot take a coherent snapshot during a mutation.
-    # Refresh synchronously under our existing operation lock before completion.
-    if api::mutates "$@" && declare -F status::refresh >/dev/null; then
-        if [[ $1 != usb ]]; then
+    # Refresh under the same writer lock. GUI device actions need only the fast cache.
+    if declare -F status::refresh >/dev/null; then
+        if [[ $frontend == cli || $1 != usb ]]; then
             core::refresh_status full >/dev/null 2>&1 || core::log 'Live status refresh failed; the background collector will retry.'
         fi
-        if [[ $1 == usb || $1 == profile || ($1 == apply && $2 == usb) ]] && declare -F status::refresh_usb >/dev/null; then
+        if [[ $frontend == gui && ($1 == usb || $1 == profile || ($1 == apply && $2 == usb)) ]] && declare -F status::refresh_usb >/dev/null; then
             core::refresh_status usb >/dev/null 2>&1 || core::log 'USB status refresh failed; the background collector will retry.'
         fi
     fi
-    if api::mutates "$@"; then
-        core::finish_change "$result"
-        return
-    fi
-    return "$result"
+    core::finish_change "$result"
 }
 
 api::interrupted() {

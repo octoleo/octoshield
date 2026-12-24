@@ -2,20 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Shared, narrowly scoped office adjustments for both frontends.
 
-office::valid_port() {
-    [[ ${1-} =~ ^[1-9][0-9]{0,4}$ ]] && ((10#$1 <= 65535))
-}
-
 office::valid_subnet() {
-    local subnet=${1-} octet prefix
-    local -a octets
-    [[ $subnet =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]] || return 1
-    prefix=${subnet##*/}
-    ((10#$prefix > 0)) || return 1
-    IFS='.' read -r -a octets <<<"${subnet%/*}"
-    for octet in "${octets[@]}"; do
-        ((10#$octet <= 255)) || return 1
-    done
+    [[ ${1-} =~ ^[0-9.]+/[1-9][0-9]?$ ]] && profiles::valid_source "$1"
 }
 
 office::valid_uuid() {
@@ -32,7 +20,7 @@ office::valid_service() {
 office::firewall() {
     local profile
     core::require_root || return 1
-    [[ $# -eq 2 ]] && office::valid_port "$1" && office::valid_subnet "$2" || return 1
+    [[ $# -eq 2 ]] && profiles::valid_port "$1" && office::valid_subnet "$2" || return 1
     profile=$(access::default_profile) || return 1
     access::dispatch allow "$profile" "$1" tcp "$2" any 0
 }

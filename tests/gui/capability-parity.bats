@@ -41,9 +41,7 @@ setup() {
     api::backup_show() { test::route backup-show "$@"; }
     api::details() { "${1}::dispatch" "${@:2}"; }
 
-    controls::apply_firewall() { test::route apply firewall; }
-    controls::apply_network() { test::route apply network; }
-    controls::apply_services() { test::route apply services; }
+    controls::apply_conference() { test::route apply "$@"; }
     repair::run() { test::route repair; }
     controls::apply_updates() { test::route apply updates; }
     controls::apply_apparmor() { test::route apply apparmor; }

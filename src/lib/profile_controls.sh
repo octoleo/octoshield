@@ -136,46 +136,31 @@ profile_controls::firewall_reconcile_safe() {
     }
     profile_firewall::_native 4 "$ipv4" 0 reconcile >/dev/null && profile_firewall::_native 6 "$ipv6" 0 reconcile >/dev/null
 }
-profile_controls::_network_read() {
-    if declare -F connections::_run >/dev/null; then
-        connections::_run nmcli "$@"
-    else nmcli "$@"; fi
-}
 profile_controls::_network_config() {
-    local config content mode
-    config='{"exists":false,"content":"","mode":"644"}'
-    if [[ -e $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf || -L $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf ]]; then
-        [[ -f $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf && ! -L $PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf ]] || return 1
-        [[ $(stat -c %s "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf") -le 65536 ]] || return 1
-        content=$(cat "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf") || return 1
-        mode=$(stat -c %a "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf") || return 1
-        config=$(jq -cn --arg content "$content" --arg mode "$mode" '{exists:true,content:$content,mode:$mode}') || return 1
+    local file=$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf content mode
+    if [[ ! -e $file && ! -L $file ]]; then
+        printf '%s\n' '{"exists":false,"content":"","mode":"644"}'
+        return
     fi
-    printf '%s\n' "$config"
+    [[ -f $file && ! -L $file && $(stat -c %s "$file") -le 65536 ]] || return 1
+    content=$(cat "$file") || return 1
+    mode=$(stat -c %a "$file") || return 1
+    jq -cn --arg content "$content" --arg mode "$mode" '{exists:true,content:$content,mode:$mode}'
 }
 profile_controls::_network_snapshot() {
-    local listing uuid type autoconnect llmnr mdns mac object config result='[]'
+    local listing uuid type object config result=''
     local CONNECTIONS_DEADLINE=${CONNECTIONS_DEADLINE:-0}
     ((CONNECTIONS_DEADLINE > 0)) || CONNECTIONS_DEADLINE=$((SECONDS + 30))
-    listing=$(profile_controls::_network_read --terse --fields UUID,TYPE connection show) || return 1
+    listing=$(connections::_run nmcli --terse --fields UUID,TYPE connection show) || return 1
     while IFS=: read -r uuid type; do
         [[ -n $uuid ]] || continue
-        [[ $uuid =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]] || return 1
+        office::valid_uuid "$uuid" || return 1
         case "$type" in wifi | 802-11-wireless | ethernet | 802-3-ethernet) ;; *) continue ;; esac
-        autoconnect=$(profile_controls::_network_read -g connection.autoconnect connection show uuid "$uuid") || return 1
-        llmnr=$(profile_controls::_network_read -g connection.llmnr connection show uuid "$uuid") || return 1
-        mdns=$(profile_controls::_network_read -g connection.mdns connection show uuid "$uuid") || return 1
-        llmnr=${llmnr%% *}
-        mdns=${mdns%% *}
-        [[ $autoconnect == yes || $autoconnect == no ]] && [[ $llmnr =~ ^-?[0-9]$ && $mdns =~ ^-?[0-9]$ ]] || return 1
-        mac=
-        case "$type" in wifi | 802-11-wireless) mac=$(profile_controls::_network_read -g 802-11-wireless.cloned-mac-address connection show uuid "$uuid") || return 1 ;; esac
-        [[ $mac =~ ^[a-zA-Z0-9:-]*$ ]] || return 1
-        object=$(jq -cn --arg uuid "$uuid" --arg type "$type" --arg autoconnect "$autoconnect" --arg llmnr "$llmnr" --arg mdns "$mdns" --arg mac "$mac" '{uuid:$uuid,type:$type,autoconnect:$autoconnect,llmnr:$llmnr,mdns:$mdns,mac:$mac}') || return 1
-        result=$(jq -c --argjson item "$object" '.+[$item]|sort_by(.uuid)' <<<"$result") || return 1
+        object=$(connections::_settings "$uuid" "$type") || return 1
+        result+="$object"$'\n'
     done <<<"$listing"
     config=$(profile_controls::_network_config) || return 1
-    jq -cn --argjson connections "$result" --argjson config "$config" '{connections:$connections,config:$config}'
+    jq -sc --argjson config "$config" '{connections:sort_by(.uuid),config:$config}' <<<"$result"
 }
 # Keep the snapshot order stable. The first unit is required when enabling a
 # group. Other installed units are activation partners, except for nmbd.
@@ -194,7 +179,7 @@ profile_controls::_units() {
     esac
 }
 profile_controls::_services_snapshot() {
-    local control=$1 units unit load enabled active object result='[]'
+    local control=$1 units unit load enabled active object result=''
     units=$(profile_controls::_units "$control") && [[ -n $units ]] || return 1
     while IFS= read -r unit; do
         load=$(systemctl show --property=LoadState --value "$unit") || return 1
@@ -205,9 +190,9 @@ profile_controls::_services_snapshot() {
         case "$enabled" in enabled | enabled-runtime | disabled | masked | masked-runtime | static | indirect | alias) ;; *) return 1 ;; esac
         case "$active" in active | inactive | failed) ;; *) return 1 ;; esac
         object=$(jq -cn --arg unit "$unit" --arg enabled "$enabled" --arg active "$active" '{unit:$unit,enabled:$enabled,active:$active}') || return 1
-        result=$(jq -c --argjson item "$object" '.+[$item]' <<<"$result") || return 1
+        result+="$object"$'\n'
     done <<<"$units"
-    jq -cn --argjson units "$result" '{units:$units}'
+    jq -sc '{units:.}' <<<"$result"
 }
 profile_controls::snapshot() {
     case "$1" in
@@ -577,7 +562,7 @@ profile_controls::_services_apply() {
     done <<<"$plan"
 }
 profile_controls::apply() {
-    local control=$1 profile=$2 success=0 value current
+    local control=$1 profile=$2 success=0 value current config saved
     profile_controls::conflict "$control" "${3-}" || return 1
     [[ $control != firewall ]] || profile_controls::_firewall_replacement || return 1
     profile_controls::_capture "$control" || return 1
@@ -603,7 +588,9 @@ profile_controls::apply() {
     fi
     profile_controls::_record_actual "$control" "$current" || return 1
     ((success == 1)) || return 1
-    profile_controls::_satisfies "$control" "$profile" "$current" || return 5
+    config=$(profiles::get "$profile" "$control") || return 5
+    saved=$(profile_controls::_read "$control") || return 5
+    profile_controls::_satisfies "$control" "$config" "$current" "$saved" || return 5
     profile_controls::remember_desired "$control" "$profile"
 }
 profile_controls::_restore_native() {
@@ -847,13 +834,14 @@ profile_controls::restore() {
     return "$result"
 }
 profile_controls::verify() {
-    local control=$1 profile saved current expected desired state summary document result disabled=false
-    profile=$(profiles::active "$control") || return 1
+    local control=$1 profile saved current expected desired state summary document config result disabled=false
+    profiles::valid_control "$control" || return 1
+    document=$(profiles::state) || return 1
+    profile=$(jq -er --arg c "$control" '.active[$c]' <<<"$document") || return 1
     if [[ $control == firewall && $profile != unmanaged ]]; then
         profile_controls::firewall_observe "$profile"
         return
     fi
-    document=$(profiles::state) || return 1
     result=$(jq -r --arg c "$control" '.results[$c].status//"unmanaged"' <<<"$document") || return 1
     if [[ $result == failed || $result == applying ]]; then
         state=partial
@@ -866,39 +854,34 @@ profile_controls::verify() {
         summary='Native policy or saved verification data could not be read.'
     else
         expected=$(jq -r .expected <<<"$saved") || return 1
-        desired=$(profiles::get "$profile" "$control" | profile_controls::_hash) || return 1
+        config=$(jq -ce --arg p "$profile" --arg c "$control" '.profiles[$p][$c]' <<<"$document") || return 1
+        desired=$(profile_controls::_hash <<<"$config") || return 1
         if [[ $(profile_controls::_hash <<<"$current") != "$expected" ]]; then
             state=partial
-            if [[ $control == firewall ]] && profile_controls::_runtime_narrowed "$saved"; then
-                summary='Temporary permissions ended after a firewall reload or reboot. Permanent protection remains; Apply to reactivate unexpired exceptions.'
-            elif [[ $control == monitor ]]; then
+            if [[ $control == monitor ]]; then
                 summary='The collector changed outside OctoShield. Use Enable or Disable in Monitoring to review the service.'
             else summary='Native policy differs from the last applied profile; review external changes.'; fi
         elif [[ $(jq -r .desired <<<"$saved") != "$desired" ]]; then
             state=partial
             summary='Profile settings were edited. Apply the profile to activate them.'
-        elif ! profile_controls::_satisfies "$control" "$profile" "$current"; then
+        elif ! profile_controls::_satisfies "$control" "$config" "$current" "$saved"; then
             state=partial
             summary='Native settings do not satisfy the selected profile.'
-        elif [[ $control == monitor && $(profiles::get "$profile" monitor.enabled) == false ]]; then
+        elif [[ $control == monitor ]] && jq -e '.enabled==false' <<<"$config" >/dev/null; then
             state=inactive
             disabled=true
             summary="Monitoring is disabled as configured in $profile."
         elif [[ $control == services ]]; then
             state=active
-            if jq -e --arg p "$profile" 'all(.profiles[$p].services[]; .=="disabled")' <<<"$document" >/dev/null; then
+            if jq -e 'all(.[]; .=="disabled")' <<<"$config" >/dev/null; then
                 disabled=true
                 summary="Known system sharing services are stopped or absent as configured in $profile."
             else
                 summary="Sharing services match $profile. Services set to disabled are stopped or absent."
             fi
         elif [[ $control == network && ${2-} != saved ]]; then
-            if declare -F connections::verify_runtime >/dev/null; then
-                connections::verify_runtime "$current"
-                return
-            fi
-            state=unknown
-            summary='Saved network policy matches. Active connection inspection is unavailable.'
+            connections::verify_runtime "$current"
+            return
         else
             state=active
             summary="Verified native policy matches $profile."
@@ -911,9 +894,7 @@ profile_controls::verify() {
 # A successful command is not proof of the requested state. Compare observed
 # native settings to desired policy in addition to detecting later drift.
 profile_controls::_satisfies() {
-    local control=$1 profile=$2 current=$3 config baseline policy
-    config=$(profiles::get "$profile" "$control") || return 1
-    baseline=$(profile_controls::_read "$control") || return 1
+    local control=$1 config=$2 current=$3 baseline=$4 policy
     case "$control" in
         firewall) profile_controls::_firewall_verified "$config" && profile_controls::_expiry_ready "$config" ;;
         monitor)

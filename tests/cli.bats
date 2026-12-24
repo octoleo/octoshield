@@ -29,6 +29,20 @@ setup() {
     [[ $output == *'usb allow ID'* && $output == *'monitor status'* && $output == *'office'* ]]
 }
 
+@test 'setup uses the shared menu and never forwards arbitrary controls' {
+    export OCTOSHIELD_ROOT=/usr/lib/octoshield
+    profile_cli::choice() { printf '%s\n' "$selection"; }
+    local selection=network
+    run cli::setup </dev/null
+    [[ $output == *'SYSTEM <apply> <network>'* ]]
+    selection=repair
+    run cli::setup </dev/null
+    [[ $output == *'SYSTEM <repair>'* ]]
+    selection='firewall;id'
+    run cli::setup </dev/null
+    [[ $output == *'Unknown choice.'* && $output != *SYSTEM* ]]
+}
+
 @test 'administrator CLI refuses changes when safe GNU supervision is unavailable' {
     ((EUID == 0)) || skip 'the administrator branch requires root'
     # setup substitutes cli::system for parser tests; a fresh interpreter keeps
@@ -158,15 +172,15 @@ setup() {
 }
 
 @test 'office CIDR parser rejects broad or malformed input' {
-    run cli::valid_subnet 192.168.10.0/24
+    run office::valid_subnet 192.168.10.0/24
     [ "$status" -eq 0 ]
-    run cli::valid_subnet 0.0.0.0/0
+    run office::valid_subnet 0.0.0.0/0
     [ "$status" -ne 0 ]
-    run cli::valid_subnet 192.168.999.0/24
+    run office::valid_subnet 192.168.999.0/24
     [ "$status" -ne 0 ]
-    run cli::valid_subnet '192.168.1.0/24;id'
+    run office::valid_subnet '192.168.1.0/24;id'
     [ "$status" -ne 0 ]
-    run cli::valid_subnet 192.168.1.0/33
+    run office::valid_subnet 192.168.1.0/33
     [ "$status" -ne 0 ]
 }
 

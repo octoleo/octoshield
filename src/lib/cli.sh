@@ -1,13 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Namespaced modules encapsulate behavior; this registry is the dispatch table.
-
-declare -gAr CLI_CONTROLS=(
-    [firewall]=controls::apply_firewall [network]=controls::apply_network
-    [services]=controls::apply_services
-    [updates]=controls::apply_updates [apparmor]=controls::apply_apparmor
-    [usb]=usb::apply [monitor]=monitor::apply
-)
 
 cli::usage() {
     cat <<'USAGE'
@@ -113,11 +105,6 @@ cli::system() {
             ;;
         *) core::require_local || return 1 ;;
     esac
-    # Compatibility route: menus choose actions before acquiring their locks.
-    if [[ $1 == office-system ]]; then
-        cli::office_system
-        return
-    fi
     if ((EUID != 0)); then
         local launcher
         launcher=$(cli::installed_command) || return 1
@@ -139,18 +126,11 @@ cli::system() {
         return
     fi
     api::validate "$@" || return 2
-    if ! api::mutates "$@"; then
+    if api::mutates "$@"; then
+        api::change cli "$@"
+    else
         api::dispatch "$@"
-        return
     fi
-    core::timeout_program >/dev/null || return 1
-    core::begin "$*" || return 1
-    local result=0
-    api::dispatch "$@" || result=$?
-    if declare -F status::refresh >/dev/null; then
-        core::refresh_status full >/dev/null 2>&1 || core::log 'Live status refresh failed or timed out; the background collector will retry.'
-    fi
-    core::finish_change "$result"
 }
 
 cli::status() {
@@ -211,49 +191,42 @@ cli::setup() {
     fi
     local choice result
     while :; do
-        if command -v whiptail >/dev/null; then
-            choice=$(whiptail --title 'OctoShield — laptop security' --menu \
-                'Select a protection or adjustment. Each system change is reviewed before applying.' 24 88 15 \
-                status 'Inspect current security and listening ports' \
-                profiles 'Switch and edit presets or custom profiles' \
-                access 'Allow web/SSH access, edit or revoke permissions' \
-                connections 'Manage named network connections and privacy' \
-                diagnostics 'Explain findings and show their configuration sources' \
-                containers 'Bind Docker Compose service ports to localhost' \
-                updates-check 'Check for a new OctoShield release' \
-                firewall 'Apply Conference to the firewall only' \
-                usb 'Enroll trusted USB devices and block unknown devices' \
-                network 'Apply Conference to network privacy only' \
-                services 'Apply Conference to services only' \
-                desktop 'Lock GNOME promptly and disable media automount' \
-                desktop-restore 'Restore your saved GNOME settings' \
-                updates 'Enable automatic security updates' \
-                apparmor 'Activate installed AppArmor confinement profiles' \
-                monitor 'Enable system security-event monitoring' \
-                notifications 'Enable GNOME security notifications' \
-                notifications-off 'Disable GNOME security notifications' \
-                monitor-status 'Inspect monitoring and notifications' \
-                monitor-logs 'Read the collector log' \
-                monitor-off 'Disable the system event collector' \
-                devices 'Review connected and remembered USB devices' \
-                backups 'Review recent private Activity records' \
-                repair 'Review and repair known retired OctoShield settings' \
-                office 'Allow selected office access without a global reset' \
-                password 'Change your user password' \
-                recovery 'Read recovery and backup instructions' 3>&1 1>&2 2>&3) || return 0
-        else
-            printf '\nFirewall, network and services shortcuts apply Conference to that control only.\nChoices: status profiles access connections diagnostics containers updates-check firewall usb network services desktop desktop-restore updates apparmor\nmonitor monitor-status monitor-logs monitor-off notifications notifications-off devices backups repair office password recovery quit\n> '
-            IFS= read -r choice || return 0
-        fi
+        choice=$(profile_cli::choice 'Select a protection or adjustment. Review changes before applying.' \
+            status 'Inspect current security and listening ports' \
+            profiles 'Switch and edit presets or custom profiles' \
+            access 'Allow web/SSH access, edit or revoke permissions' \
+            connections 'Manage named network connections and privacy' \
+            diagnostics 'Explain findings and show their configuration sources' \
+            containers 'Bind Docker Compose service ports to localhost' \
+            updates-check 'Check for a new OctoShield release' \
+            firewall 'Apply Conference to the firewall only' \
+            usb 'Enroll trusted USB devices and block unknown devices' \
+            network 'Apply Conference to network privacy only' \
+            services 'Apply Conference to services only' \
+            desktop 'Lock GNOME promptly and disable media automount' \
+            desktop-restore 'Restore your saved GNOME settings' \
+            updates 'Enable automatic security updates' \
+            apparmor 'Activate installed AppArmor confinement profiles' \
+            monitor 'Enable system security-event monitoring' \
+            notifications 'Enable GNOME security notifications' \
+            notifications-off 'Disable GNOME security notifications' \
+            monitor-status 'Inspect monitoring and notifications' \
+            monitor-logs 'Read the collector log' \
+            monitor-off 'Disable the system event collector' \
+            devices 'Review connected and remembered USB devices' \
+            backups 'Review recent private Activity records' \
+            repair 'Review and repair known retired OctoShield settings' \
+            office 'Allow selected office access without a global reset' \
+            password 'Change your user password' \
+            recovery 'Read recovery and backup instructions' \
+            quit 'Exit') || return 0
         result=0
         case "$choice" in
             quit | '') return 0 ;;
-            status) cli::status || result=$? ;;
+            status | access | connections | diagnostics | containers | repair | office | password | recovery)
+                cli::main "$choice" || result=$?
+                ;;
             profiles) profile_cli::menu || result=$? ;;
-            access) cli::access_menu || result=$? ;;
-            connections) cli::connections_menu || result=$? ;;
-            diagnostics) cli::diagnostics_menu || result=$? ;;
-            containers) cli::containers_menu || result=$? ;;
             updates-check) updates::show || result=$? ;;
             desktop) desktop::apply || result=$? ;;
             desktop-restore) desktop::restore || result=$? ;;
@@ -263,13 +236,9 @@ cli::setup() {
             monitor-logs) cli::system monitor logs || result=$? ;;
             monitor-off) cli::system monitor disable || result=$? ;;
             backups) cli::backup_menu || result=$? ;;
-            repair) cli::system repair || result=$? ;;
             devices) cli::devices || result=$? ;;
-            office) cli::office_system || result=$? ;;
-            password) cli::password || result=$? ;;
-            recovery) cli::recovery || result=$? ;;
             *)
-                if [[ -n ${CLI_CONTROLS[$choice]+set} ]]; then
+                if api::validate apply "$choice"; then
                     cli::system apply "$choice" || result=$?
                 else core::log 'Unknown choice.'; fi
                 ;;
@@ -330,7 +299,7 @@ cli::backup_menu() {
     choices=$(jq -c '.records|map({id,label:(.id[:8]+" "+.id[9:15]+" UTC · "+.action+" · "+.outcome)})' <<<"$document") || return 1
     selected=$(cli::select_item 'Activity record (a log alone cannot restore settings)' "$choices") || return 0
     identifier=$(jq -er .id <<<"$selected") || return 1
-    api::valid_backup_id "$identifier" || return 2
+    profiles::valid_transaction "$identifier" || return 2
     cli::system backup-show "$identifier"
 }
 
@@ -397,9 +366,8 @@ cli::access_menu() {
     document=$(cli::system access list) || return 1
     profile=$(jq -er '.profile' <<<"$document") || return 1
     printf '\nFirewall profile: %s\n' "$profile"
-    jq '.summary' <<<"$document" | cli::safe_text || return 1
-    jq '.recovery.observed.summary//"Native inspection unavailable."' <<<"$document" | cli::safe_text || return 1
-    jq '.recovery.message//"No earlier operation details are available."' <<<"$document" | cli::safe_text || return 1
+    jq -c '.summary, (.recovery.observed.summary//"Native inspection unavailable."),
+        (.recovery.message//"No earlier operation details are available.")' <<<"$document" | cli::safe_text || return 1
     document=$(jq -c '.rules |= map(.label += (" · "+(.protocol//"")+" "+(.ports//"")+" · "+.state+", from "+.source+" on "+.interface+" · "+
         (if .expires_at == 0 then "until revoked" else try (.expires_at|todateiso8601) catch "expiry unavailable" end) +
         (if .stop_on_disconnect then " · Stop on disconnect" else "" end)))' <<<"$document") || return 1
@@ -433,7 +401,7 @@ cli::access_menu() {
         8)
             transaction=$(jq -r '.recovery.transaction//""' <<<"$document") || return 1
             profiles::valid_transaction "$transaction" || {
-                core::die 'No verified transaction reference is available for this older result. Inspect Recovery and the saved change records.'
+                core::die 'No verified transaction reference is available for this older result. Inspect Activity and the saved change records.'
                 return 1
             }
             cli::system backup-show "$transaction"
@@ -627,10 +595,6 @@ cli::containers_menu() {
     containers::dispatch localize "$identifier" "$token"
 }
 
-cli::valid_subnet() {
-    office::valid_subnet "$@"
-}
-
 cli::recovery() {
     cat "$OCTOSHIELD_ROOT/docs/recovery.md"
 }
@@ -654,20 +618,17 @@ cli::main() {
                 cli::status
             else return 2; fi
             ;;
-        profile)
-            if (($# == 0)); then
-                profile_cli::menu
-            else
-                profiles::validate "$@" || return 2
-                cli::system profile "$@"
-            fi
-            ;;
-        access | connections | diagnostics)
-            if (($# == 0)); then
-                "cli::${command}_menu"
-            else
-                "${command}::validate" "$@" || return 2
+        profile | access | connections | diagnostics | usb | office)
+            if (($#)); then
+                api::validate "$command" "$@" || return 2
                 cli::system "$command" "$@"
+            else
+                case "$command" in
+                    profile) profile_cli::menu ;;
+                    usb) cli::devices ;;
+                    office) cli::office_system ;;
+                    *) "cli::${command}_menu" ;;
+                esac
             fi
             ;;
         containers)
@@ -696,7 +657,7 @@ cli::main() {
             cli::install
             ;;
         apply)
-            [[ $# -eq 1 && -n ${CLI_CONTROLS[$1]+set} ]] || {
+            api::validate apply "$@" || {
                 cli::usage
                 return 2
             }
@@ -706,14 +667,6 @@ cli::main() {
             [[ $# -eq 1 && ($1 == apply || $1 == restore || $1 == status) ]] || return 2
             core::require_local || return 1
             "desktop::$1"
-            ;;
-        usb)
-            if (($# == 0)); then
-                cli::devices
-            else
-                api::validate usb "$@" || return 2
-                cli::system usb "$@"
-            fi
             ;;
         monitor)
             [[ $# -eq 1 ]] || return 2
@@ -728,14 +681,6 @@ cli::main() {
                     ;;
                 *) return 2 ;;
             esac
-            ;;
-        office)
-            if (($# == 0)); then
-                cli::office_system
-            else
-                api::validate office "$@" || return 2
-                cli::system office "$@"
-            fi
             ;;
         office-system)
             (($# == 0 && EUID == 0)) || return 2

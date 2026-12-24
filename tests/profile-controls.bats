@@ -5,6 +5,9 @@ setup() {
     source "$BATS_TEST_DIRNAME/../src/lib/profiles.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profile_firewall_verify.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profile_controls.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/office.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/connections.sh"
+    connections::_run() { [[ $1 == nmcli ]] && declare -F nmcli >/dev/null && "$@"; }
     CORE_STATE="$BATS_TEST_TMPDIR/state"
     PROFILE_ETC="$BATS_TEST_TMPDIR/etc"
     PROFILE_RUN="$BATS_TEST_TMPDIR/run"
@@ -396,6 +399,7 @@ drift_monitor() {
     nmcli() {
         local property value temporary
         printf 'nmcli %s\n' "$*" >>"$CALLS"
+        if [[ $1 == --escape ]]; then shift 2; fi
         case "$1" in
             --terse) printf '11111111-1111-1111-1111-111111111111:802-11-wireless\n' ;;
             -g)

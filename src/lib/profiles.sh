@@ -49,6 +49,57 @@ profiles::valid_source() {
         for part in "${pieces[@]}"; do ((10#$part <= 255)) || return 1; done
     fi
 }
+# Use one address expansion and mask for LAN selection and firewall comparison.
+# LAN choices need an explicit nonzero prefix. Native firewall keys include
+# the address family and retain zero masks for comparisons with "any".
+profiles::network() {
+    local source=$1 family=${2:-lan} address prefix part value=0 index bits number output=''
+    local left right missing
+    local -a octets=() groups=() leading=() trailing=()
+    profiles::valid_source "$source" && [[ $source != any ]] || return 1
+    address=${source%/*}
+    if [[ $family == lan ]]; then
+        [[ $source == */* ]] && ((10#${source##*/} > 0)) || return 1
+    fi
+    if [[ $address != *:* ]]; then
+        [[ $family == 4 || $family == lan ]] || return 1
+        prefix=32
+        [[ $source != */* ]] || prefix=$((10#${source##*/}))
+        IFS=. read -r -a octets <<<"$address"
+        for part in "${octets[@]}"; do value=$(((value << 8) | 10#$part)); done
+        if ((prefix == 0)); then value=0; else value=$((value & ((0xffffffff << (32 - prefix)) & 0xffffffff))); fi
+        if [[ $family == lan ]]; then
+            printf '%d.%d.%d.%d/%d\n' "$((value >> 24))" "$(((value >> 16) & 255))" "$(((value >> 8) & 255))" "$((value & 255))" "$prefix"
+        else printf '4:%08x/%d\n' "$value" "$prefix"; fi
+    elif [[ $family == 6 || $family == lan ]]; then
+        prefix=128
+        [[ $source != */* ]] || prefix=$((10#${source##*/}))
+        if [[ $address == *::* ]]; then
+            left=${address%%::*} right=${address#*::}
+            [[ -z $left ]] || IFS=: read -r -a leading <<<"$left"
+            [[ -z $right ]] || IFS=: read -r -a trailing <<<"$right"
+            missing=$((8 - ${#leading[@]} - ${#trailing[@]}))
+            groups=("${leading[@]}")
+            for ((index = 0; index < missing; index++)); do groups+=(0); done
+            groups+=("${trailing[@]}")
+        else IFS=: read -r -a groups <<<"$address"; fi
+        ((${#groups[@]} == 8)) || return 1
+        bits=$prefix
+        for part in "${groups[@]}"; do
+            number=$((16#$part))
+            if ((bits <= 0)); then
+                number=0
+            elif ((bits < 16)); then number=$((number & ((0xffff << (16 - bits)) & 0xffff))); fi
+            if [[ $family == lan ]]; then
+                printf -v part '%x' "$number"
+                output+="${output:+:}$part"
+            else printf -v output '%s%04x' "$output" "$number"; fi
+            bits=$((bits - 16))
+        done
+        [[ $family == lan ]] || output="6:$output"
+        printf '%s/%d\n' "$output" "$prefix"
+    else return 1; fi
+}
 profiles::valid_interface() { [[ ${1-} == any || ${1-} =~ ^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,14}$ ]]; }
 profiles::validate() {
     case "${1-}" in

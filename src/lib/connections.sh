@@ -119,47 +119,6 @@ connections::_review_fingerprint() {
     hash=$(printf '%s' "$evidence" | sha256sum) || return 1
     printf '%s\n' "${hash%% *}"
 }
-connections::_subnet() {
-    local value=$1 address prefix mask number octet left right missing remaining field output=''
-    local -a pieces=() suffix=()
-    profiles::valid_source "$value" && [[ $value == */* ]] || return 1
-    address=${value%/*} prefix=${value##*/}
-    ((10#$prefix > 0)) || return 1
-    if [[ $address == *:* ]]; then
-        if [[ $address == *::* ]]; then
-            left=${address%%::*} right=${address##*::}
-            [[ -z $left ]] || IFS=: read -r -a pieces <<<"$left"
-            [[ -z $right ]] || IFS=: read -r -a suffix <<<"$right"
-            missing=$((8 - ${#pieces[@]} - ${#suffix[@]}))
-            while ((missing > 0)); do
-                pieces+=(0)
-                missing=$((missing - 1))
-            done
-            pieces+=("${suffix[@]}")
-        else IFS=: read -r -a pieces <<<"$address"; fi
-        [[ ${#pieces[@]} -eq 8 ]] || return 1
-        remaining=$((10#$prefix))
-        for field in "${pieces[@]}"; do
-            number=$((16#$field))
-            if ((remaining >= 16)); then
-                remaining=$((remaining - 16))
-            elif ((remaining > 0)); then
-                number=$((number & ((0xffff << (16 - remaining)) & 0xffff)))
-                remaining=0
-            else number=0; fi
-            printf -v field '%x' "$number"
-            output+="${output:+:}$field"
-        done
-        printf '%s/%d\n' "$output" "$((10#$prefix))"
-        return
-    fi
-    IFS=. read -r -a pieces <<<"$address"
-    number=0
-    for octet in "${pieces[@]}"; do number=$(((number << 8) | 10#$octet)); done
-    mask=$(((0xffffffff << (32 - 10#$prefix)) & 0xffffffff))
-    number=$((number & mask))
-    printf '%d.%d.%d.%d/%d\n' "$(((number >> 24) & 255))" "$(((number >> 16) & 255))" "$(((number >> 8) & 255))" "$((number & 255))" "$((10#$prefix))"
-}
 connections::_applied() {
     jq -cn --arg llmnr "$1" --arg mdns "$2" --arg mac "$3" --arg state "$4" --arg summary "$5" --argjson reconnect "${6:-false}" '{state:$state,summary:$summary,llmnr:$llmnr,mdns:$mdns,mac:$mac,reconnect:$reconnect}'
 }
@@ -226,17 +185,26 @@ connections::_runtime() {
     done
     connections::_applied "$llmnr" "$mdns" "$mac" verified 'Active settings and DNS discovery match the saved settings.'
 }
-connections::_connection() {
-    local uuid=$1 active_listing=$2 name type autoconnect llmnr mdns mac='' interface='' active=false active_known=true lan=false addresses='[]' subnets='[]' sources runtime record observed address subnet row_uuid row_device
-    name=$(connections::_get "$uuid" connection.id) || return 1
-    type=$(connections::_get "$uuid" connection.type) || return 1
-    case "$type" in wifi | 802-11-wireless | ethernet | 802-3-ethernet) ;; *) return 2 ;; esac
+# Both the editor and the recovery snapshot read these exact saved fields.
+# Never include live observations or a network name in the snapshot.
+connections::_settings() {
+    local uuid=$1 type=$2 autoconnect llmnr mdns mac=''
     autoconnect=$(connections::_get "$uuid" connection.autoconnect) || return 1
     llmnr=$(connections::_get "$uuid" connection.llmnr) || return 1
     mdns=$(connections::_get "$uuid" connection.mdns) || return 1
     llmnr=${llmnr%% *} mdns=${mdns%% *}
     [[ $autoconnect == yes || $autoconnect == no ]] && [[ $llmnr =~ ^-?[0-9]$ && $mdns =~ ^-?[0-9]$ ]] || return 1
     case "$type" in wifi | 802-11-wireless) mac=$(connections::_get "$uuid" 802-11-wireless.cloned-mac-address) || return 1 ;; esac
+    [[ $mac =~ ^[a-zA-Z0-9:-]*$ ]] || return 1
+    jq -cn --arg uuid "$uuid" --arg type "$type" --arg autoconnect "$autoconnect" --arg llmnr "$llmnr" --arg mdns "$mdns" --arg mac "$mac" \
+        '{uuid:$uuid,type:$type,autoconnect:$autoconnect,llmnr:$llmnr,mdns:$mdns,mac:$mac}'
+}
+connections::_connection() {
+    local uuid=$1 active_listing=$2 name type interface='' active=false active_known=true lan=false addresses='[]' subnets='[]' sources runtime record observed address subnet row_uuid row_device
+    type=$(connections::_get "$uuid" connection.type) || return 1
+    case "$type" in wifi | 802-11-wireless | ethernet | 802-3-ethernet) ;; *) return 2 ;; esac
+    name=$(connections::_get "$uuid" connection.id) || return 1
+    record=$(connections::_settings "$uuid" "$type") || return 1
     while IFS=: read -r row_uuid row_device; do
         if [[ $row_uuid == "$uuid" ]] && profiles::valid_interface "$row_device" && [[ $row_device != any ]]; then
             interface=$row_device active=true
@@ -247,14 +215,17 @@ connections::_connection() {
         observed=$(connections::_run ip -j address show dev "$interface") || observed='[]'
         addresses=$(jq -c '[.[]?.addr_info[]?|select(.scope=="global")|(.local+"/"+(.prefixlen|tostring))]|unique' <<<"$observed") || addresses='[]'
         while IFS= read -r address; do
-            subnet=$(connections::_subnet "$address") || continue
+            subnet=$(profiles::network "$address") || continue
             subnets=$(jq -c --arg subnet "$subnet" '.+[$subnet]|unique' <<<"$subnets") || return 1
         done < <(jq -r '.[]' <<<"$addresses")
         if connections::_physical "$interface" && [[ $(jq length <<<"$subnets") -gt 0 ]]; then lan=true; fi
     fi
     sources=${3-}
     if [[ -z $sources ]]; then sources=$(connections::_source_files "$uuid") || return 1; fi
-    record=$(jq -cn --arg uuid "$uuid" --arg name "$name" --arg type "$type" --arg interface "$interface" --argjson active "$active" --argjson addresses "$addresses" --argjson subnets "$subnets" --argjson lan "$lan" --arg autoconnect "$autoconnect" --arg llmnr "$llmnr" --arg mdns "$mdns" --arg mac "$mac" --argjson sources "$sources" '{uuid:$uuid,name:($name|gsub("[\u0000-\u001f\u007f]";" ")|.[0:256]),type:$type,interface:$interface,active:$active,addresses:$addresses,subnets:$subnets,lan_candidate:$lan,autoconnect:$autoconnect,llmnr:$llmnr,mdns:$mdns,mac:$mac,source_files:$sources}') || return 1
+    record=$(jq -c --arg name "$name" --arg interface "$interface" --argjson active "$active" --argjson addresses "$addresses" \
+        --argjson subnets "$subnets" --argjson lan "$lan" --argjson sources "$sources" '
+        .+{name:($name|gsub("[\u0000-\u001f\u007f]";" ")|.[0:256]),interface:$interface,active:$active,
+           addresses:$addresses,subnets:$subnets,lan_candidate:$lan,source_files:$sources}' <<<"$record") || return 1
     if [[ $active_listing == unavailable ]]; then
         active_known=false
         runtime='{"state":"unknown","summary":"Saved settings are readable, but active connections could not be inspected."}'
@@ -585,10 +556,6 @@ connections::_save() {
     fi
     core::record "CONNECTION $uuid $profile $auto $discovery $mac" || return 1
     core::log 'Saved connection choices verified. No reconnect was requested.'
-}
-
-connections::reconnect() {
-    connections::_activate reconnect "$@"
 }
 
 connections::_activate() {
