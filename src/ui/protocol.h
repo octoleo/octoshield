@@ -26,6 +26,7 @@ typedef enum {
 typedef struct {
     OctoshieldEventType type;
     gchar *text;
+    gchar *code;
     gboolean success;
     gboolean change_started_known;
     gboolean change_started;
@@ -37,7 +38,8 @@ GQuark octoshield_protocol_error_quark(void);
 /* Parse one bounded JSONL record (optional final LF or CRLF). A negative length
  * of -1 means NUL-terminated input. Initialize event with {0}; clear each
  * successful result before reusing it. On failure event is left unchanged.
- * Text is owned by the event. LOG/CONFIRM text is sanitized for plain display;
+ * Text and the optional event-specific code are owned by the event.
+ * LOG/CONFIRM text is sanitized for plain display;
  * DATA preserves JSON bytes and callers must parse it and sanitize each display
  * field. Neither form may be passed to a markup interpreter. Unknown fields are ignored for protocol
  * extensibility; required fields and their JSON types are checked strictly.

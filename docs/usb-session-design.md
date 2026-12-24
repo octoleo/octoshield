@@ -43,10 +43,17 @@ output streams have drained.
 
 ## Guided USB decisions
 
-During enrollment, review connected devices individually. Keep essential
-input and hubs available. The helper rechecks the complete device set before
+For a fresh profile, inspect the initial set before enabling USBGuard. Make
+one Include or Skip decision for each eligible device, then confirm the
+profile’s final membership. Standalone setup retains the individual
+recognition step. Keep essential input and hubs available. The helper rechecks the complete device set before
 enabling protection. Enrollment for an inactive profile leaves the current
 profile in effect.
+
+The helper marks membership and recognition prompts with `usb_include` and
+`usb_identify`. Only the validated event code selects the button labels.
+A verified save can report `profile_saved` even if activation later fails.
+The final result still requires the completion event and process exit.
 
 The status observer publishes a bounded, sanitized inventory for navigation
 without elevation. Device rows show current authorization, device type, port,

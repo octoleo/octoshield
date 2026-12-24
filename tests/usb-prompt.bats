@@ -46,6 +46,19 @@ setup() {
     [ "$(jq length "$USB_PROMPT_DIRECTORY/seen.json")" -eq 1 ]
 }
 
+@test 'an unreadable sample cannot duplicate a prompt or hide a replacement attachment' {
+    usb_prompt::poll
+    CURRENT=$(jq '.usb.available=false | .usb.devices=[]' <<<"$CURRENT")
+    run usb_prompt::poll
+    [ "$status" -ne 0 ]
+    CURRENT=$(jq -cn --arg old "$TOKEN" --arg next "$OTHER_TOKEN" '
+      {usb:{available:true,state:"partial",devices:[$old,$next,$next|{token:.,profile:"conference",state:"blocked"}]}}')
+    usb_prompt::poll
+    usb_prompt::poll
+    [ "$(wc -l <"$PROMPT_LOG")" -eq 2 ]
+    jq -e --arg key "conference:$OTHER_TOKEN" '. == [$key]' "$USB_PROMPT_DIRECTORY/pending.json"
+}
+
 @test 'multiple pending devices are batched into one review activation' {
     CURRENT=$(jq --arg token "$OTHER_TOKEN" '.usb.devices += [{id:2,token:$token,profile:"conference",state:"blocked"}]' <<<"$CURRENT")
     usb_prompt::poll
@@ -217,4 +230,51 @@ setup() {
     run usb_prompt::run
     [ "$status" -eq 1 ]
     [[ "$output" == *'desktop user'* ]]
+}
+
+@test 'reused USB numbers prompt once per changed attachment and profile, while remembered devices stay quiet' {
+    # Exercise the inventory and review keys together. Only native state is mocked.
+    # shellcheck source=src/lib/usb.sh
+    source "$BATS_TEST_DIRNAME/../src/lib/usb.sh"
+    local scope=office invocation=first port=1-2 function_code=03:01:01 target=allow
+    core::require_root() { :; }
+    usb::active_profile() { printf '%s\n' "$scope"; }
+    usb::_attachment_context() { printf '%s\n' "$invocation"; }
+    usb::_profile_policy() {
+        if [[ $1 == office ]]; then printf '%s\n' 'allow id 1234:5678 hash "fixture" via-port "1-2"'; fi
+    }
+    usbguard() {
+        [[ $1 == list-devices ]] || return 1
+        printf '7: %s id 1234:5678 hash "fixture" via-port "%s" with-interface %s\n' "$target" "$port" "$function_code"
+    }
+    status::read_usb() {
+        local rows
+        rows=$(usb::devices_json) || return 1
+        jq -c '{usb:{available:true,state:"active",devices:.}}' <<<"$rows"
+    }
+    usb_prompt::poll
+    invocation=reboot
+    usb_prompt::poll
+    [ ! -e "$PROMPT_LOG" ]
+    usb::devices_json | jq -e '.[0].remembered'
+    scope=conference target=block
+    usb_prompt::poll
+    usb_prompt::poll
+    usb::devices_json | jq -e '.[0].remembered==false'
+    [ "$(wc -l <"$PROMPT_LOG")" -eq 1 ]
+    target=allow
+    usb_prompt::poll
+    invocation=restart target=block
+    usb_prompt::poll
+    function_code=08:06:50
+    usb_prompt::poll
+    port=1-3
+    usb_prompt::poll
+    [ "$(wc -l <"$PROMPT_LOG")" -eq 4 ]
+    scope=office
+    usb::devices_json | jq -e '.[0].remembered==false'
+    usb_prompt::poll
+    usb_prompt::poll
+    [ "$(wc -l <"$PROMPT_LOG")" -eq 5 ]
+    jq -e 'length==1 and (.[0]|startswith("office:"))' "$USB_PROMPT_DIRECTORY/seen.json"
 }

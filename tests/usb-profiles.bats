@@ -110,7 +110,7 @@ setup() {
     [ "$(cat "$USB_STATE_DIR/active-profile")" = conference ]
     [ "$(cat "$USB_STATE_DIR/legacy.rules")" = "$TEST_RULE" ]
     [ "$(cat "$USB_STATE_DIR/profiles/conference.rules")" = "$TEST_RULE" ]
-    grep -q 'physically recognize ALL listed devices' "$TEST_CALLS"
+    grep -q 'Remember this exact set only for USB profile conference' "$TEST_CALLS"
     run ! grep -q storagehash "$USB_STATE_DIR/profiles/conference.rules"
     grep -Fx 'systemctl restart usbguard.service' "$TEST_CALLS"
     [ ! -e "$USB_STATE_DIR/profile-pending" ]
@@ -140,7 +140,7 @@ setup() {
     run usb::profile_apply conference
     [ "$status" -eq 0 ]
     [ -z "$(cat "$USB_CONFIG_DIR/rules.conf")" ]
-    run ! grep -q 'physically recognize' "$TEST_CALLS"
+    run ! grep -q '^confirm ' "$TEST_CALLS"
 }
 
 @test "device topology race after preflight refuses profile changes" {
@@ -335,17 +335,20 @@ setup() {
     [[ $output != *'\\u001b'* ]]
 }
 
-@test "fresh profile activation invokes guarded explicit initial enrollment" {
-    rm "$USB_STATE_DIR/enrolled"
-    usb::apply() {
-        printf 'physical-enrollment\n' >>"$TEST_CALLS"
-        touch "$USB_STATE_DIR/enrolled"
-    }
-    run usb::profile_apply conference
-    [ "$status" -eq 0 ]
-    [[ $output == *'Canceling the upcoming profile switch keeps that protection active'* ]]
-    grep -Fx physical-enrollment "$TEST_CALLS"
-    grep -q 'physically recognize ALL listed devices' "$TEST_CALLS"
+@test "a rebooted approved device stays quiet only on its approved port and profile" {
+    usb::profile_apply office
+    printf '22222222-2222-3333-4444-555555555555\n' >"$USB_PROC_DIR/sys/kernel/random/boot_id"
+    TEST_INVOCATION=abcdef0123456789abcdef0123456789
+    : >"$TEST_CALLS"
+    usb::profile_preflight office
+    usb::devices_json | jq -e 'any(.[]; .id==7 and .remembered and .state=="allowed")'
+    run ! grep -q '^confirm ' "$TEST_CALLS"
+    sed -i 's/1-1/1-3/;s/^7: allow/7: block/' "$TEST_DEVICES"
+    usb::devices_json | jq -e 'any(.[]; .id==7 and (.remembered|not) and .state=="blocked")'
+    sed -i 's/1-3/1-1/;s/^7: block/7: allow/' "$TEST_DEVICES"
+    : >"$USB_STATE_DIR/profiles/home.rules"
+    usb::profile_apply home
+    usb::devices_json | jq -e 'any(.[]; .id==7 and (.remembered|not) and .state=="blocked")'
 }
 
 @test "USB enrollment cannot create permissions for an unknown named profile" {

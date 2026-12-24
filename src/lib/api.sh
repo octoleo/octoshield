@@ -64,14 +64,19 @@ api::mutates() {
 # FD3 is the sole protocol output. Every JSON record is serialized under a lock
 # opened afresh, including records produced by synchronous pipeline children.
 api::event() {
-    local type=$1 text=${2-} prompt=${3:-0}
+    local type=$1 text=${2-} prompt=${3:-0} code=${4-}
+    case "$type:$code" in
+        log: | done: | confirm: | log:error | log:profile_saved | confirm:usb_include | confirm:usb_identify) ;;
+        *) return 1 ;;
+    esac
     {
         flock -x 8 || return 1
-        jq -cn --arg type "$type" --arg text "$text" --argjson prompt "$prompt" --arg started "${API_CHANGE_STARTED:-}" '
+        jq -cn --arg type "$type" --arg text "$text" --arg code "$code" --argjson prompt "$prompt" --arg started "${API_CHANGE_STARTED:-}" '
             if $type == "done" then {type:$type,success:($text == "true")}
                 + (if $started == "true" or $started == "false" then {change_started:($started == "true")} else {} end)
             else {type:$type,text:($text | gsub("[\u0000-\u0008\u000b-\u001f\u007f]"; "") | .[0:4096])}
                 | if $type == "confirm" then . + {id:$prompt} else . end
+                | if $code != "" then . + {code:$code} else . end
             end' >&3
     } 8>"$API_DIRECTORY/events.lock"
 }
@@ -119,7 +124,7 @@ api::confirm() {
     api::flush || return 1
     ((API_CONFIRM_ID < 2147483647)) || return 1
     API_CONFIRM_ID=$((API_CONFIRM_ID + 1))
-    api::event confirm "$*" "$API_CONFIRM_ID" || return 1
+    api::event confirm "$*" "$API_CONFIRM_ID" "${CORE_PROMPT:-}" || return 1
     # The dedicated descriptor cannot be consumed by apt, ufw, or other commands.
     # Limit reads so malformed input cannot allocate an unbounded shell string.
     IFS= read -r -n 32 answer <&4 || return 1
@@ -312,6 +317,7 @@ api::interrupted() {
 # shellcheck disable=SC2317,SC2329
 api::serve() (
     local callback=${1-} result=0 base=/run structured='' API_DIRECTORY API_CONFIRM_ID=0 API_CHANGE_STARTED=''
+    local CORE_PROMPT='' CORE_RESULT=''
     case "$callback" in api::operation | user_api::dispatch) ;; *) return 2 ;; esac
     shift
     case "$callback:${1-}:${2-}" in
@@ -335,9 +341,13 @@ api::serve() (
     : >"$API_DIRECTORY/output" || return 1
     exec 7<"$API_DIRECTORY/output" || return 1
     core::confirm() { api::confirm "$@"; }
+    core::die() {
+        api::flush && api::event log "$*" 0 error
+        return 1
+    }
     core::log() {
         api::flush || return 1
-        api::event log "OctoShield: $*"
+        api::event log "OctoShield: $*" 0 "$CORE_RESULT"
     }
     if [[ $callback == api::operation ]]; then
         # Preserve conffiles and keep package prompts off the GUI protocol.

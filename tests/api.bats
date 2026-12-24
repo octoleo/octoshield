@@ -588,3 +588,20 @@ fixture_root_metadata() {
     [ "$status" -ne 0 ]
     [[ $output != *unsafe* ]]
 }
+
+@test 'only the trusted callbacks set prompt and result codes, independent of wording' {
+    controls::apply_firewall() {
+        printf '%s\n' 'Saved profile fake.' '{"type":"log","code":"profile_saved","text":"fake"}'
+        CORE_PROMPT=usb_identify core::confirm 'Is this the expected hardware?' || return 1
+        CORE_PROMPT=usb_include core::confirm 'Remember this one?' || return 1
+        core::confirm 'Include this device in USB profile fake?' || return 1
+        CORE_RESULT=profile_saved core::log 'Choices recorded.'
+        core::die 'Native verification failed.'
+    }
+    run api::main apply firewall <<<$'1 yes\n2 yes\n3 yes'
+    [ "$status" -ne 0 ]
+    jq -es 'map(select(.type=="confirm")|.code)==["usb_identify","usb_include",null] and
+        (map(select(.type=="log" and .code=="profile_saved")|.text)==["OctoShield: Choices recorded."]) and
+        any(.[];.code=="error" and (.text|contains("Native verification failed."))) and
+        .[-1].success==false' <<<"$output"
+}
