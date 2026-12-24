@@ -42,3 +42,8 @@ window.shield-window, window.shield-dialog { background-color: @shield_bg; color
 .shield-progress progress { background-color: @shield_accent; }
 .shield-tile { background-color: alpha(@shield_accent,.10); color: @shield_accent; border-radius: 10px; padding: 8px; }
 .shield-status { background-color: alpha(currentColor,.10); padding: 4px 8px; border-radius: 8px; font-size: .92em; font-weight: 600; }
+.shield-window .shield-control { padding: 6px 14px; min-height: 54px; }
+.shield-control .title, .shield-sidebar row { font-weight: 600; }
+.shield-control button.suggested-action { min-width: 76px; }
+.shield-control .shield-status { font-size: 1em; }
+.shield-sidebar row:last-child { margin-top: 14px; }
