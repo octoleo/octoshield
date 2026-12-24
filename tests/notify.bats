@@ -114,14 +114,68 @@ notify_fixture::status_changes() {
     [ "$(cat "$NOTIFY_LOG")" = "firewall $target" ]
 }
 
-@test 'failed network and Docker reads are unknown and recovery is quiet' {
-    local before failed after
-    before=$(jq '.checked_at=1 | .exposures.containers.publications={}' <<<"$CURRENT")
-    failed=$(notify::settle "$before" "$(jq '.checked_at=2 | .network={available:false} | .exposures.containers.publications=null' <<<"$before")")
-    after=$(notify::settle "$failed" "$(jq '.checked_at=3 | .network.fingerprint="new" | .exposures.containers.publications={demo:["port/*"]}' <<<"$before")")
-    notify_fixture::status_changes "$before" "$failed"
-    notify_fixture::status_changes "$failed" "$after"
+# Use the real polling path with synthetic reads, including a failed status::read.
+notify_fixture::recover() {
+    local network=$1 binding=$2 expected=$3 initial gap recovered sample status_previous status_unavailable
+    local old_job
+    status::read() { [[ -n $sample ]] && printf '%s\n' "$sample"; }
+    notify::unlocked() { return 0; }
+    notify::message() { :; }
+    notify::open_message() { printf '%s %s\n' "$3" "${4-}" >>"$NOTIFY_LOG"; }
+    initial=$(jq -c '.checked_at=1 | .usb.pending=0 | .network.shares={one:"same"} |
+        .exposures.containers.publications={demo:["port/address"]}' <<<"$CURRENT")
+    recovered=$(jq -c --arg net "$network" --arg binding "$binding" '.checked_at=3 |
+        .network.fingerprint=$net | .network.shares.one=$net |
+        .exposures.containers.publications.demo=[$binding]' <<<"$initial")
+    for gap in '' '.network={available:false}' '.exposures.containers.publications=null' \
+        '.network={available:false} | .exposures.containers.publications=null'; do
+        [[ -z $gap ]] || gap=$(jq -c ".checked_at=2 | $gap" <<<"$initial")
+        : >"$NOTIFY_LOG"
+        status_previous='' status_unavailable=0
+        for sample in "$initial" "$gap" "$gap" "$recovered" "$recovered" \
+            "$(jq '.checked_at=4' <<<"$recovered")" "$(jq '.checked_at=5' <<<"$recovered")"; do
+            old_job=${!:-}
+            notify::poll_status
+            if [[ -n ${!:-} && ${!:-} != "$old_job" ]]; then wait "$!"; fi
+            if [[ $sample == "$recovered" ]]; then
+                [[ $(cat "$NOTIFY_LOG") != *firewall* ]]
+            fi
+        done
+        [ "$(cat "$NOTIFY_LOG")" = "$expected" ]
+    done
+}
+
+@test 'unchanged uplink and publication recover quietly through partial and full outages' {
+    notify_fixture::recover same port/address ''
+}
+
+@test 'only the changed uplink alerts after two distinct recovered samples' {
+    notify_fixture::recover other port/address 'firewall one'
+}
+
+@test 'only the broadened publication alerts on recovery' {
+    notify_fixture::recover same 'port/*' 'containers demo'
+}
+
+@test 'independent uplink and service changes both alert once on recovery' {
+    notify_fixture::recover other 'port/*' $'containers demo\nfirewall one'
+}
+
+@test 'an unknown first sample has no implied network or service baseline' {
+    local first recovered
+    first=$(notify::settle '' "$(jq '.checked_at=1 | .network={available:false}' <<<"$CURRENT")")
+    recovered=$(notify::settle "$first" "$(jq '.checked_at=2 | .exposures.containers.publications={demo:["port/*"]}' <<<"$CURRENT")")
+    notify_fixture::status_changes "$first" "$recovered"
     [ ! -e "$NOTIFY_LOG" ]
+}
+
+@test 'one network warning targets every affected grant in stable order' {
+    local old changed
+    notify::open_message() { printf '%s %s\n' "$3" "$4" >>"$NOTIFY_LOG"; }
+    old=$(jq '.network.shares={z:"same",a:"same",b:"other"}' <<<"$CURRENT")
+    changed=$(jq '.network={fingerprint:"new",shares:{b:"other",z:"new",a:"new"}}' <<<"$old")
+    notify_fixture::status_changes "$old" "$changed"
+    [ "$(cat "$NOTIFY_LOG")" = 'firewall a,z' ]
 }
 
 @test 'service recreation is quiet, narrowing is quiet and broadening opens one exact target' {
@@ -136,6 +190,13 @@ notify_fixture::status_changes() {
     stopped=$(notify::settle "$old" "$(jq '.checked_at=2 | .exposures.containers.publications={}' <<<"$old")")
     snapshot=$(jq '.containers[0] |= (.id="two" | .name="replacement" | .ports["80/tcp"]|=reverse)' <<<"$snapshot")
     [ "$(status::_publications "$snapshot")" = "$publications" ]
+    # A missing service can return before or after the grace period without
+    # an intermediate poll. The deadline runs from its last verified presence.
+    notify_fixture::status_changes "$stopped" "$(jq '.checked_at=180' <<<"$old")"
+    [ ! -e "$NOTIFY_LOG" ]
+    notify_fixture::status_changes "$stopped" "$(jq '.checked_at=181' <<<"$old")"
+    [ "$(cat "$NOTIFY_LOG")" = "containers $token" ]
+    rm "$NOTIFY_LOG"
     new=$(notify::settle "$stopped" "$(jq '.checked_at=3' <<<"$old")")
     notify_fixture::status_changes "$old" "$stopped"
     notify_fixture::status_changes "$stopped" "$new"

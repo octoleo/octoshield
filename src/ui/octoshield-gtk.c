@@ -341,7 +341,7 @@ struct App {
     GtkLabel *overview_issues;
     guint overview_rows;
     const char *review_focus, *alert_topic;
-    char alert_token[65];
+    GStrv alert_targets;
     const char *diagnostics_topic;
     GtkLabel *profile_details;
     GtkLabel *profile_issue;
@@ -1426,7 +1426,7 @@ static void reset_profile_defaults(App *app)
 static void clear_private_state(App *app)
 {
     app->alert_topic = app->review_focus = app->diagnostics_topic = NULL;
-    *app->alert_token = 0;
+    g_clear_pointer(&app->alert_targets, g_strfreev);
     app->private_refresh = app->private_refresh_manual = 0;
     g_clear_handle_id(&app->private_refresh_idle, g_source_remove);
     clear_activity(app);
@@ -4328,6 +4328,27 @@ static void connections_refresh_clicked(GtkButton *button, gpointer data)
     queue_private_refresh(data, CONNECTIONS_INSPECTION);
 }
 
+/* Digests identify groups, never individual ports or public interface names. */
+static GtkWidget *affected_permissions(App *app)
+{
+    GtkWidget *first = NULL;
+    guint found = 0;
+    for (GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(app->access_rules)); row; row = gtk_widget_get_next_sibling(row)) {
+        AccessRule *rule = g_object_get_data(G_OBJECT(row), "access-rule");
+        if (!rule) continue;
+        g_autofree gchar *key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, string_member(rule->rule, "id", ""), -1);
+        if (!g_strv_contains((const char *const *)app->alert_targets, key)) continue;
+        g_autofree gchar *label = g_strdup_printf("Network changed · %s", adw_preferences_row_get_title(ADW_PREFERENCES_ROW(row)));
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), label);
+        if (!first) first = row;
+        found++;
+    }
+    if (found < g_strv_length(app->alert_targets))
+        toast(app, "Some affected permissions are no longer in the verified list. Check the current firewall.");
+    g_clear_pointer(&app->alert_targets, g_strfreev);
+    return first;
+}
+
 /* Follow the user's navigation once, after any queued inspection has populated
  * the page. A delayed reply must not take focus after they navigate away. */
 static void focus_reviewed_row(App *app)
@@ -4348,16 +4369,8 @@ static void focus_reviewed_row(App *app)
             }
         }
     } else if (g_str_equal(topic, "firewall") && g_strcmp0(page, "office") == 0) {
-        if (*app->alert_token) {
-            for (GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(app->access_rules)); row; row = gtk_widget_get_next_sibling(row)) {
-                AccessRule *rule = g_object_get_data(G_OBJECT(row), "access-rule");
-                if (!rule) continue;
-                g_autofree gchar *key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, string_member(rule->rule, "id", ""), -1);
-                if (g_str_equal(key, app->alert_token)) { target = row; break; }
-            }
-            *app->alert_token = 0;
-            if (!target) toast(app, "The affected permission is no longer in the verified list. Review the current firewall.");
-        } else if (app->access_ready) target = gtk_widget_get_first_child(GTK_WIDGET(app->access_rules));
+        if (app->alert_targets) target = affected_permissions(app);
+        else if (app->access_ready) target = gtk_widget_get_first_child(GTK_WIDGET(app->access_rules));
         else if (app->access_can_reconcile) target = GTK_WIDGET(app->access_reconcile);
         else if (gtk_widget_get_visible(GTK_WIDGET(app->access_last_change))) target = GTK_WIDGET(app->access_last_change);
         if (target == NULL) target = GTK_WIDGET(app->access_profile);
@@ -6088,8 +6101,17 @@ static const char *notification_topic(int argc, char **argv)
 {
     static const char *const topics[] = {"firewall","usb","network","services","monitor","updates","apparmor","containers"};
     if ((argc != 3 && argc != 4) || !g_str_equal(argv[1], "--review")) return NULL;
-    if (argc == 4 && ((!g_str_equal(argv[2], "firewall") && !g_str_equal(argv[2], "containers")) ||
-                      strlen(argv[3]) != 64 || strspn(argv[3], "0123456789abcdef") != 64)) return NULL;
+    if (argc == 4) {
+        gboolean firewall = g_str_equal(argv[2], "firewall");
+        if (!firewall && !g_str_equal(argv[2], "containers")) return NULL;
+        /* At most one token per firewall rule, or one published service. */
+        const char *token = argv[3];
+        for (guint count = 1; ; count++, token += 65) {
+            if (count > (firewall ? 256U : 1U) || strspn(token, "0123456789abcdef") != 64) return NULL;
+            if (!token[64]) break;
+            if (token[64] != ',') return NULL;
+        }
+    }
     for (guint i = 0; i < G_N_ELEMENTS(topics); i++)
         if (g_str_equal(argv[2], topics[i])) return topics[i];
     return NULL;
@@ -6102,8 +6124,8 @@ static void review_notification(App *app)
     if (!topic || !administrator_ready(app) || app->shutting_down || app->operation || app->preview || app->usb_prompt) return;
     app->alert_topic = NULL;
     if (g_str_equal(topic, "containers")) {
-        inspect_diagnostics(app, topic, 0, *app->alert_token ? app->alert_token : NULL);
-        *app->alert_token = 0;
+        inspect_diagnostics(app, topic, 0, app->alert_targets ? app->alert_targets[0] : NULL);
+        g_clear_pointer(&app->alert_targets, g_strfreev);
         return;
     }
     for (guint i = 0; i < app->status_rows->len; i++) {
@@ -6130,7 +6152,8 @@ static int application_command_line(GApplication *application, GApplicationComma
     g_application_activate(application);
     if (topic && !app->shutting_down) {
         app->alert_topic = topic;
-        g_strlcpy(app->alert_token, argc == 4 ? argv[3] : "", sizeof app->alert_token);
+        g_clear_pointer(&app->alert_targets, g_strfreev);
+        if (argc == 4) app->alert_targets = g_strsplit(argv[3], ",", -1);
         review_notification(app);
     } else if (argc == 2 && !app->shutting_down && app->usb_automatic) {
         g_autofree gchar *path = g_build_filename(g_get_user_runtime_dir(), "octoshield", "usb-prompts", "pending.json", NULL);
@@ -6182,6 +6205,7 @@ int main(int argc, char **argv)
     int result = g_application_run(G_APPLICATION(app.application), argc, argv);
     if (app.session != NULL) g_output_stream_close(app.session->input, NULL, NULL);
     g_clear_object(&app.login_session);
+    g_strfreev(app.alert_targets);
     branding_clear(&app);
     if (app.operation_widgets != NULL)
         g_ptr_array_unref(app.operation_widgets);

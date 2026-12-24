@@ -519,7 +519,7 @@ status::_uplinks() {
 }
 
 status::network_snapshot() {
-    local records fingerprint count rules='' shares='' id interface target scope
+    local records fingerprint count rules='' shares='' id interface target scope previous=''
     if ! records=$(status::_uplinks); then
         printf '%s\n' '{"available":false,"fingerprint":null,"connected_count":null}'
         return
@@ -531,13 +531,16 @@ status::network_snapshot() {
     # interface names, saved rules, connection identities or addresses.
     if declare -F profile_controls::_read >/dev/null && rules=$(profile_controls::_read firewall 2>/dev/null); then
         rules=$(jq -r '[.policy.rules[]? | select(.expires_at==0 or .expires_at>now)] |
-          unique_by(.interface)[] | [(.group//.id),.interface]|@tsv' <<<"$rules") || return 1
+          unique_by(.group//.id) | sort_by(.interface)[] | [(.group//.id),.interface]|@tsv' <<<"$rules") || return 1
         while IFS=$'\t' read -r id interface; do
             [[ -n $id ]] || continue
             target=$(status::_digest "$id") || return 1
-            scope=$fingerprint
-            if [[ $interface != any ]]; then
-                scope=$(status::_digest "$(awk -v dev="$interface" '$1==dev' <<<"$records")") || return 1
+            if [[ $interface != "$previous" ]]; then
+                previous=$interface
+                scope=$fingerprint
+                if [[ $interface != any ]]; then
+                    scope=$(status::_digest "$(awk -v dev="$interface" '$1==dev' <<<"$records")") || return 1
+                fi
             fi
             shares+="$target $scope"$'\n'
         done <<<"$rules"
