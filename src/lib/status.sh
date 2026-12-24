@@ -569,14 +569,17 @@ status::collect() {
         else observed=$(status::control "$name") || return 1; fi
         # Project the adapter result, so device descriptors cannot accidentally
         # leak into the public cache as adapters gain more private fields.
-        observed=$(jq -c '{state,summary,pending:(.pending // 0),profile:(if (.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) then .profile else "unmanaged" end)}' <<<"$observed") || return 1
+        observed=$(jq -c --arg name "$name" '
+            {state,summary,pending:(.pending // 0),profile:(if (.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) then .profile else "unmanaged" end)}
+            + (if .disabled_by_profile==true and (($name=="monitor" and .state=="inactive") or ($name=="services" and .state=="active"))
+               then {disabled_by_profile:true} else {} end)' <<<"$observed") || return 1
         case "$name" in
             firewall | usb | network | services | monitor)
                 observed=$(jq -cn --argjson profiles "$profiles" --argjson value "$observed" --arg name "$name" '
                     if $profiles.available != true then $value + {state:"unknown",summary:"Saved profile state could not be read; effective protection cannot be matched to your requested settings."}
                     elif ($profiles.switch[$name] | IN("skipped","failed","applying","unverified")) then $value + {state:"partial",summary:("Switch to " + $profiles.global + " · " + $profiles.switch[$name] + ". " + $value.summary)}
                     elif ($profiles.results[$name].status | IN("failed","pending","applying")) then $value + {state:"partial",summary:("The requested profile change is " + $profiles.results[$name].status + ". " + $value.summary)}
-                    else $value end') || return 1
+                    else $value end | if .state|IN("partial","unknown") then del(.disabled_by_profile) else . end') || return 1
                 ;;
         esac
         controls=$(jq -cn --argjson current "$controls" --arg name "$name" --argjson value "$observed" '$current + {($name):$value}') || return 1
