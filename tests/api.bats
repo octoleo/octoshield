@@ -6,6 +6,7 @@
 setup() {
     bats_require_minimum_version 1.5.0
     source "$BATS_TEST_DIRNAME/../src/lib/core.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/repair.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/usb.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/office.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profiles.sh"
@@ -382,12 +383,22 @@ setup() {
     jq -e -s '.[0].text == "allow <7> <--permanent>"' <<<"$output"
 }
 
+fixture_root_metadata() {
+    stat() {
+        case "$2" in
+            '%u:%a') command stat -c '0:%a' -- "$4" ;;
+            '%u:%a:%h:%s') command stat -c '0:%a:%h:%s' -- "$4" ;;
+            *) command stat "$@" ;;
+        esac
+    }
+}
+
 @test 'backup inspection shows action history without configuration contents' {
     local id=20261012T120000Z-123
     mkdir -p "$CORE_STATE/backups/$id/original/etc"
     printf 'WRITE /etc/test\n' >"$CORE_STATE/backups/$id/actions.log"
     printf 'secret\n' >"$CORE_STATE/backups/$id/original/etc/test"
-    stat() { printf '0\n'; }
+    fixture_root_metadata
     run api::main backup-show "$id"
     [ "$status" -eq 0 ]
     jq -e -s '.[0].text == "WRITE /etc/test" and all(.[]; (.text // "") != "secret")' <<<"$output"
@@ -548,4 +559,32 @@ setup() {
     run api::main profile restore services <<<'1 yes'
     [ "$status" -eq 5 ]
     grep -q '^record UNVERIFIED' "$TEST_CALLS"
+}
+
+@test 'activity lists private actions newest first without copying log contents or claiming restoration' {
+    local id=20261012T120000Z-123 other=20261013T130100Z-124
+    mkdir -p "$CORE_STATE/backups"/{"$id","$other"}
+    printf '%s\n' '2026-10-12T12:00:00Z BEGIN GUI profile apply office network' '2026-10-12T12:01:01Z BACKUP secret' '2026-10-12T12:01:03Z COMPLETE' >"$CORE_STATE/backups/$id/actions.log"
+    printf '%s\n' '2026-10-13T13:01:00Z BEGIN access revoke office g1-2-3' '2026-10-13T13:02:40Z PARTIAL later step declined' >"$CORE_STATE/backups/$other/actions.log"
+    fixture_root_metadata
+    run api::main backups
+    [ "$status" -eq 0 ]
+    jq -es '.[0].type=="data" and .[1].success and
+        (.[0].text|fromjson|.kind=="activity" and (.records|length)==2 and .records[0].outcome=="Partial"
+        and .records[1].action=="profile apply office network" and .records[1].outcome=="Completed")' <<<"$output"
+    [[ $output != *secret* && $output != *original* ]]
+}
+
+@test 'unsafe activity records are omitted and cannot be opened by identifier' {
+    local id=20261012T120000Z-123
+    mkdir -p "$CORE_STATE/backups/$id"
+    printf 'unsafe\n' >"$CORE_STATE/backups/$id/actions.log"
+    ln "$CORE_STATE/backups/$id/actions.log" "$CORE_STATE/other"
+    fixture_root_metadata
+    run api::main backups
+    [ "$status" -eq 0 ]
+    jq -es '.[0].text|fromjson|.incomplete and .records==[]' <<<"$output"
+    run api::main backup-show "$id"
+    [ "$status" -ne 0 ]
+    [[ $output != *unsafe* ]]
 }

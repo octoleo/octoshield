@@ -592,6 +592,16 @@ profile_controls::_restore_native() {
             core::die 'Network settings or the recovery baseline changed during review. Refresh and review again.'
             return 1
         }
+    elif [[ $control == services || $control == monitor ]]; then
+        current=$(profile_controls::_services_snapshot "$control") || return 1
+        jq -e --argjson before "$before" '[.units[].unit] == [$before.units[].unit]' <<<"$current" >/dev/null || {
+            core::die 'The installed services differ from the original baseline. Review the unit list before restoring.'
+            return 1
+        }
+        jq -r --argjson before "$before" '
+            .units | to_entries[] | $before.units[.key] as $original |
+            "\(.value.unit) · \(.value.enabled), \(.value.active) → \($original.enabled), \($original.active)"' <<<"$current" || return 1
+        core::confirm 'Restore these original service states? Starting or stopping services can affect access and monitoring.' || return 3
     fi
     if [[ $control != firewall ]]; then
         [[ $(profile_controls::_read "$control") == "$saved" ]] && profile_controls::conflict "$control" || return 1

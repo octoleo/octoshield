@@ -70,29 +70,28 @@ updates::check() (
     release="https://github.com/octoleo/octoshield/releases/tag/v$latest"
     if updates::newer "$latest" "$current"; then
         available=true state=available
-        message="OctoShield $latest is available. Open the official release and install the matching Debian package with your package manager."
+        message="Open the downloaded Debian package with Ubuntu’s installer to update OctoShield."
     else
         message='No newer stable release is available.'
     fi
     if platform=$(updates::platform); then
         case "$platform" in ubuntu24.04/amd64 | ubuntu26.04/amd64) ;; *) platform='' ;; esac
     else platform=''; fi
-    if [[ -n $platform ]]; then
+    if [[ $available == false ]]; then
+        download=''
+    elif [[ -n $platform ]]; then
         asset="octoshield_${latest}_${platform%/*}_amd64.deb"
         download="https://github.com/octoleo/octoshield/releases/download/v$latest/$asset"
         if ! jq -e --arg name "$asset" --arg url "$download" \
             '[.assets[] | select(.name == $name and .browser_download_url == $url and .state == "uploaded" and (.size | type == "number" and . > 0))] | length == 1' \
             "$response" >/dev/null 2>&1; then
-            download='' state=unsupported
+            download='' state=unsupported available=false
             message='The official release has no verified package link for this system. Open the release for supported builds.'
         fi
     else
-        state=unsupported
+        state=unsupported available=false
         message='Automatic package selection supports Ubuntu 24.04 and 26.04 on amd64. Open the official release for source and build instructions.'
     fi
-    # Development/review packages may be ahead of the current public release.
-    # Never offer a direct package link that would downgrade this installation.
-    if updates::newer "$current" "$latest"; then download=''; fi
     updates::_result "$current" "$latest" "$state" "$release" "$download" "$platform" "$message" "$available"
 )
 

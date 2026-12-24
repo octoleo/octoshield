@@ -424,7 +424,9 @@ usb::profile_restore() {
         core::die 'No pre-profile USB policy is available to restore.'
         return 1
     }
-    usb::profile_preflight legacy && usb::profile_apply legacy
+    usb::profile_preflight legacy || return
+    core::confirm 'Restore the original USB permissions and recheck the displayed devices?' || return 3
+    usb::profile_apply legacy
 }
 
 # A missing file and an explicitly empty allowlist have different meanings.

@@ -354,11 +354,52 @@ desktop::write_values() {
     done
 }
 
+# Use the same review for the terminal and the normal-user GUI adapter.
+desktop::review() {
+    local -n proposed=$1
+    local i label old new
+    local -a names=('Idle timeout' 'Lock when blanked' 'Lock delay' 'Prevent screen locking'
+        'Automatic mounting' 'Open mounted media' 'Prevent autorun')
+    printf 'GNOME settings for this user · current → proposed\n'
+    for i in "${!DESKTOP_SCHEMA[@]}"; do
+        label=${names[i]:-}
+        if [[ -z $label ]]; then
+            label=${DESKTOP_SCHEMA[i]##*.}
+            label="${label^^} sharing"
+        fi
+        old=${DESKTOP_CURRENT[i]} new=${proposed[i]}
+        if [[ ${DESKTOP_TYPE[i]} == uint32 ]]; then
+            old="${old#uint32 } seconds" new="${new#uint32 } seconds"
+        fi
+        printf '%s · %s → %s\n' "$label" "$old" "$new"
+    done
+    if [[ $1 == DESKTOP_TARGET ]]; then
+        core::confirm 'Apply these GNOME settings and retain the original values privately? Idle locking begins after five minutes with no extra delay.' || return 1
+    else
+        core::confirm 'Restore these original GNOME preferences? This could reduce locking or enable sharing.' || return 1
+    fi
+    local -a values=("${DESKTOP_CURRENT[@]}") schemas=("${DESKTOP_SCHEMA[@]}")
+    desktop::state_path false && desktop::preflight write || return 1
+    [[ ${values[*]} == "${DESKTOP_CURRENT[*]}" && ${schemas[*]} == "${DESKTOP_SCHEMA[*]}" ]] || {
+        desktop::error 'GNOME settings changed during review. Review the current values before trying again.'
+        return 1
+    }
+    if [[ $1 != DESKTOP_TARGET ]]; then
+        local -a current_baseline=()
+        desktop::read_baseline current_baseline || return 1
+        [[ ${current_baseline[*]} == "${proposed[*]}" ]] || {
+            desktop::error 'The desktop baseline changed during review. No preferences were written.'
+            return 1
+        }
+    fi
+}
+
 desktop::apply() (
     desktop::require_session || return 1
     desktop::state_path true || return 1
     desktop::lock || return 1
     desktop::preflight write || return 1
+    desktop::review DESKTOP_TARGET || return 1
     desktop::save_baseline || return 1
     desktop::write_values DESKTOP_TARGET || return 1
     printf '%s\n' 'GNOME protection applied: lock after 5 minutes idle, immediate lock on blanking, and removable-media automount/autorun disabled.'
@@ -374,6 +415,7 @@ desktop::restore() (
     # shellcheck disable=SC2034 # Shared with reader/writer through namerefs.
     local -a baseline=()
     desktop::read_baseline baseline || return 1
+    desktop::review baseline || return 1
     desktop::write_values baseline || return 1
     printf '%s\n' 'The original GNOME settings have been restored. The private baseline is retained for repeatable recovery.'
 )
