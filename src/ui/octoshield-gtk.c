@@ -60,87 +60,6 @@ typedef struct Operation Operation;
 typedef struct UsbDevice UsbDevice;
 typedef struct Session Session;
 
-/* A fixed-size native image container controls layout without creating resized
- * bitmap assets. GtkPicture scales the original embedded PNG for the display. */
-typedef struct {
-    GtkWidget parent_instance;
-    GtkWidget *picture;
-    int width;
-    int height;
-} OctoshieldBrand;
-
-typedef GtkWidgetClass OctoshieldBrandClass;
-G_DEFINE_TYPE(OctoshieldBrand, octoshield_brand, GTK_TYPE_WIDGET)
-
-static void octoshield_brand_measure(GtkWidget *widget, GtkOrientation orientation,
-                                     int for_size, int *minimum, int *natural,
-                                     int *minimum_baseline, int *natural_baseline)
-{
-    (void)for_size;
-    OctoshieldBrand *brand = (OctoshieldBrand *)widget;
-    *minimum = *natural = orientation == GTK_ORIENTATION_HORIZONTAL ? brand->width : brand->height;
-    *minimum_baseline = *natural_baseline = -1;
-}
-
-static void octoshield_brand_size_allocate(GtkWidget *widget, int width, int height, int baseline)
-{
-    OctoshieldBrand *brand = (OctoshieldBrand *)widget;
-    gtk_widget_allocate(brand->picture, width, height, baseline, NULL);
-}
-
-static void octoshield_brand_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
-{
-    OctoshieldBrand *brand = (OctoshieldBrand *)widget;
-    /* The original PNGs are opaque. Clip the scaled picture to the outside
-     * shield contour, keeping the contrasting border in both themes. */
-    float width = gtk_widget_get_width(widget), height = gtk_widget_get_height(widget);
-    if (width < 1 || height < 1) return;
-    float scale = MIN(width / 830.f, height / 948.f);
-    graphene_rect_t bounds = GRAPHENE_RECT_INIT(0, 0, width, height);
-    gtk_snapshot_push_mask(snapshot, GSK_MASK_MODE_ALPHA);
-    cairo_t *mask = gtk_snapshot_append_cairo(snapshot, &bounds);
-    cairo_translate(mask, (width - 830 * scale) / 2, (height - 948 * scale) / 2);
-    cairo_scale(mask, scale, scale);
-    cairo_move_to(mask, 415, 49);
-    cairo_line_to(mask, 755, 165);
-    cairo_line_to(mask, 755, 427);
-    cairo_curve_to(mask, 755, 625, 655, 747, 415, 877);
-    cairo_curve_to(mask, 175, 747, 75, 625, 75, 427);
-    cairo_line_to(mask, 75, 165);
-    cairo_close_path(mask);
-    cairo_fill(mask);
-    cairo_destroy(mask);
-    gtk_snapshot_pop(snapshot);
-    gtk_widget_snapshot_child(widget, brand->picture, snapshot);
-    gtk_snapshot_pop(snapshot);
-}
-
-static void octoshield_brand_dispose(GObject *object)
-{
-    OctoshieldBrand *brand = (OctoshieldBrand *)object;
-    g_clear_pointer(&brand->picture, gtk_widget_unparent);
-    G_OBJECT_CLASS(octoshield_brand_parent_class)->dispose(object);
-}
-
-static void octoshield_brand_class_init(OctoshieldBrandClass *class)
-{
-    GtkWidgetClass *widget_class = GTK_WIDGET_CLASS(class);
-    widget_class->measure = octoshield_brand_measure;
-    widget_class->size_allocate = octoshield_brand_size_allocate;
-    widget_class->snapshot = octoshield_brand_snapshot;
-    gtk_widget_class_set_accessible_role(widget_class, GTK_ACCESSIBLE_ROLE_PRESENTATION);
-    G_OBJECT_CLASS(class)->dispose = octoshield_brand_dispose;
-}
-
-static void octoshield_brand_init(OctoshieldBrand *brand)
-{
-    brand->picture = gtk_picture_new();
-    gtk_picture_set_content_fit(GTK_PICTURE(brand->picture), GTK_CONTENT_FIT_CONTAIN);
-    gtk_picture_set_can_shrink(GTK_PICTURE(brand->picture), TRUE);
-    gtk_picture_set_alternative_text(GTK_PICTURE(brand->picture), "OctoShield lion and shield");
-    gtk_widget_set_parent(brand->picture, GTK_WIDGET(brand));
-}
-
 typedef struct {
     const char *id;
     const char *title;
@@ -567,19 +486,16 @@ static void branding_changed(AdwStyleManager *manager, GParamSpec *property, gpo
         gtk_css_provider_load_from_resource(app->style, adw_style_manager_get_dark(app->style_manager)
             ? "/io/vdm/OctoShield/ui/dark.css" : "/io/vdm/OctoShield/ui/light.css");
     for (guint i = 0; i < app->brand_pictures->len; i++)
-        gtk_picture_set_resource(g_ptr_array_index(app->brand_pictures, i), brand_resource(app));
+        gtk_image_set_from_resource(g_ptr_array_index(app->brand_pictures, i), brand_resource(app));
 }
 
-static GtkWidget *brand_widget(App *app, int width, int height)
+static GtkWidget *brand_widget(App *app, int size)
 {
-    OctoshieldBrand *brand = g_object_new(octoshield_brand_get_type(), NULL);
-    brand->width = width;
-    brand->height = height;
-    gtk_widget_set_halign(GTK_WIDGET(brand), GTK_ALIGN_CENTER);
-    gtk_widget_set_valign(GTK_WIDGET(brand), GTK_ALIGN_CENTER);
-    gtk_picture_set_resource(GTK_PICTURE(brand->picture), brand_resource(app));
-    g_ptr_array_add(app->brand_pictures, brand->picture);
-    return GTK_WIDGET(brand);
+    GtkWidget *image = gtk_image_new_from_resource(brand_resource(app));
+    gtk_image_set_pixel_size(GTK_IMAGE(image), size);
+    gtk_widget_set_valign(image, GTK_ALIGN_CENTER);
+    g_ptr_array_add(app->brand_pictures, image);
+    return image;
 }
 
 static void branding_clear(App *app)
@@ -3693,7 +3609,7 @@ static void build_overview(App *app)
     GtkWidget *page = page_new(app, "overview", "Overview", "Current protection and actions that need your attention.");
     GtkWidget *hero = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
     gtk_widget_add_css_class(hero, "shield-hero");
-    gtk_box_append(GTK_BOX(hero), brand_widget(app, 52, 60));
+    gtk_box_append(GTK_BOX(hero), brand_widget(app, 104));
     GtkWidget *copy = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
     gtk_widget_set_hexpand(copy, TRUE);
     app->overview_title = GTK_LABEL(text_label("Reading current status…", "title-2"));
@@ -5749,7 +5665,7 @@ static GtkWidget *build_sidebar(App *app)
     gtk_widget_set_margin_start(brand, 9);
     gtk_widget_set_margin_bottom(brand, 12);
     gtk_widget_set_margin_top(brand, 6);
-    gtk_box_append(GTK_BOX(brand), brand_widget(app, 40, 46));
+    gtk_box_append(GTK_BOX(brand), brand_widget(app, 48));
     GtkWidget *brand_title = text_label("OctoShield", "title-3");
     gtk_label_set_wrap(GTK_LABEL(brand_title), FALSE);
     gtk_box_append(GTK_BOX(brand), brand_title);
@@ -6079,7 +5995,7 @@ static void activate(GApplication *application, gpointer data)
     gtk_widget_set_valign(locked, GTK_ALIGN_CENTER);
     gtk_widget_set_margin_start(locked, 24);
     gtk_widget_set_margin_end(locked, 24);
-    gtk_box_append(GTK_BOX(locked), brand_widget(app, 80, 92));
+    gtk_box_append(GTK_BOX(locked), brand_widget(app, 166));
     GtkWidget *heading = text_label("Unlock OctoShield", "title-1");
     gtk_widget_set_halign(heading, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(locked), heading);
