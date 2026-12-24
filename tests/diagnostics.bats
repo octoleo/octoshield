@@ -188,3 +188,84 @@ docker_fixture() {
     [ "$(printf %s "$output" | wc -c)" -le 24000 ]
     jq -e '.truncated and (.findings|length)>0 and all(.findings[]; (.title|contains("\u202e")|not))' <<<"$output"
 }
+
+@test 'a broad twenty-first service comes first and the rest remain reachable' {
+    status::docker_snapshot() {
+        docker_fixture | jq -c '.containers[0] as $base |
+          .containers=[range(1;22) as $index | $base |
+            .service="service-\($index)" | .id=(("0"*64+($index|tostring))[-64:]) |
+            if $index==21 then .ports["443/tcp"]=[{HostIp:"::",HostPort:"8443"}] else . end]'
+    }
+    run diagnostics::containers
+    [ "$status" -eq 0 ]
+    jq -e '.truncated and .next_offset==20 and .total==24 and (.findings|length)==20 and
+           .findings[0].title=="demo / service-21" and .findings[0].state=="partial" and
+           (.findings[0].detail|contains("[::]:8443 → 443/tcp") and contains("127.0.0.1:8080 → 80/tcp"))' <<<"$output"
+    first=$output
+    DIAGNOSTICS_OFFSET=20
+    run diagnostics::containers
+    [ "$status" -eq 0 ]
+    jq -e --argjson first "$first" '(.truncated|not) and .offset==20 and .next_offset==null and
+           ([$first.findings[].title,.findings[].title]|unique|length)==.total' <<<"$output"
+}
+
+@test 'a service alert resolves only the original project and service after recreation' {
+    status::docker_snapshot() {
+        docker_fixture 0.0.0.0 | jq -c '.containers+=[(.containers[0]|.project="other"|.id=("f"*64))]'
+    }
+    DIAGNOSTICS_TARGET=$(status::service_token '{"project":"other","service":"web","id":"earlier"}')
+    diagnostics::validate show containers 0 "$DIAGNOSTICS_TARGET"
+    run diagnostics::containers
+    [ "$status" -eq 0 ]
+    jq -e '(.findings|length)==1 and .findings[0].title=="other / web" and .findings[0].container_id==("f"*64)' <<<"$output"
+    DIAGNOSTICS_TARGET=$(status::service_token '{"project":"gone","service":"web"}')
+    run diagnostics::containers
+    jq -e '.findings==[] and (.summary|contains("no longer"))' <<<"$output"
+    run diagnostics::validate show network 0 "$DIAGNOSTICS_TARGET"
+    [ "$status" -ne 0 ]
+    run diagnostics::validate show containers 1 "$DIAGNOSTICS_TARGET"
+    [ "$status" -ne 0 ]
+    for value in -1 00 10000 invalid; do
+        run diagnostics::validate show containers "$value"
+        [ "$status" -ne 0 ]
+    done
+}
+
+@test 'unsupported launchers, replicas, old engines and host networking have no automatic repair' {
+    status::docker_snapshot() {
+        docker_fixture 0.0.0.0 | jq -c '.containers[0] as $base | .containers=[
+           ($base | .project="" | .service="" | .files=""), ($base | .service="bad" | .files="relative.yaml"),
+           ($base | .service="host" | .mode="host"), $base, ($base | .id=("f"*64))]'
+    }
+    run diagnostics::containers
+    [ "$status" -eq 0 ]
+    jq -e 'all(.findings[]; .fix!="localize") and any(.findings[]; .detail|contains("Host networking"))
+           and ([.findings[]|select(.title=="demo / web")]|length)==1' <<<"$output"
+    status::docker_snapshot() { docker_fixture 0.0.0.0 27.2.1; }
+    run diagnostics::containers
+    jq -e '.findings[0].state=="partial" and .findings[0].fix==""' <<<"$output"
+}
+
+@test 'diagnostics report real saved differences before active verification limitations' {
+    connections::list() {
+        printf '%s\n' '{"profile":"office","connections":[{"uuid":"1","name":"Desk","active":true,"runtime":{"state":"unknown","summary":"Discovery unavailable."}},{"uuid":"2","name":"Workshop","active":false}],"findings":[{"uuid":"2","field":"autoconnect","expected":"Off","saved":"On"}]}'
+    }
+    run diagnostics::network
+    [ "$status" -eq 0 ]
+    jq -e '.findings[0].title=="Workshop · Automatic connection" and (.findings[0].detail|contains("expects Off. Ubuntu has On.")) and .findings[1].detail=="Discovery unavailable."' <<<"$output"
+}
+
+@test 'firmware and DMA details describe the limits of current kernel evidence' {
+    STATUS_SYS="$BATS_TEST_TMPDIR/sys"
+    diagnostics::validate show secure_boot
+    diagnostics::validate show thunderbolt
+    run diagnostics::secure_boot
+    jq -e '.findings[0].state=="unsupported" and (.findings[0].detail|contains("disk encryption"))' <<<"$output"
+    run diagnostics::thunderbolt
+    jq -e '.findings[0].state=="unsupported" and (.findings[0].detail|contains("USB4"))' <<<"$output"
+    mkdir -p "$STATUS_SYS/bus/thunderbolt/devices/domain0"
+    printf 'user\n' >"$STATUS_SYS/bus/thunderbolt/devices/domain0/security"
+    printf '1\n' >"$STATUS_SYS/bus/thunderbolt/devices/domain0/iommu_dma_protection"
+    run diagnostics::thunderbolt
+    jq -e '.findings[0].state=="active" and (.findings[0].detail|contains("identity"))' <<<"$output"
+}

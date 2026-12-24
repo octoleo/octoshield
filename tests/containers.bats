@@ -304,3 +304,17 @@ YAML
     resolved_hash=$("$OCTOSHIELD_TEST_COMPOSE" --project-name app --project-directory "$PROJECT" -f - config --hash web <<<"$before")
     [ "$original_hash" = "$resolved_hash" ]
 }
+
+@test 'review shows current and proposed address families for each published port separately' {
+    tmp="$BATS_TEST_TMPDIR"
+    jq '.services.web.ports+=[(.services.web.ports[0]|.published="8081")]' "$tmp/config.json" >"$tmp/config2"
+    mv "$tmp/config2" "$tmp/config.json"
+    jq '.[0].NetworkSettings.Ports["80/tcp"][1].HostPort="8081"' "$tmp/inspect.json" >"$tmp/inspect2"
+    mv "$tmp/inspect2" "$tmp/inspect.json"
+    run containers::plan "$ID"
+    [ "$status" -eq 0 ]
+    jq -e '.current==["0.0.0.0:8080 → 80/tcp","[::]:8081 → 80/tcp"]
+      and .proposed==["127.0.0.1:8080 → 80/tcp","[::1]:8081 → 80/tcp"]
+      and (.warning|contains("Applied configuration") and contains("cannot restore"))' <<<"$output"
+    [[ $output != *secret-value* ]]
+}
