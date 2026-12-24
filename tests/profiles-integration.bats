@@ -54,9 +54,8 @@ setup() {
     usb::profile_preflight() { profile_controls::preflight usb "$1"; }
     usb::profile_apply() { profile_controls::apply usb "$1"; }
     usb::profile_restore() { profile_controls::restore usb; }
-    usb::devices_json() { printf '[]\n'; }
+    usb::profile_snapshot() { printf '%s\n' '{"available":true,"status":{"state":"active","summary":"Native USB fixture is active.","pending":0},"devices":[]}'; }
     status::firewall() { status::result active 'Native firewall fixture is active.'; }
-    status::usb() { status::result active 'Native USB fixture is active.'; }
     status::network() { status::result active 'Native network fixture is active.'; }
     status::services() { status::result active 'Native service fixture is active.'; }
     status::monitor() { status::result active 'Native monitor fixture is active.'; }

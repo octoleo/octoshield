@@ -29,7 +29,8 @@ setup() {
     status::containers() { status::result unknown 'Not verified'; }
     status::forwarding() { status::result partial 'Forwarding enabled'; }
     status::network_snapshot() { printf '{"connected_count":1,"fingerprint":"%064d"}\n' 0; }
-    usb::devices_json() { printf '[]\n'; }
+    USB_SNAPSHOT='{"available":true,"status":{"state":"active","summary":"Verified USB policy","profile":"office","pending":0},"devices":[]}'
+    usb::profile_snapshot() { printf '%s\n' "$USB_SNAPSHOT"; }
 }
 
 @test 'native status probes keep the observer process group without inheriting operation locks' {
@@ -200,20 +201,17 @@ fixture() {
 }
 
 @test 'public USB inventory includes safe names and allowed devices without private identities' {
-    usb::devices_json() {
-        jq -cn --arg token "$(printf '%064d' 1)" '
-            {token:$token,category:"storage",profile:"office",vendor_product:"1234:abcd",port:"1-2",remembered:false} as $base |
-            [$base + {id:2,state:"blocked",name:"Office\u202e USB\n disk",serial:"SECRET",hash:"HASH"},
-             $base + {id:3,state:"allowed",name:"Allowed drive",remembered:true},
-             $base + {id:4,state:"rejected"}, $base + {id:-5,state:"blocked"},
-             $base + {id:6,state:"blocked",token:"invalid"}]'
-    }
-    run status::pending_devices
-    [ "$status" -eq 0 ]
-    jq -e 'length == 3 and .[0].label == "Office USB disk" and .[1].state == "allowed" and .[1].remembered and .[2].label == "USB device" and all(.[]; .hash == null and .serial == null)' <<<"$output"
+    USB_SNAPSHOT=$(jq -c --arg token "$(printf '%064d' 1)" '
+        {token:$token,category:"storage",profile:"office",vendor_product:"1234:abcd",port:"1-2",remembered:false} as $base |
+        .devices=[$base + {id:2,state:"blocked",name:"Office\u202e USB\n disk",serial:"SECRET",hash:"HASH"},
+            $base + {id:3,state:"allowed",name:"Allowed drive",remembered:true},
+            $base + {id:4,state:"rejected"}, $base + {id:-5,state:"blocked"},
+            $base + {id:6,state:"blocked",token:"invalid"}]' <<<"$USB_SNAPSHOT")
     run status::collect
     [ "$status" -eq 0 ]
-    jq -e '.usb.pending == 2 and (.usb.devices | length == 3)' <<<"$output"
+    jq -e '.usb.pending == 2 and (.usb.devices | length == 3 and .[0].label == "Office USB disk" and
+        .[1].state == "allowed" and .[1].remembered and .[2].label == "USB device" and
+        all(.[]; .hash == null and .serial == null))' <<<"$output"
     status::validate_document <<<"$output"
 }
 
@@ -420,21 +418,16 @@ fixture() {
 }
 
 @test 'actual USB legacy approval scope is retained independently of global profile assignment' {
-    status::control() {
-        if [[ $1 == usb ]]; then
-            printf '{"state":"active","summary":"Legacy policy","profile":"legacy","pending":0}\n'
-        else status::result active 'Test'; fi
-    }
+    USB_SNAPSHOT=$(jq '.status.profile="legacy"' <<<"$USB_SNAPSHOT")
     run status::collect
     [ "$status" -eq 0 ]
     jq -e '.usb.profile == "legacy" and .profiles.assignments.usb == "office"' <<<"$output"
 }
 
 usb_fixture() {
-    status::usb() { printf '{"state":"active","summary":"Verified USB policy","profile":"office","pending":1}\n'; }
-    usb::devices_json() {
-        jq -cn --arg token "$(printf '%064d' 1)" '[{id:7,token:$token,state:"blocked",category:"storage",profile:"office",vendor_product:"1234:abcd",port:"1-2",remembered:false,name:"USB disk"}]'
-    }
+    USB_SNAPSHOT=$(jq -cn --arg token "$(printf '%064d' 1)" '
+        {available:true,status:{state:"active",summary:"Verified USB policy",profile:"office",pending:1},
+         devices:[{id:7,token:$token,state:"blocked",category:"storage",profile:"office",vendor_product:"1234:abcd",port:"1-2",remembered:false,name:"USB disk"}]}')
     status::collect_usb >"$STATUS_DIRECTORY/usb.json"
     chmod 0644 "$STATUS_DIRECTORY/usb.json"
 }
@@ -447,49 +440,57 @@ usb_fixture() {
     jq -e '.schema == 1 and .usb.available and .usb.state == "active" and .usb.profile == "office" and .usb.pending == 1 and .usb.devices[0].name == "USB disk"' <<<"$output"
 }
 
-@test 'fast USB collection reuses a single verified snapshot without another inventory read' {
+@test 'standalone readers accept only their own cache format without a USB adapter' {
+    fixture
+    usb_fixture
+    unset -f usb::profile_snapshot
+    status::read >/dev/null
+    status::read_usb >/dev/null
+    mv "$STATUS_DIRECTORY/status.json" "$STATUS_DIRECTORY/full.json"
+    mv "$STATUS_DIRECTORY/usb.json" "$STATUS_DIRECTORY/status.json"
+    mv "$STATUS_DIRECTORY/full.json" "$STATUS_DIRECTORY/usb.json"
+    run status::read
+    [ "$status" -ne 0 ]
+    run status::read_usb
+    [ "$status" -ne 0 ]
+}
+
+@test 'each collector binds USB status and device rows to one verified observation' {
     usb_fixture
     usb::profile_snapshot() {
         printf 'snapshot\n' >>"$BATS_TEST_TMPDIR/snapshot-calls"
-        jq '{available:.usb.available,status:{state:.usb.state,summary:.usb.summary,profile:.usb.profile,pending:.usb.pending},devices:.usb.devices}' "$STATUS_DIRECTORY/usb.json"
+        printf '%s\n' "$USB_SNAPSHOT"
     }
-    usb::devices_json() {
-        printf 'duplicate\n' >>"$BATS_TEST_TMPDIR/duplicate-calls"
-        return 1
-    }
+    usb::devices_json() { touch "$BATS_TEST_TMPDIR/duplicate"; }
     run status::collect_usb
     [ "$status" -eq 0 ]
     status::validate_usb_document <<<"$output"
     jq -e '.usb.available and .usb.state == "active" and .usb.pending == 1' <<<"$output"
     [ "$(cat "$BATS_TEST_TMPDIR/snapshot-calls")" = snapshot ]
-    [ ! -e "$BATS_TEST_TMPDIR/duplicate-calls" ]
-}
-
-@test 'full inspection reuses the USB snapshot for status and public device rows' {
-    usb_fixture
-    usb::profile_snapshot() {
-        printf 'snapshot\n' >>"$BATS_TEST_TMPDIR/snapshot-calls"
-        jq '{available:.usb.available,status:{state:.usb.state,summary:.usb.summary,profile:.usb.profile,pending:.usb.pending},devices:.usb.devices}' "$STATUS_DIRECTORY/usb.json"
-    }
-    usb::devices_json() {
-        printf 'duplicate\n' >>"$BATS_TEST_TMPDIR/duplicate-calls"
-        return 1
-    }
     run status::collect
     [ "$status" -eq 0 ]
     status::validate_document <<<"$output"
     jq -e '.controls.usb.state == "active" and .usb.profile == "office" and .usb.pending == 1 and .usb.devices[0].name == "USB disk"' <<<"$output"
-    [ "$(cat "$BATS_TEST_TMPDIR/snapshot-calls")" = snapshot ]
-    [ ! -e "$BATS_TEST_TMPDIR/duplicate-calls" ]
+    [ "$(cat "$BATS_TEST_TMPDIR/snapshot-calls")" = $'snapshot\nsnapshot' ]
+    [ ! -e "$BATS_TEST_TMPDIR/duplicate" ]
 }
 
-@test 'a failed verified USB snapshot never falls back to an unrelated actionable inventory' {
-    usb_fixture
+@test 'missing or failed USB snapshots never trigger a second, unverified inventory' {
+    usb::devices_json() { touch "$BATS_TEST_TMPDIR/duplicate"; }
     usb::profile_snapshot() { return 1; }
-    run status::collect_usb
-    [ "$status" -eq 0 ]
-    status::validate_usb_document <<<"$output"
-    jq -e '(.usb.available | not) and .usb.state == "unknown" and (.usb.devices | length == 0)' <<<"$output"
+    local source
+    for source in failed missing; do
+        if [[ $source == missing ]]; then unset -f usb::profile_snapshot; fi
+        run status::collect_usb
+        [ "$status" -eq 0 ]
+        status::validate_usb_document <<<"$output"
+        jq -e '(.usb.available | not) and .usb.state == "unknown" and .usb.devices == []' <<<"$output"
+        run status::collect
+        [ "$status" -eq 0 ]
+        status::validate_document <<<"$output"
+        jq -e '(.usb.available | not) and .controls.usb.state == "unknown" and .usb.devices == []' <<<"$output"
+    done
+    [ ! -e "$BATS_TEST_TMPDIR/duplicate" ]
 }
 
 @test 'fast USB refresh never advances or replaces the full inspection' {
@@ -509,12 +510,12 @@ usb_fixture() {
 
 @test 'fast USB cache distinguishes unavailable data from no devices' {
     usb_fixture
-    usb::devices_json() { return 1; }
+    USB_SNAPSHOT=$(jq '.available=false' <<<"$USB_SNAPSHOT")
     run status::collect_usb
     [ "$status" -eq 0 ]
     status::validate_usb_document <<<"$output"
     jq -e '.usb.available == false and .usb.state == "unknown" and .usb.pending == null and (.usb.devices | length == 0)' <<<"$output"
-    usb::devices_json() { printf '[]\n'; }
+    USB_SNAPSHOT=$(jq '.available=true | .devices=[]' <<<"$USB_SNAPSHOT")
     run status::collect_usb
     [ "$status" -eq 0 ]
     jq -e '.usb.available and .usb.state == "active" and .usb.pending == 0 and (.usb.devices | length == 0)' <<<"$output"
@@ -522,11 +523,11 @@ usb_fixture() {
 
 @test 'inactive and unmanaged USB never expose actionable fast inventory' {
     usb_fixture
-    status::usb() { status::result inactive 'USBGuard is not running.'; }
+    USB_SNAPSHOT=$(jq '.status.state="inactive"' <<<"$USB_SNAPSHOT")
     run status::collect_usb
     [ "$status" -eq 0 ]
     jq -e '.usb.available == false and .usb.state == "unknown" and (.usb.devices | length == 0)' <<<"$output"
-    status::usb() { status::result unknown 'USBGuard is not enrolled.'; }
+    USB_SNAPSHOT=$(jq '.status.state="unknown"' <<<"$USB_SNAPSHOT")
     run status::collect_usb
     [ "$status" -eq 0 ]
     jq -e '.usb.available == false and (.usb.devices | length == 0)' <<<"$output"
@@ -534,12 +535,12 @@ usb_fixture() {
 
 @test 'fast USB collection refuses invalid and mixed-profile inventories' {
     usb_fixture
-    usb::devices_json() { printf '[{"id":7,"state":"blocked"}]\n'; }
+    USB_SNAPSHOT=$(jq '.devices=[{id:7,state:"blocked"}]' <<<"$USB_SNAPSHOT")
     run status::collect_usb
     [ "$status" -eq 0 ]
     jq -e '.usb.available == false' <<<"$output"
     usb_fixture
-    status::usb() { printf '{"state":"active","summary":"New profile","profile":"conference"}\n'; }
+    USB_SNAPSHOT=$(jq '.status.profile="conference"' <<<"$USB_SNAPSHOT")
     run status::collect_usb
     [ "$status" -eq 0 ]
     jq -e '.usb.available == false and .usb.profile == "conference"' <<<"$output"
