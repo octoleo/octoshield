@@ -62,19 +62,6 @@ usb_prompt::enabled() {
     [[ $value == true ]]
 }
 
-usb_prompt::unlocked() {
-    local session=${XDG_SESSION_ID:-} report key value user='' active='' remote='' locked='' type=''
-    if [[ -z $session ]]; then
-        session=$(timeout 3s loginctl show-user "$UID" --property=Display --value 2>/dev/null) || return 1
-    fi
-    [[ $session =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || return 1
-    report=$(timeout 3s loginctl show-session "$session" --property=User --property=Active --property=Remote --property=LockedHint --property=Type 2>/dev/null) || return 1
-    while IFS='=' read -r key value; do
-        case "$key" in User) user=$value ;; Active) active=$value ;; Remote) remote=$value ;; LockedHint) locked=$value ;; Type) type=$value ;; esac
-    done <<<"$report"
-    [[ $user == "$UID" && $active == yes && $remote == no && $locked == no && ($type == wayland || $type == x11) ]]
-}
-
 usb_prompt::read_seen() {
     local file="$USB_PROMPT_DIRECTORY/seen.json" document
     [[ ! -L $file ]] || return 1
@@ -130,7 +117,7 @@ usb_prompt::poll() {
     # or missing cache must not erase dismissed attachments and cause a storm.
     retained=$(jq -cn --argjson seen "$seen" --argjson keys "$keys" '$seen - ($seen - $keys.connected)') || return 1
     if [[ $retained != "$seen" ]]; then usb_prompt::write_keys seen "$retained" || return 1; fi
-    usb_prompt::enabled && usb_prompt::unlocked && usb_prompt::available || return 0
+    usb_prompt::enabled && status::unlocked graphical && usb_prompt::available || return 0
     pending=$(jq -cn --argjson seen "$retained" --argjson keys "$keys" '$keys.pending - $seen') || return 1
     [[ $pending != '[]' ]] || return 0
     next=$(jq -cn --argjson seen "$retained" --argjson pending "$pending" '$seen + $pending | unique') || return 1

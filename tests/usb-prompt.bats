@@ -13,7 +13,7 @@ setup() {
     OTHER_TOKEN=$(printf '%064d' 2)
     CURRENT=$(jq -cn --arg token "$TOKEN" '{usb:{available:true,state:"active",devices:[{id:1,token:$token,profile:"conference",state:"blocked"}]}}')
     status::read_usb() { printf '%s\n' "$CURRENT"; }
-    usb_prompt::unlocked() { return 0; }
+    status::unlocked() { return 0; }
     usb_prompt::available() { return 0; }
     usb_prompt::launch() { printf 'review\n' >>"$PROMPT_LOG"; }
 }
@@ -137,11 +137,11 @@ setup() {
 }
 
 @test 'locked desktop defers a new prompt until the session is unlocked' {
-    usb_prompt::unlocked() { return 1; }
+    status::unlocked() { return 1; }
     usb_prompt::poll
     [ ! -e "$PROMPT_LOG" ]
     [ "$(usb_prompt::read_seen)" = '[]' ]
-    usb_prompt::unlocked() { return 0; }
+    status::unlocked() { return 0; }
     usb_prompt::poll
     [ "$(cat "$PROMPT_LOG")" = review ]
 }
@@ -191,28 +191,27 @@ setup() {
 }
 
 @test 'another user, remote, inactive and locked sessions cannot open review' {
-    # shellcheck source=src/usb-prompt.sh
-    source "$BATS_TEST_DIRNAME/../src/usb-prompt.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
     export XDG_SESSION_ID=c2
     timeout() { printf 'User=%s\nActive=yes\nRemote=no\nLockedHint=no\nType=wayland\n' "$UID"; }
-    usb_prompt::unlocked
+    status::unlocked graphical
     timeout() { printf 'User=%s\nActive=yes\nRemote=no\nLockedHint=no\nType=wayland\n' "$((UID + 1))"; }
-    run usb_prompt::unlocked
+    run status::unlocked graphical
     [ "$status" -ne 0 ]
     timeout() { printf 'User=%s\nActive=yes\nRemote=yes\nLockedHint=no\nType=wayland\n' "$UID"; }
-    run usb_prompt::unlocked
+    run status::unlocked graphical
     [ "$status" -ne 0 ]
     timeout() { printf 'User=%s\nActive=no\nRemote=no\nLockedHint=no\nType=wayland\n' "$UID"; }
-    run usb_prompt::unlocked
+    run status::unlocked graphical
     [ "$status" -ne 0 ]
     timeout() { printf 'User=%s\nActive=yes\nRemote=no\nLockedHint=yes\nType=wayland\n' "$UID"; }
-    run usb_prompt::unlocked
+    run status::unlocked graphical
     [ "$status" -ne 0 ]
     timeout() { printf 'User=%s\nActive=yes\nRemote=no\nLockedHint=no\nType=tty\n' "$UID"; }
-    run usb_prompt::unlocked
+    run status::unlocked graphical
     [ "$status" -ne 0 ]
     timeout() { return 1; }
-    run usb_prompt::unlocked
+    run status::unlocked graphical
     [ "$status" -ne 0 ]
 }
 

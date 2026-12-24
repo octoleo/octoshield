@@ -15,6 +15,19 @@ STATUS_PROC=/proc
 # its locks. A probe descendant must not retain a lock after its observer exits.
 status::run() { core::timeout --foreground --kill-after=1s 6s env LC_ALL=C "$@" 6>&- 8>&- 9>&- 2>/dev/null; }
 
+status::unlocked() {
+    local session=${XDG_SESSION_ID:-} report key value user='' active='' remote='' locked='' type=''
+    if [[ -z $session ]]; then
+        session=$(timeout 3s loginctl show-user "$UID" --property=Display --value 2>/dev/null) || return 1
+    fi
+    [[ $session =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || return 1
+    report=$(timeout 3s loginctl show-session "$session" --property=User --property=Active --property=Remote --property=LockedHint --property=Type 2>/dev/null) || return 1
+    while IFS='=' read -r key value; do
+        case "$key" in User) user=$value ;; Active) active=$value ;; Remote) remote=$value ;; LockedHint) locked=$value ;; Type) type=$value ;; esac
+    done <<<"$report"
+    [[ $user == "$UID" && $active == yes && $remote == no && $locked == no && (${1-} != graphical || $type == wayland || $type == x11) ]]
+}
+
 status::result() {
     jq -cn --arg state "$1" --arg summary "$2" '{state:$state,summary:$summary}'
 }
@@ -701,34 +714,47 @@ status::collect() {
         '{schema:1,version:$version,checked_at:$checked,controls:$controls,monitoring:$monitoring,exposures:$exposures,profiles:$profiles,network:$network,usb:{available:($pending != null),pending:$pending,devices:$devices,profile:$usb_profile},recovery:{repairs:$repairs}}'
 }
 
-status::validate_document() {
-    jq -e '
+# Full and fast snapshots carry the same public device fields. The
+# USB agent also requires a fresh matching profile and unique device tokens.
+status::_validate_cache() {
+    jq -e --arg cache "$1" '
         def state: IN("active","inactive","partial","unknown","unsupported");
+        def result: (.state | state) and (.summary | type == "string" and length <= 1024);
         def digest: type=="string" and test("^[a-f0-9]{64}$");
+        def system_snapshot:
+            (.network.shares == null or (.network.shares|type=="object" and length<=256 and all(to_entries[];(.key|digest) and (.value|digest)))) and
+            (.exposures.containers.publications==null or (.exposures.containers.publications|type=="object" and length<=64 and
+                all(to_entries[]; (.key|digest) and (.value|type=="array" and length<=320 and
+                  all(.[];type=="string" and test("^[a-f0-9]{64}/([a-f0-9]{64}|[*])$")))))) and
+            (.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+            (.controls | type == "object") and
+            (["firewall","usb","network","services","monitor","updates","apparmor"] - (.controls | keys) | length == 0) and
+            (all(.controls[]; result)) and
+            ((has("recovery") | not) or (.recovery | type == "object" and
+                ((has("repairs") | not) or (.repairs | type == "object" and result)))) and
+            (.exposures | type == "object") and
+            (all(.exposures[]; result)) and
+            (.profiles.active | type == "string") and (.profiles.catalog | type == "array") and
+            (.profiles.state | IN(null,"unknown","unmanaged","active","switch_incomplete","changes_incomplete")) and
+            (if .network.available == false then .network.fingerprint==null and .network.connected_count==null
+             else (.network.fingerprint | digest) and
+                  (.network.connected_count | type == "number" and . >= 0 and . <= 65535 and floor == .) end) and
+            (if .usb.available == false then .usb.pending == null and .usb.devices == []
+             else (.usb.pending | type == "number" and . >= 0 and . <= 65535 and floor == .) end);
+        def usb_snapshot:
+            (.usb | result) and
+            (.usb.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) and
+            (.usb.action | IN(null,"setup","resume","start","review","retry","none")) and
+            (.usb as $usb | all($usb.devices[]; .profile == $usb.profile)) and
+            (.usb.devices | (map(.id) | unique | length) == length and (map(.token) | unique | length) == length) and
+            (if .usb.available then .usb.pending == (.usb.devices | map(select(.state == "blocked" or .state == "rejected")) | length)
+             else .usb.pending == null and .usb.state == "unknown" and (.usb.devices | length == 0) end);
         type == "object" and .schema == 1 and
-        (.network.shares == null or (.network.shares|type=="object" and length<=256 and all(to_entries[];(.key|digest) and (.value|digest)))) and
-        (.exposures.containers.publications==null or (.exposures.containers.publications|type=="object" and length<=64 and
-            all(to_entries[]; (.key|digest) and (.value|type=="array" and length<=320 and
-              all(.[];type=="string" and test("^[a-f0-9]{64}/([a-f0-9]{64}|[*])$")))))) and
-        (.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
         (.checked_at | type == "number" and . >= 0 and . <= 9007199254740991 and floor == .) and
-        (.controls | type == "object") and
-        (["firewall","usb","network","services","monitor","updates","apparmor"] - (.controls | keys) | length == 0) and
-        (all(.controls[]; (.state | state) and (.summary | type == "string" and length <= 1024))) and
-        ((has("recovery") | not) or (.recovery | type == "object" and
-            ((has("repairs") | not) or (.repairs | type == "object" and (.state | state) and (.summary | type == "string" and length <= 1024))))) and
-        (.exposures | type == "object") and
-        (all(.exposures[]; (.state | state) and (.summary | type == "string" and length <= 1024))) and
-        (.profiles.active | type == "string") and (.profiles.catalog | type == "array") and
-        (.profiles.state | IN(null,"unknown","unmanaged","active","switch_incomplete","changes_incomplete")) and
-        (if .network.available == false then .network.fingerprint==null and .network.connected_count==null
-         else (.network.fingerprint | type == "string" and test("^[a-f0-9]{64}$")) and
-              (.network.connected_count | type == "number" and . >= 0 and . <= 65535 and floor == .) end) and
-        (if .usb.available == false then .usb.pending == null and .usb.devices == []
-         else (.usb.pending | type == "number" and . >= 0 and . <= 65535 and floor == .) end) and
+        (.usb | type == "object") and (.usb.available | type == "boolean") and
         (.usb.devices | type == "array" and length <= 256 and all(.[];
             (.id | type == "number" and . >= 1 and . <= 4294967294 and floor == .) and
-            (.token | type == "string" and test("^[a-f0-9]{64}$")) and
+            (.token | digest) and
             (.state | IN("allowed","blocked","rejected")) and
             (.category | IN("input","storage","network","hub","other")) and
             (.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) and
@@ -736,34 +762,8 @@ status::validate_document() {
             (.port | type == "string" and length <= 128 and test("^[0-9]+-[0-9]+(\\.[0-9]+)*$")) and
             (.functions == null or (.functions | type == "string" and length <= 192 and test("^[A-Za-z, ]*$"))) and
             (.remembered | type == "boolean") and
-            (all(.name,.label; type == "string" and length <= 128 and (test("[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]") | not)))))
-    ' >/dev/null 2>&1
-}
-
-status::validate_usb_document() {
-    jq -e '
-        def safe_name: type == "string" and length <= 128 and (test("[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]") | not);
-        type == "object" and .schema == 1 and
-        (.checked_at | type == "number" and . >= 0 and . <= 9007199254740991 and floor == .) and
-        (.usb | type == "object") and
-        (.usb.available | type == "boolean") and
-        (.usb.state | IN("active","inactive","partial","unknown","unsupported")) and
-        (.usb.summary | type == "string" and length <= 1024) and
-        (.usb.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) and
-        (.usb.action | IN(null,"setup","resume","start","review","retry","none")) and
-        (.usb.devices | type == "array" and length <= 256 and all(.[];
-            (.id | type == "number" and . >= 1 and . <= 4294967294 and floor == .) and
-            (.token | type == "string" and test("^[a-f0-9]{64}$")) and
-            (.state | IN("allowed","blocked","rejected")) and
-            (.category | IN("input","storage","network","hub","other")) and
-            (.vendor_product | type == "string" and test("^[A-Fa-f0-9]{4}:[A-Fa-f0-9]{4}$")) and
-            (.port | type == "string" and length <= 128 and test("^[0-9]+-[0-9]+(\\.[0-9]+)*$")) and
-            (.functions == null or (.functions | type == "string" and length <= 192 and test("^[A-Za-z, ]*$"))) and
-            (.remembered | type == "boolean") and (all(.name,.label; safe_name)))) and
-        (.usb as $usb | all($usb.devices[]; .profile == $usb.profile)) and
-        (.usb.devices | (map(.id) | unique | length) == length and (map(.token) | unique | length) == length) and
-        (if .usb.available then .usb.pending == (.usb.devices | map(select(.state == "blocked" or .state == "rejected")) | length)
-         else .usb.pending == null and .usb.state == "unknown" and (.usb.devices | length == 0) end)
+            (all(.name,.label; type == "string" and length <= 128 and (test("[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]") | not))))) and
+        (if $cache == "usb" then usb_snapshot elif $cache == "status" then system_snapshot else false end)
     ' >/dev/null 2>&1
 }
 
@@ -771,10 +771,6 @@ status::refresh() { status::_refresh_cache status; }
 status::refresh_usb() { status::_refresh_cache usb; }
 status::read() { status::_read_cache status; }
 status::read_usb() { status::_read_cache usb; }
-
-status::_validate_cache() {
-    if [[ $1 == usb ]]; then status::validate_usb_document; else status::validate_document; fi
-}
 
 # Caller holds the shared operation lock during collection (or already owns the
 # exclusive mutation lock). Opening another lock here would deadlock refreshes

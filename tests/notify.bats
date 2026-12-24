@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # shellcheck disable=SC2030,SC2031,SC2317,SC2329
 setup() {
+    source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
     source "$BATS_TEST_DIRNAME/../src/notify.sh"
     NOTIFY_LOG="$BATS_TEST_TMPDIR/notifications"
     notify::message() { printf '%s\n' "$1" >>"$NOTIFY_LOG"; }
@@ -75,23 +76,23 @@ notify_fixture::status_changes() {
 @test 'only an unlocked active local session permits approval navigation' {
     XDG_SESSION_ID=c2
     timeout() { printf 'User=%s\nActive=yes\nRemote=no\nLockedHint=no\n' "$UID"; }
-    run notify::unlocked
+    run status::unlocked
     [ "$status" -eq 0 ]
     timeout() { printf 'User=%s\nActive=yes\nRemote=no\nLockedHint=yes\n' "$UID"; }
-    run notify::unlocked
+    run status::unlocked
     [ "$status" -ne 0 ]
     timeout() { printf 'User=%s\nActive=yes\nRemote=yes\nLockedHint=no\n' "$UID"; }
-    run notify::unlocked
+    run status::unlocked
     [ "$status" -ne 0 ]
     timeout() { return 1; }
-    run notify::unlocked
+    run status::unlocked
     [ "$status" -ne 0 ]
 }
 
 @test 'another user session is refused even when locally active' {
     XDG_SESSION_ID=c2
     timeout() { printf 'User=%s\nActive=yes\nRemote=no\nLockedHint=no\n' "$((UID + 1))"; }
-    run notify::unlocked
+    run status::unlocked
     [ "$status" -ne 0 ]
 }
 
@@ -119,7 +120,7 @@ notify_fixture::recover() {
     local network=$1 binding=$2 expected=$3 initial gap recovered sample status_previous status_unavailable
     local old_job
     status::read() { [[ -n $sample ]] && printf '%s\n' "$sample"; }
-    notify::unlocked() { return 0; }
+    status::unlocked() { return 0; }
     notify::message() { :; }
     notify::open_message() { printf '%s %s\n' "$3" "${4-}" >>"$NOTIFY_LOG"; }
     initial=$(jq -c '.checked_at=1 | .usb.pending=0 | .network.shares={one:"same"} |
@@ -179,7 +180,6 @@ notify_fixture::recover() {
 }
 
 @test 'service recreation is quiet, narrowing is quiet and broadening opens one exact target' {
-    source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
     local old stopped new changed token snapshot publications
     notify::open_message() { printf '%s %s\n' "$3" "$4" >>"$NOTIFY_LOG"; }
     snapshot='{"containers":[{"id":"one","name":"private","project":"sample","service":"traefik","ports":{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"80"},{"HostIp":"::","HostPort":"80"}]}}]}'
