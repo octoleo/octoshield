@@ -135,15 +135,20 @@ status::services() {
 }
 
 status::monitor() {
-    local service metadata modified now line file="$STATUS_DIRECTORY/events"
+    local service
     service=$(status::unit octoshield-monitor.service) || {
         status::result unknown 'Security event monitor status is unavailable.'
         return
     }
     if [[ $service != active ]]; then
-        status::result inactive 'Security event monitoring is stopped; firewall and USB enforcement are independent.'
+        status::result inactive 'Security event monitoring is stopped; firewall and USB enforcement are independent.' | jq -c '.monitoring.running=false'
         return
     fi
+    status::_heartbeat | jq -c '.monitoring.running=true'
+}
+
+status::_heartbeat() {
+    local metadata modified now line file="$STATUS_DIRECTORY/events"
     if [[ ! -f $file || -L $file || -L $STATUS_DIRECTORY ]]; then
         status::result partial 'The monitor service is running, but its heartbeat is unavailable.'
         return
@@ -164,7 +169,11 @@ status::monitor() {
     fi
     IFS= read -r line <"$file" || line=
     if [[ $line =~ ^v1\ [0-9]+-[0-9]+-[0-9]+\ [0-9]{1,20}\ [0-9]{1,20}\ [0-9]{1,20}$ ]]; then
-        status::result active 'The security event monitor is running and its heartbeat is current.'
+        local _version _instance firewall usb auth
+        read -r _version _instance firewall usb auth <<<"$line"
+        jq -cn --argjson checked "$modified" --arg firewall "$firewall" --arg usb "$usb" --arg auth "$auth" '
+            {state:"active",summary:"The security event monitor is running and its heartbeat is current.",
+             monitoring:{checked_at:$checked,firewall:$firewall,usb:$usb,auth:$auth}}'
     else status::result partial 'The monitor service is running, but its heartbeat is malformed.'; fi
 }
 
@@ -403,10 +412,53 @@ status::docker_summary() {
         else {state:"active",summary:"No host ports are published by the inspected running Docker containers. Other runtimes, virtual machines and direct container routing are separate checks."} end'
 }
 
+# A Compose service survives recreation with a new container ID. The private
+# details page computes the same target without publishing any names or paths.
+status::service_token() {
+    local key
+    key=$(jq -ce 'if (.project//"")!="" and (.service//"")!="" then [.project,.service] else [.name] end' <<<"$1") || return 1
+    status::_digest "$key"
+}
+
+status::_publications() {
+    local rows service previous='' target endpoint address port records=''
+    # Keep wildcard and specific bindings separate so narrowing a wildcard is
+    # quiet. Empty entries record a service whose published ports closed.
+    rows=$(jq -r '
+      def ids: {project,service,name}|tojson;
+      def local: .=="::1" or test("^127\\.");
+      [.containers[] | . as $c |
+       [(.ports|to_entries[]) as $p | $p.value[]? | select(.HostIp|local|not) |
+        [([$p.key,.HostPort,(.HostIp|contains(":"))]|tojson),.HostIp]] as $ports |
+       ($ports+[["",""]])[] | [($c|ids),.[]]|join("\t")]
+      | if length>320 then error("Too many bindings") else .[] end' <<<"$1") || return 1
+    while IFS=$'\t' read -r service endpoint address; do
+        [[ -n $service ]] || continue
+        if [[ $previous != "$service" ]]; then
+            target=$(status::service_token "$service") || return 1
+            previous=$service
+        fi
+        if [[ -z $endpoint ]]; then
+            records+="$target"$'\n'
+            continue
+        fi
+        port=$(status::_digest "$target $endpoint") || return 1
+        case "$address" in
+            '' | 0.0.0.0 | ::) address='*' ;;
+            *) address=$(status::_digest "$port $address") || return 1 ;;
+        esac
+        records+="$target $port/$address"$'\n'
+    done <<<"$rows"
+    jq -cn --arg rows "$records" '
+      $rows|split("\n")|map(select(length>0)|split(" "))|group_by(.[0])|
+      map({key:.[0][0],value:([.[][1]|strings]|unique)})|from_entries'
+}
+
 status::containers() {
-    local observed
+    local observed publications
     if observed=$(status::docker_snapshot); then
-        status::docker_summary <<<"$observed"
+        publications=$(status::_publications "$observed") || publications=null
+        status::docker_summary <<<"$observed" | jq -c --argjson publications "$publications" '.+{publications:$publications}'
     else
         status::result unknown 'The local system Docker daemon could not be inspected without starting services. Open details for the check requirements; other runtimes and virtual machines are not inspected.'
     fi
@@ -423,28 +475,76 @@ status::forwarding() {
     if [[ $ipv4 == 0 && $ipv6 == 0 ]]; then
         status::result active 'Kernel IPv4 and IPv6 routing are disabled. Bridged virtual machines still need separate review.'
     elif [[ $ipv4 =~ ^[01]$ && $ipv6 =~ ^[01]$ ]]; then
-        status::result unknown 'Network forwarding is enabled, as commonly required by Docker and virtual machines. This setting alone is not an exposure finding; view the interfaces and filtering details.'
+        status::result unknown 'Network forwarding is enabled, as commonly required by Docker and virtual machines. This setting alone is not an exposure finding; view the interfaces and filtering details.' | jq -c '.+{context_only:true}'
     else status::result unknown 'Kernel forwarding settings were not recognized.'; fi
 }
 
-status::network_snapshot() {
-    local device state records='' count=0 fingerprint connections
-    # Only the digest and count leave the root collector. Device names are never
-    # published, and NetworkManager profile names/addresses are not collected.
+status::_digest() {
+    local value
+    value=$(printf '%s' "$1" | sha256sum) || return 1
+    printf '%s\n' "${value%% *}"
+}
+
+# Compare stable uplink observations. A Docker bridge or veth has no backing
+# hardware. A real default route remains relevant even on a virtual device.
+status::_uplinks() {
+    local device carrier uuid kind active family routes
     for device in "$STATUS_SYS"/class/net/*; do
-        [[ -d $device && ${device##*/} != lo ]] || continue
-        state=unknown
-        [[ -r $device/carrier ]] && read -r state <"$device/carrier"
-        [[ $state == 1 ]] && count=$((count + 1))
-        records+="${device##*/}:$state;"
+        [[ -e $device/device ]] || continue
+        if ! IFS= read -r carrier 2>/dev/null <"$device/carrier"; then
+            [[ $(cat "$device/operstate" 2>/dev/null) == down ]] || return 1
+            continue
+        fi
+        [[ $carrier == 1 ]] && printf '%s carrier\n' "${device##*/}"
     done
     if command -v nmcli >/dev/null 2>&1; then
-        connections=$(status::run nmcli --terse --fields UUID,TYPE,DEVICE connection show --active) || connections=unavailable
-        records+="$connections"
+        active=$(status::run nmcli --terse --escape no --fields UUID,TYPE,DEVICE connection show --active) || return 1
+        while IFS=: read -r uuid kind device; do
+            case "$kind" in
+                802-11-wireless | wifi | 802-3-ethernet | ethernet)
+                    [[ $device =~ ^[[:alnum:]_.-]+$ && -e $STATUS_SYS/class/net/$device/device ]] || continue
+                    ;;
+                vpn | wireguard | tun) ;;
+                *) continue ;;
+            esac
+            printf '%s active %s %s\n' "$device" "$kind" "$uuid"
+        done <<<"$active"
     fi
-    fingerprint=$(printf '%s' "$records" | sha256sum) || return 1
-    fingerprint=${fingerprint%% *}
-    jq -cn --arg fingerprint "$fingerprint" --argjson connected_count "$count" '{fingerprint:$fingerprint,connected_count:$connected_count}'
+    for family in -4 -6; do
+        routes=$(status::run ip -j "$family" route show default) || return 1
+        jq -r --arg family "$family" '
+          if type!="array" then error("Unreadable routes") else .[] end |
+          "\(.dev//"-") route \($family) \(.gateway//"-") \(.metric//0)"' <<<"$routes" || return 1
+    done
+}
+
+status::network_snapshot() {
+    local records fingerprint count rules='' shares='' id interface target scope
+    if ! records=$(status::_uplinks); then
+        printf '%s\n' '{"available":false,"fingerprint":null,"connected_count":null}'
+        return
+    fi
+    records=$(LC_ALL=C sort -u <<<"$records") || return 1
+    count=$(awk '$2=="carrier"{n++} END{print n+0}' <<<"$records") || return 1
+    fingerprint=$(status::_digest "$records") || return 1
+    # Link to a permission using only its opaque digest. Never publish
+    # interface names, saved rules, connection identities or addresses.
+    if declare -F profile_controls::_read >/dev/null && rules=$(profile_controls::_read firewall 2>/dev/null); then
+        rules=$(jq -r '[.policy.rules[]? | select(.expires_at==0 or .expires_at>now)] |
+          unique_by(.interface)[] | [(.group//.id),.interface]|@tsv' <<<"$rules") || return 1
+        while IFS=$'\t' read -r id interface; do
+            [[ -n $id ]] || continue
+            target=$(status::_digest "$id") || return 1
+            scope=$fingerprint
+            if [[ $interface != any ]]; then
+                scope=$(status::_digest "$(awk -v dev="$interface" '$1==dev' <<<"$records")") || return 1
+            fi
+            shares+="$target $scope"$'\n'
+        done <<<"$rules"
+    fi
+    jq -cn --arg fingerprint "$fingerprint" --argjson connected_count "$count" --arg shares "$shares" '
+        {available:true,fingerprint:$fingerprint,connected_count:$connected_count,
+         shares:($shares|split("\n")|map(select(length>0)|split(" ")|{key:.[0],value:.[1]})|from_entries)}'
 }
 
 status::valid_result() {
@@ -452,13 +552,16 @@ status::valid_result() {
 }
 
 status::control() {
-    local name=$1 profile='' observed
+    local name=$1 profile='' observed live
     if declare -F profiles::active >/dev/null; then profile=$(profiles::active "$name" 2>/dev/null) || profile=; fi
     case "$name" in
         firewall | network | services | monitor)
             if [[ -n $profile && $profile != unmanaged ]] && declare -F profiles::verify >/dev/null; then
                 observed=$(profiles::verify "$name" 2>/dev/null) || observed=
-                if [[ $name == monitor ]] && [[ $(jq -r '.state' <<<"$observed" 2>/dev/null) == active ]]; then observed=$(status::monitor) || observed=; fi
+                if [[ $name == monitor ]] && live=$(status::monitor); then
+                    observed=$(jq -c --argjson live "$live" --arg profile "$profile" '
+                        if .state=="active" then $live else .monitoring=$live.monitoring end | .profile=$profile' <<<"$observed") || observed=
+                fi
                 if status::valid_result <<<"$observed"; then printf '%s\n' "$observed"; else status::result unknown 'The effective profile could not be verified.'; fi
                 return
             fi
@@ -564,7 +667,7 @@ status::version() {
 }
 
 status::collect() {
-    local controls='{}' exposures='{}' name observed profiles network pending checked devices usb_profile version usb_snapshot='' repairs=''
+    local controls='{}' exposures='{}' monitoring=null name observed profiles network pending checked devices usb_profile version usb_snapshot='' repairs=''
     version=$(status::version) || return 1
     profiles=$(status::profile_snapshot) || return 1
     for name in firewall usb network services monitor updates apparmor; do
@@ -573,6 +676,12 @@ status::collect() {
             observed=$(jq -c '.status' <<<"$usb_snapshot") || observed=
             status::valid_result <<<"$observed" || observed=$(status::result unknown 'USB protection cannot be verified.')
         else observed=$(status::control "$name") || return 1; fi
+        if [[ $name == monitor ]]; then
+            monitoring=$(jq -c '.monitoring |
+                if (.running|type)!="boolean" then null
+                elif (.checked_at|type)=="number" and all(.firewall,.usb,.auth;type=="string" and test("^[0-9]{1,20}$"))
+                then {running,checked_at,firewall,usb,auth} else {running} end' <<<"$observed") || return 1
+        fi
         # Project the adapter result, so device descriptors cannot accidentally
         # leak into the public cache as adapters gain more private fields.
         observed=$(jq -c --arg name "$name" '
@@ -593,7 +702,10 @@ status::collect() {
     for name in secure_boot disk_encryption thunderbolt containers forwarding; do
         observed=$("status::$name" 2>/dev/null) || observed=
         status::valid_result <<<"$observed" || observed=$(status::result unknown 'This exposure could not be inspected.')
-        exposures=$(jq -cn --argjson current "$exposures" --arg name "$name" --argjson value "$observed" '$current + {($name):($value | {state,summary})}') || return 1
+        exposures=$(jq -cn --argjson current "$exposures" --arg name "$name" --argjson value "$observed" '
+            $current + {($name):($value | {state,summary}
+                + (if $name=="containers" then {publications:.publications} else {} end)
+                + (if $name=="forwarding" and .context_only==true then {context_only:true} else {} end))}') || return 1
     done
     if declare -F repair::status >/dev/null && repairs=$(repair::status 2>/dev/null); then
         repairs=$(jq -cse 'select(length == 1) | .[0] | {state,summary}' <<<"$repairs" 2>/dev/null) || repairs=
@@ -611,15 +723,20 @@ status::collect() {
     usb_profile=$(jq -er .usb.profile <<<"$controls") || return 1
     checked=$(date +%s) || return 1
     jq -cn --arg version "$version" --argjson checked "$checked" \
-        --argjson controls "$controls" --argjson exposures "$exposures" --argjson profiles "$profiles" \
+        --argjson controls "$controls" --argjson monitoring "$monitoring" --argjson exposures "$exposures" --argjson profiles "$profiles" \
         --argjson network "$network" --argjson pending "$pending" --argjson devices "$devices" --argjson repairs "$repairs" --arg usb_profile "$usb_profile" \
-        '{schema:1,version:$version,checked_at:$checked,controls:$controls,exposures:$exposures,profiles:$profiles,network:$network,usb:{available:($pending != null),pending:$pending,devices:$devices,profile:$usb_profile},recovery:{repairs:$repairs}}'
+        '{schema:1,version:$version,checked_at:$checked,controls:$controls,monitoring:$monitoring,exposures:$exposures,profiles:$profiles,network:$network,usb:{available:($pending != null),pending:$pending,devices:$devices,profile:$usb_profile},recovery:{repairs:$repairs}}'
 }
 
 status::validate_document() {
     jq -e '
         def state: IN("active","inactive","partial","unknown","unsupported");
+        def digest: type=="string" and test("^[a-f0-9]{64}$");
         type == "object" and .schema == 1 and
+        (.network.shares == null or (.network.shares|type=="object" and length<=256 and all(to_entries[];(.key|digest) and (.value|digest)))) and
+        (.exposures.containers.publications==null or (.exposures.containers.publications|type=="object" and length<=64 and
+            all(to_entries[]; (.key|digest) and (.value|type=="array" and length<=320 and
+              all(.[];type=="string" and test("^[a-f0-9]{64}/([a-f0-9]{64}|[*])$")))))) and
         (.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
         (.checked_at | type == "number" and . >= 0 and . <= 9007199254740991 and floor == .) and
         (.controls | type == "object") and
@@ -630,8 +747,9 @@ status::validate_document() {
         (.exposures | type == "object") and
         (all(.exposures[]; (.state | state) and (.summary | type == "string" and length <= 1024))) and
         (.profiles.active | type == "string") and (.profiles.catalog | type == "array") and
-        (.network.fingerprint | type == "string" and test("^[a-f0-9]{64}$")) and
-        (.network.connected_count | type == "number" and . >= 0 and . <= 65535 and floor == .) and
+        (if .network.available == false then .network.fingerprint==null and .network.connected_count==null
+         else (.network.fingerprint | type == "string" and test("^[a-f0-9]{64}$")) and
+              (.network.connected_count | type == "number" and . >= 0 and . <= 65535 and floor == .) end) and
         (if .usb.available == false then .usb.pending == null and .usb.devices == []
          else (.usb.pending | type == "number" and . >= 0 and . <= 65535 and floor == .) end) and
         (.usb.devices | type == "array" and length <= 256 and all(.[];

@@ -67,12 +67,14 @@ notify::unlocked() {
 notify::open_message() (
     local action
     if [[ ! -x /usr/bin/octoshield-gtk ]]; then
-        notify::message "$1" "$2 Open OctoShield, or run octoshield usb list in a local terminal."
+        notify::message "$1" "$2 Open OctoShield or use octoshield in a local terminal."
         return
     fi
     action=$(timeout --kill-after=1s 20s notify-send --app-name=OctoShield --icon=security-high --urgency=normal \
         --expire-time=15000 --action='open=Open OctoShield' --wait "OctoShield: $1" "$2") || return 0
-    if [[ $action == open ]] && notify::unlocked; then /usr/bin/octoshield-gtk >/dev/null 2>&1 & fi
+    if [[ $action == open ]] && notify::unlocked; then
+        /usr/bin/octoshield-gtk --review "${3:-usb}" ${4:+"$4"} >/dev/null 2>&1 &
+    fi
 )
 
 notify::automatic_usb_prompts() {
@@ -83,8 +85,75 @@ notify::automatic_usb_prompts() {
     timeout 3s systemctl --user is-active --quiet octoshield-usb-agent.service 2>/dev/null
 }
 
+# The collector refreshes much less often than this process polls it. Require
+# a second observation of a changed uplink. Remember recently absent services
+# across restarts, but record a deliberate narrowing immediately.
+notify::settle() {
+    local old=${1:-'{}'}
+    jq -cs '
+        .[0] as $old | .[1] |
+        if .checked_at==$old.checked_at then $old else
+          (if .network.fingerprint and $old.network.fingerprint and .network.fingerprint!=$old.network.fingerprint and
+              .network.fingerprint!=$old.next_network then
+             .next_network=.network.fingerprint | .network=$old.network
+           else . end) |
+          if .exposures.containers.publications then
+             .checked_at as $time | ($old.exposures.containers.publications//{}) as $before |
+             .last_seen=((($old.last_seen//($before|map_values($old.checked_at))) +
+                 (.exposures.containers.publications|map_values($time))) |
+                 with_entries(select(.value<=$time and .value>$time-180)) |
+                 to_entries|sort_by(.value)|.[-128:]|from_entries) |
+             .last_seen as $seen |
+             .exposures.containers.publications |= (($before+.)|with_entries(select(.key as $key | $seen|has($key))))
+          else . end
+        end' <<<"$old $2"
+}
+
+notify::reviews() {
+    local previous=$1 current=$2 target token
+    while read -r target token; do
+        case "$target" in
+            containers)
+                notify::open_message 'Published service changed' \
+                    'A service now publishes a port beyond localhost. Review its bindings. External reachability requires a separate check.' containers "$token" &
+                ;;
+            share)
+                notify::open_message 'Network connection changed' \
+                    'An uplink changed where an incoming permission is configured. Review the permission before continuing to share.' firewall "$token" &
+                ;;
+            uplink)
+                notify::open_message 'Network connection changed' \
+                    'An uplink or default route changed. Your selected profile stays in effect. Review the active connection.' network &
+                ;;
+            firewall | usb | network | services | monitor | updates | apparmor)
+                notify::open_message 'Protection status changed' \
+                    "Review $target in OctoShield. A protection check needs attention." "$target" &
+                ;;
+        esac
+    done < <(jq -rs '
+        .[0] as $old | .[1] | . as $now |
+        $old.exposures.containers.publications as $before |
+        (if $before then
+           (.exposures.containers.publications//{} | to_entries[]) |
+           ($before[.key]//[]) as $seen |
+           select(any(.value[]; . as $binding |
+               ($seen|index($binding))==null and ($seen|index(($binding|split("/")[0])+"/*"))==null)) |
+           "containers "+.key
+         else empty end),
+        (if .network.fingerprint and $old.network.fingerprint and .network.fingerprint!=$old.network.fingerprint then
+           ([.network.shares//{} | to_entries[] | select($old.network.shares[.key] and $old.network.shares[.key]!=.value) |
+             "share "+.key][0]//"uplink")
+         else empty end),
+        (.controls | to_entries[] | $old.controls[.key] as $last |
+          select(.value.disabled_by_profile!=true and
+            ((.value.state|IN("partial","inactive")) and ($last.state|IN("active","partial","inactive")) and
+             ($last.state!=.value.state or $last.disabled_by_profile==true) or
+             ($now.profiles.results[.key].status=="failed" and $old.profiles.results[.key].status!="failed"))) | .key)
+        ' <<<"$previous $current")
+}
+
 notify::status_changes() {
-    local previous=$1 current=$2 pending old_pending signature old_signature fingerprint old_fingerprint previous_json
+    local previous=$1 current=$2 pending old_pending signature old_signature previous_json
     previous_json=$previous
     [[ -n $previous_json ]] || previous_json='{}'
     pending=$(jq -er '.usb.pending // -1' <<<"$current") || return 1
@@ -95,18 +164,7 @@ notify::status_changes() {
         notify::open_message 'USB approval required' \
             'A USB device remains blocked. Review it in OctoShield and choose a temporary or profile-specific approval only if you recognize it.' &
     fi
-    if [[ -n $previous ]]; then
-        fingerprint=$(jq -er .network.fingerprint <<<"$current") || return 1
-        old_fingerprint=$(jq -er .network.fingerprint <<<"$previous") || return 1
-        if [[ $fingerprint != "$old_fingerprint" ]]; then
-            notify::message 'Network connection changed' \
-                'A network adapter or active connection changed. Your selected profile stays in effect; review it before allowing incoming access.' || :
-        fi
-        if [[ $(jq -c '.controls | map_values(.state)' <<<"$previous") != "$(jq -c '.controls | map_values(.state)' <<<"$current")" ]]; then
-            notify::message 'Protection status changed' \
-                'OctoShield detected a change in effective protection. Open the dashboard to review verified status and any incomplete profile changes.' || :
-        fi
-    fi
+    if [[ -n $previous ]]; then notify::reviews "$previous" "$current"; fi
 }
 
 notify::run() {
@@ -117,19 +175,29 @@ notify::run() {
     local previous='' current='' unavailable=0 status_previous='' status_current='' status_unavailable=0
     while :; do
         if current=$(notify::snapshot 2>/dev/null); then
-            if ((unavailable)); then notify::message 'Monitoring resumed' 'The security event monitor is reporting again.' || :; fi
+            if ((unavailable == 1)); then notify::message 'Monitoring resumed' 'The security event monitor is reporting again.' || :; fi
             if [[ -n $previous ]]; then notify::changes "$previous" "$current"; fi
             previous=$current
             unavailable=0
         elif ((unavailable == 0)); then
-            notify::message 'Monitoring unavailable' 'OctoShield is not reporting security events. Run octoshield monitor status. Existing firewall and USB policies are independent of this monitor.' || :
-            unavailable=1
+            if status::read 2>/dev/null | jq -e '.controls.monitor.disabled_by_profile==true' >/dev/null; then
+                unavailable=2
+            else
+                notify::open_message 'Monitoring unavailable' 'OctoShield cannot confirm event collection. Check the collector in Monitoring.' monitor &
+                unavailable=1
+            fi
         fi
         if status_current=$(status::read 2>/dev/null); then
             if notify::unlocked; then
-                if ((status_unavailable)); then notify::message 'Live status resumed' 'OctoShield can verify protection status again.' || :; fi
-                notify::status_changes "$status_previous" "$status_current" || :
-                status_previous=$status_current
+                if ((status_unavailable)); then
+                    notify::message 'Live status resumed' 'OctoShield can verify protection status again.' || :
+                    status_previous=$(jq -c 'del(.network,.next_network,.exposures.containers.publications,.last_seen,.checked_at)' <<<"$status_previous") || status_previous=''
+                fi
+                status_current=$(notify::settle "$status_previous" "$status_current") || status_current=$status_previous
+                if [[ $status_current != "$status_previous" ]]; then
+                    notify::status_changes "$status_previous" "$status_current" || :
+                    status_previous=$status_current
+                fi
                 status_unavailable=0
             fi
         elif ((status_unavailable == 0)) && notify::unlocked; then

@@ -396,13 +396,13 @@ fixture() {
 @test 'Wi-Fi connection changes alter only the public fingerprint even with unchanged carrier' {
     source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
     STATUS_SYS="$BATS_TEST_TMPDIR/sys"
-    mkdir -p "$STATUS_SYS/class/net/wlan0"
+    mkdir -p "$STATUS_SYS/class/net/wlan0/device"
     printf '1\n' >"$STATUS_SYS/class/net/wlan0/carrier"
     nmcli() { :; }
-    status::run() { printf 'private-connection-one:wifi:wlan0\n'; }
+    status::run() { if [[ $1 == nmcli ]]; then printf 'private-connection-one:wifi:wlan0\n'; else printf '[]\n'; fi; }
     local first second
     first=$(status::network_snapshot)
-    status::run() { printf 'private-connection-two:wifi:wlan0\n'; }
+    status::run() { if [[ $1 == nmcli ]]; then printf 'private-connection-two:wifi:wlan0\n'; else printf '[]\n'; fi; }
     second=$(status::network_snapshot)
     [ "$(jq -r .fingerprint <<<"$first")" != "$(jq -r .fingerprint <<<"$second")" ]
     [ "$(jq -r .connected_count <<<"$second")" = 1 ]
@@ -589,4 +589,90 @@ usb_fixture() {
     [ "$status" -eq 0 ]
     status::validate_document <<<"$output"
     jq -e '.usb.pending == null and .controls.usb.pending == null and (.usb.available | not)' <<<"$output"
+}
+
+@test 'uplink fingerprints ignore OctoJoom bridge churn, sort VPNs and notice a default route change' {
+    source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
+    STATUS_SYS="$BATS_TEST_TMPDIR/sys"
+    local gateway=192.0.2.1 devices="$STATUS_SYS/class/net" first second index
+    mkdir -p "$devices/enp3s0/device" "$devices/wlan0/device"
+    printf '1\n' | tee "$devices/enp3s0/carrier" >"$devices/wlan0/carrier"
+    local connections=$'wifi-uuid:wifi:wlan0\nethernet-uuid:802-3-ethernet:enp3s0\nprivate-vpn:vpn:tun0'
+    nmcli() { :; }
+    status::run() {
+        case "$1 $2 $3" in
+            nmcli*) printf '%s\n' "$connections" ;;
+            'ip -j -4') printf '[{"dst":"default","gateway":"%s","dev":"enp3s0","metric":50}]\n' "$gateway" ;;
+            'ip -j -6') printf '[]\n' ;;
+            *) return 1 ;;
+        esac
+    }
+    first=$(status::network_snapshot)
+    for index in 1 2 3; do
+        mkdir -p "$devices/br-$index" "$devices/veth$index"
+        printf '1\n' | tee "$devices/br-$index/carrier" >"$devices/veth$index/carrier"
+        connections="bridge-uuid:bridge:br-$index"$'\n'"$(tac <<<"$connections")"
+        second=$(status::network_snapshot)
+        [ "$first" = "$second" ]
+        rm -r "$devices/br-$index" "$devices/veth$index"
+        connections=$(tail -n +2 <<<"$connections")
+        [ "$first" = "$(status::network_snapshot)" ]
+    done
+    [[ $first != *uuid* && $first != *vpn* && $first != *wlan0* && $first != *192.0* ]]
+    gateway=198.51.100.1
+    [ "$first" != "$(status::network_snapshot)" ]
+    gateway=192.0.2.1
+    connections=${connections/private-vpn/new-vpn}
+    [ "$first" != "$(status::network_snapshot)" ]
+}
+
+@test 'a failed route read is unknown and retains no network identifiers' {
+    source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
+    STATUS_SYS="$BATS_TEST_TMPDIR/sys"
+    nmcli() { :; }
+    status::run() { [[ $1 == nmcli ]] || return 1; }
+    run status::network_snapshot
+    [ "$status" -eq 0 ]
+    jq -e '.available==false and .fingerprint==null and .connected_count==null' <<<"$output"
+}
+
+@test 'heartbeat reports only counters and observation time even when the active profile has drifted' {
+    source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
+    STATUS_DIRECTORY="$BATS_TEST_TMPDIR/run"
+    profiles::active() { printf 'office\n'; }
+    profiles::verify() { status::result partial 'Settings differ'; }
+    status::unit() { printf 'active\n'; }
+    printf 'v1 12-22-33 7 8 9\n' >"$STATUS_DIRECTORY/events"
+    chmod 0644 "$STATUS_DIRECTORY/events"
+    local checked
+    checked=$(stat -c %Y "$STATUS_DIRECTORY/events")
+    run status::control monitor
+    [ "$status" -eq 0 ]
+    jq -e --argjson t "$checked" '.profile=="office" and .state=="partial" and .monitoring=={running:true,checked_at:$t,firewall:"7",usb:"8",auth:"9"}' <<<"$output"
+    [[ $output != *12-22-33* ]]
+    touch -d '120 seconds ago' "$STATUS_DIRECTORY/events"
+    run status::monitor
+    jq -e '.monitoring=={running:true} and .state=="partial"' <<<"$output"
+    status::unit() { printf 'inactive\n'; }
+    run status::control monitor
+    jq -e '.monitoring=={running:false} and .state=="partial"' <<<"$output"
+}
+
+@test 'only an opaque permission digest changes scope for the affected interface' {
+    source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
+    local token before after connection=private-wifi
+    status::_uplinks() {
+        printf 'wlan0 carrier\nwlan0 active wifi %s\nenp3s0 carrier\n' "$connection"
+    }
+    profile_controls::_read() {
+        printf '%s\n' '{"policy":{"rules":[{"group":"g1-2-3","id":"r1-2-4","interface":"wlan0","expires_at":0},{"id":"r1-2-5","interface":"enp3s0","expires_at":0},{"id":"r1-2-6","interface":"any","expires_at":1}]}}'
+    }
+    token=$(printf %s g1-2-3 | sha256sum)
+    before=$(status::network_snapshot)
+    connection=replacement
+    after=$(status::network_snapshot)
+    [[ $before != *wlan0* && $before != *private-wifi* && $before != *g1-2-3* ]]
+    jq -e --arg key "${token%% *}" --argjson old "$before" '
+      (.shares|length)==2 and .shares[$key]!=$old.shares[$key] and
+      (.shares|del(.[$key]))==($old.shares|del(.[$key]))' <<<"$after"
 }
