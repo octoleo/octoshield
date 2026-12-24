@@ -55,32 +55,6 @@ status::firewall() {
     fi
 }
 
-status::usb() {
-    local observed count service
-    if declare -F usb::profile_status >/dev/null; then
-        usb::profile_status
-        return
-    fi
-    if ! command -v usbguard >/dev/null 2>&1; then
-        status::result inactive 'USBGuard is not installed.'
-        return
-    fi
-    service=$(status::unit usbguard.service) || {
-        status::result unknown 'USBGuard service status is unavailable.'
-        return
-    }
-    [[ $service == active ]] || {
-        status::result inactive 'USBGuard is not running.'
-        return
-    }
-    observed=$(status::run usbguard list-devices) || {
-        status::result unknown 'USBGuard device authorization could not be read.'
-        return
-    }
-    count=$(awk '/^[0-9]+: (block|reject) / {n++} END {print n+0}' <<<"$observed")
-    jq -cn --argjson pending "$count" '{state:"partial",summary:"USBGuard is running; its policy has not been verified against a managed profile.",pending:$pending}'
-}
-
 status::network() {
     local daemon config
     if ! command -v nmcli >/dev/null 2>&1; then
@@ -627,31 +601,14 @@ status::_project_usb_devices() {
          functions:(.functions | if type == "string" and length <= 192 and test("^[A-Za-z, ]*$") then . else "" end),label:(if $name == "" then "USB device" else $name end)}] | .[0:256]' 2>/dev/null
 }
 
-status::pending_devices() {
-    local devices='[]'
-    if declare -F usb::devices_json >/dev/null; then devices=$(usb::devices_json 2>/dev/null) || devices='[]'; fi
-    # Keep the historical entry-point name for collector compatibility, but
-    # include allowed devices too so a refresh needs no privileged helper.
-    status::_project_usb_devices <<<"$devices" || printf '[]\n'
-}
-
 # This independent, inexpensive snapshot never advances the full inspection's
 # checked_at. A slow firewall/exposure inspection cannot keep a USB modal stale.
 status::collect_usb() {
     local observed raw='' snapshot devices='[]' available=false profile=unmanaged checked
-    if declare -F usb::profile_snapshot >/dev/null; then
-        # Status and device rows must come from the same verified observation.
-        # This fast path runs every two seconds: do not repeat the inventory
-        # just to project its public fields and count pending decisions.
-        snapshot=$(usb::profile_snapshot 2>/dev/null) || snapshot='{}'
-        observed=$(jq -c '.status' <<<"$snapshot") || observed=
-        raw=$(jq -ce 'select(.available == true) | .devices' <<<"$snapshot") || raw=
-    else
-        observed=$(status::usb 2>/dev/null) || observed=
-        if [[ $(jq -r '.state' <<<"$observed" 2>/dev/null) =~ ^(active|partial)$ ]] && declare -F usb::devices_json >/dev/null; then
-            raw=$(usb::devices_json 2>/dev/null) || raw=
-        fi
-    fi
+    # Only a single verified observation can bind actions to device rows.
+    snapshot=$(usb::profile_snapshot 2>/dev/null) || snapshot='{}'
+    observed=$(jq -c '.status' <<<"$snapshot") || observed=
+    raw=$(jq -ce 'select(.available == true) | .devices' <<<"$snapshot") || raw=
     status::valid_result <<<"$observed" || observed=$(status::result unknown 'USB protection cannot be verified.')
     profile=$(jq -r '.profile // "unmanaged"' <<<"$observed") || return 1
     [[ $profile =~ ^[a-z][a-z0-9-]{0,31}$ ]] || profile=unmanaged
@@ -689,7 +646,7 @@ status::collect() {
     version=$(status::version) || return 1
     profiles=$(status::profile_snapshot) || return 1
     for name in firewall usb network services monitor updates apparmor; do
-        if [[ $name == usb ]] && declare -F usb::profile_snapshot >/dev/null; then
+        if [[ $name == usb ]]; then
             usb_snapshot=$(usb::profile_snapshot 2>/dev/null) || usb_snapshot='{}'
             observed=$(jq -c '.status' <<<"$usb_snapshot") || observed=
             status::valid_result <<<"$observed" || observed=$(status::result unknown 'USB protection cannot be verified.')
@@ -730,10 +687,8 @@ status::collect() {
     else repairs=; fi
     status::valid_result <<<"$repairs" || repairs=$(status::result unknown 'System repair status could not be verified. Run Repair system to inspect known retired settings.')
     network=$(status::network_snapshot) || return 1
-    if [[ -n $usb_snapshot ]]; then
-        devices=$(jq -c 'if .available == true then .devices else [] end' <<<"$usb_snapshot" | status::_project_usb_devices) || return 1
-    else devices=$(status::pending_devices) || return 1; fi
-    if [[ -n $usb_snapshot ]] && ! jq -e '.available == true' <<<"$usb_snapshot" >/dev/null; then
+    devices=$(jq -c 'if .available == true then .devices else [] end' <<<"$usb_snapshot" | status::_project_usb_devices) || return 1
+    if ! jq -e '.available == true' <<<"$usb_snapshot" >/dev/null; then
         pending=null
     else
         pending=$(jq -er --argjson devices "$devices" '[($devices | map(select(.state == "blocked" or .state == "rejected")) | length),(.usb.pending | if type == "number" and . >= 0 and . <= 65535 and floor == . then . else 0 end)] | max' <<<"$controls") || pending=null
@@ -812,11 +767,20 @@ status::validate_usb_document() {
     ' >/dev/null 2>&1
 }
 
+status::refresh() { status::_refresh_cache status; }
+status::refresh_usb() { status::_refresh_cache usb; }
+status::read() { status::_read_cache status; }
+status::read_usb() { status::_read_cache usb; }
+
+status::_validate_cache() {
+    if [[ $1 == usb ]]; then status::validate_usb_document; else status::validate_document; fi
+}
+
 # Caller holds the shared operation lock during collection (or already owns the
 # exclusive mutation lock). Opening another lock here would deadlock refreshes
 # made by an administrator operation that already holds the exclusive lock.
-status::refresh_usb() (
-    local data temporary metadata
+status::_refresh_cache() (
+    local cache=$1 data temporary metadata
     ((EUID == 0)) || return 1
     [[ ! -L $STATUS_DIRECTORY ]] || return 1
     if [[ -e $STATUS_DIRECTORY ]]; then
@@ -824,19 +788,28 @@ status::refresh_usb() (
         metadata=$(stat -c '%u:%g:%a' -- "$STATUS_DIRECTORY") || return 1
         [[ $metadata == 0:0:755 ]] || return 1
     else install -d -m 0755 -o root -g root -- "$STATUS_DIRECTORY" || return 1; fi
-    [[ ! -L $STATUS_DIRECTORY/usb.json ]] || return 1
-    data=$(status::collect_usb) || return 1
+    [[ ! -L $STATUS_DIRECTORY/$cache.json ]] || return 1
+    case "$cache" in
+        status) data=$(status::collect) || return 1 ;;
+        usb) data=$(status::collect_usb) || return 1 ;;
+        *) return 1 ;;
+    esac
     ((${#data} <= STATUS_MAX_BYTES)) || return 1
-    status::validate_usb_document <<<"$data" || return 1
-    temporary=$(mktemp "$STATUS_DIRECTORY/.usb.XXXXXXXX") || return 1
+    status::_validate_cache "$cache" <<<"$data" || return 1
+    temporary=$(mktemp "$STATUS_DIRECTORY/.$cache.XXXXXXXX") || return 1
     trap 'rm -f -- "$temporary"' EXIT
     printf '%s\n' "$data" >"$temporary" || return 1
     chmod 0644 "$temporary" && chown root:root "$temporary" || return 1
-    mv -fT -- "$temporary" "$STATUS_DIRECTORY/usb.json"
+    mv -fT -- "$temporary" "$STATUS_DIRECTORY/$cache.json"
 )
 
-status::read_usb() {
-    local file="$STATUS_DIRECTORY/usb.json" metadata size modified now document checked
+status::_read_cache() {
+    local file="$STATUS_DIRECTORY/$1.json" max_age metadata size modified now document checked
+    case "$1" in
+        status) max_age=$STATUS_MAX_AGE ;;
+        usb) max_age=$STATUS_USB_MAX_AGE ;;
+        *) return 1 ;;
+    esac
     [[ -d $STATUS_DIRECTORY && ! -L $STATUS_DIRECTORY && -f $file && ! -L $file ]] || return 1
     metadata=$(stat -c '%u:%g:%a' -- "$STATUS_DIRECTORY") || return 1
     [[ $metadata == 0:0:755 ]] || return 1
@@ -845,51 +818,12 @@ status::read_usb() {
     size=${BASH_REMATCH[1]} modified=${BASH_REMATCH[2]}
     ((size > 0 && size <= STATUS_MAX_BYTES)) || return 1
     now=$(date +%s) || return 1
-    ((now - modified <= STATUS_USB_MAX_AGE && modified - now <= 5)) || return 1
+    ((now - modified <= max_age && modified - now <= 5)) || return 1
     document=$(head -c "$((STATUS_MAX_BYTES + 1))" -- "$file") || return 1
     ((${#document} <= STATUS_MAX_BYTES)) || return 1
-    status::validate_usb_document <<<"$document" || return 1
+    status::_validate_cache "$1" <<<"$document" || return 1
     checked=$(jq -er .checked_at <<<"$document") || return 1
-    ((now - checked <= STATUS_USB_MAX_AGE && checked - now <= 5)) || return 1
-    printf '%s\n' "$document"
-}
-
-status::refresh() (
-    local data temporary metadata
-    ((EUID == 0)) || return 1
-    [[ ! -L $STATUS_DIRECTORY ]] || return 1
-    if [[ -e $STATUS_DIRECTORY ]]; then
-        [[ -d $STATUS_DIRECTORY ]] || return 1
-        metadata=$(stat -c '%u:%g:%a' -- "$STATUS_DIRECTORY") || return 1
-        [[ $metadata == 0:0:755 ]] || return 1
-    else install -d -m 0755 -o root -g root -- "$STATUS_DIRECTORY" || return 1; fi
-    [[ ! -L $STATUS_DIRECTORY/status.json ]] || return 1
-    data=$(status::collect) || return 1
-    ((${#data} <= STATUS_MAX_BYTES)) || return 1
-    status::validate_document <<<"$data" || return 1
-    temporary=$(mktemp "$STATUS_DIRECTORY/.status.XXXXXXXX") || return 1
-    trap 'rm -f -- "$temporary"' EXIT
-    printf '%s\n' "$data" >"$temporary" || return 1
-    chmod 0644 "$temporary" && chown root:root "$temporary" || return 1
-    mv -fT -- "$temporary" "$STATUS_DIRECTORY/status.json"
-)
-
-status::read() {
-    local file="$STATUS_DIRECTORY/status.json" metadata size modified now document checked
-    [[ -d $STATUS_DIRECTORY && ! -L $STATUS_DIRECTORY && -f $file && ! -L $file ]] || return 1
-    metadata=$(stat -c '%u:%g:%a' -- "$STATUS_DIRECTORY") || return 1
-    [[ $metadata == 0:0:755 ]] || return 1
-    metadata=$(stat -c '%u:%g:%a:%s:%Y' -- "$file") || return 1
-    [[ $metadata =~ ^0:0:644:([0-9]{1,7}):([0-9]{1,12})$ ]] || return 1
-    size=${BASH_REMATCH[1]} modified=${BASH_REMATCH[2]}
-    ((size > 0 && size <= STATUS_MAX_BYTES)) || return 1
-    now=$(date +%s) || return 1
-    ((now - modified <= STATUS_MAX_AGE && modified - now <= 5)) || return 1
-    document=$(head -c "$((STATUS_MAX_BYTES + 1))" -- "$file") || return 1
-    ((${#document} <= STATUS_MAX_BYTES)) || return 1
-    status::validate_document <<<"$document" || return 1
-    checked=$(jq -er .checked_at <<<"$document") || return 1
-    ((now - checked <= STATUS_MAX_AGE && checked - now <= 5)) || return 1
+    ((now - checked <= max_age && checked - now <= 5)) || return 1
     printf '%s\n' "$document"
 }
 
