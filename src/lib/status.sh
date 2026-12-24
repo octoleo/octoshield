@@ -482,7 +482,11 @@ status::profile_snapshot() {
          assignments:(.active | mappings), overrides:(.overrides | mappings),
          switch:((.switch // {}) | with_entries(select((.key|IN("firewall","usb","network","services","monitor")) and (.value|IN("verified","failed","skipped","unverified","applying"))))),
          results:((.results // {}) | with_entries(select((.key | IN("firewall","usb","network","services","monitor")) and (.value.status | IN("applied","failed","unmanaged","pending","applying"))) | .value |= {status:.status})),
-         catalog:[(.catalog // [])[] | select((.id | safeid) and (.name | type == "string")) | {id,name:(.name | gsub("[\u0000-\u001f\u007f]";"") | .[0:80])}]}
+         catalog:[(.catalog // [])[] | select((.id | safeid) and (.name | type == "string")) |
+            {id,name:(.name | gsub("[\u0000-\u001f\u007f]";"") | .[0:80])} +
+            (if (.autoconnect|type=="boolean") and (.monitor|type=="boolean") and (.disabled|type=="number" and floor==. and .>=0 and .<=6)
+             then {summary:((if .autoconnect then "Saved Wi-Fi defaults" else "Wi-Fi auto-connect off" end) +
+                 " · Services off \(.disabled)/6 · Monitoring " + (if .monitor then "on" else "off" end))} else {} end)]}
     ' <<<"$data" 2>/dev/null || printf '%s\n' '{"available":false,"active":"unmanaged","global":"unmanaged","assignments":{},"overrides":{},"results":{},"catalog":[]}'
 }
 
@@ -498,7 +502,8 @@ status::_project_usb_devices() {
         (.port | type == "string" and length <= 128 and test("^[0-9]+-[0-9]+(\\.[0-9]+)*$")) and
         (.remembered | type == "boolean")) |
         ((.name // "") | if type == "string" then gsub("[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]";"") | .[0:128] else "" end) as $name |
-        {id,token,state,category,profile,vendor_product,port,remembered,name:$name,label:(if $name == "" then "USB device" else $name end)}] | .[0:256]' 2>/dev/null
+        {id,token,state,category,profile,vendor_product,port,remembered,name:$name,
+         functions:(.functions | if type == "string" and length <= 192 and test("^[A-Za-z, ]*$") then . else "" end),label:(if $name == "" then "USB device" else $name end)}] | .[0:256]' 2>/dev/null
 }
 
 status::pending_devices() {
@@ -539,12 +544,13 @@ status::collect_usb() {
     fi
     if [[ $available != true ]]; then
         devices='[]'
-        observed=$(jq -c '{state:"unknown",summary:((.summary | .[0:800]) + " Connected USB devices could not be refreshed. No device approval is available until a fresh inspection succeeds.")}' <<<"$observed") || return 1
+        observed=$(jq -c '{state:"unknown",action:.action,summary:((.summary | .[0:800]) + " Connected USB devices could not be refreshed. No device approval is available until a fresh inspection succeeds.")}' <<<"$observed") || return 1
     fi
     checked=$(date +%s) || return 1
     jq -cn --argjson checked "$checked" --argjson available "$available" --argjson observed "$observed" --arg profile "$profile" --argjson devices "$devices" '
         {schema:1,checked_at:$checked,usb:{available:$available,state:$observed.state,summary:$observed.summary,profile:$profile,
-          pending:($devices | map(select(.state == "blocked" or .state == "rejected")) | length),devices:$devices}}'
+          action:($observed.action | if IN("setup","resume","start","review","retry","none") then . elif $available then "none" else "retry" end),
+          pending:(if $available then ($devices | map(select(.state == "blocked" or .state == "rejected")) | length) else null end),devices:$devices}}'
 }
 
 status::version() {
@@ -570,7 +576,7 @@ status::collect() {
         # Project the adapter result, so device descriptors cannot accidentally
         # leak into the public cache as adapters gain more private fields.
         observed=$(jq -c --arg name "$name" '
-            {state,summary,pending:(.pending // 0),profile:(if (.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) then .profile else "unmanaged" end)}
+            {state,summary,pending:(if $name=="usb" then .pending else .pending // 0 end),profile:(if (.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) then .profile else "unmanaged" end)}
             + (if .disabled_by_profile==true and (($name=="monitor" and .state=="inactive") or ($name=="services" and .state=="active"))
                then {disabled_by_profile:true} else {} end)' <<<"$observed") || return 1
         case "$name" in
@@ -597,13 +603,17 @@ status::collect() {
     if [[ -n $usb_snapshot ]]; then
         devices=$(jq -c 'if .available == true then .devices else [] end' <<<"$usb_snapshot" | status::_project_usb_devices) || return 1
     else devices=$(status::pending_devices) || return 1; fi
-    pending=$(jq -er --argjson devices "$devices" '[($devices | map(select(.state == "blocked" or .state == "rejected")) | length),(.usb.pending | if type == "number" and . >= 0 and . <= 65535 and floor == . then . else 0 end)] | max' <<<"$controls") || pending=0
+    if [[ -n $usb_snapshot ]] && ! jq -e '.available == true' <<<"$usb_snapshot" >/dev/null; then
+        pending=null
+    else
+        pending=$(jq -er --argjson devices "$devices" '[($devices | map(select(.state == "blocked" or .state == "rejected")) | length),(.usb.pending | if type == "number" and . >= 0 and . <= 65535 and floor == . then . else 0 end)] | max' <<<"$controls") || pending=null
+    fi
     usb_profile=$(jq -er .usb.profile <<<"$controls") || return 1
     checked=$(date +%s) || return 1
     jq -cn --arg version "$version" --argjson checked "$checked" \
         --argjson controls "$controls" --argjson exposures "$exposures" --argjson profiles "$profiles" \
         --argjson network "$network" --argjson pending "$pending" --argjson devices "$devices" --argjson repairs "$repairs" --arg usb_profile "$usb_profile" \
-        '{schema:1,version:$version,checked_at:$checked,controls:$controls,exposures:$exposures,profiles:$profiles,network:$network,usb:{pending:$pending,devices:$devices,profile:$usb_profile},recovery:{repairs:$repairs}}'
+        '{schema:1,version:$version,checked_at:$checked,controls:$controls,exposures:$exposures,profiles:$profiles,network:$network,usb:{available:($pending != null),pending:$pending,devices:$devices,profile:$usb_profile},recovery:{repairs:$repairs}}'
 }
 
 status::validate_document() {
@@ -622,7 +632,8 @@ status::validate_document() {
         (.profiles.active | type == "string") and (.profiles.catalog | type == "array") and
         (.network.fingerprint | type == "string" and test("^[a-f0-9]{64}$")) and
         (.network.connected_count | type == "number" and . >= 0 and . <= 65535 and floor == .) and
-        (.usb.pending | type == "number" and . >= 0 and . <= 65535 and floor == .) and
+        (if .usb.available == false then .usb.pending == null and .usb.devices == []
+         else (.usb.pending | type == "number" and . >= 0 and . <= 65535 and floor == .) end) and
         (.usb.devices | type == "array" and length <= 256 and all(.[];
             (.id | type == "number" and . >= 1 and . <= 4294967294 and floor == .) and
             (.token | type == "string" and test("^[a-f0-9]{64}$")) and
@@ -631,6 +642,7 @@ status::validate_document() {
             (.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) and
             (.vendor_product | type == "string" and test("^[A-Fa-f0-9]{4}:[A-Fa-f0-9]{4}$")) and
             (.port | type == "string" and length <= 128 and test("^[0-9]+-[0-9]+(\\.[0-9]+)*$")) and
+            (.functions == null or (.functions | type == "string" and length <= 192 and test("^[A-Za-z, ]*$"))) and
             (.remembered | type == "boolean") and
             (all(.name,.label; type == "string" and length <= 128 and (test("[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]") | not)))))
     ' >/dev/null 2>&1
@@ -646,7 +658,7 @@ status::validate_usb_document() {
         (.usb.state | IN("active","inactive","partial","unknown","unsupported")) and
         (.usb.summary | type == "string" and length <= 1024) and
         (.usb.profile | type == "string" and test("^[a-z][a-z0-9-]{0,31}$")) and
-        (.usb.pending | type == "number" and . >= 0 and . <= 256 and floor == .) and
+        (.usb.action | IN(null,"setup","resume","start","review","retry","none")) and
         (.usb.devices | type == "array" and length <= 256 and all(.[];
             (.id | type == "number" and . >= 1 and . <= 4294967294 and floor == .) and
             (.token | type == "string" and test("^[a-f0-9]{64}$")) and
@@ -654,11 +666,12 @@ status::validate_usb_document() {
             (.category | IN("input","storage","network","hub","other")) and
             (.vendor_product | type == "string" and test("^[A-Fa-f0-9]{4}:[A-Fa-f0-9]{4}$")) and
             (.port | type == "string" and length <= 128 and test("^[0-9]+-[0-9]+(\\.[0-9]+)*$")) and
+            (.functions == null or (.functions | type == "string" and length <= 192 and test("^[A-Za-z, ]*$"))) and
             (.remembered | type == "boolean") and (all(.name,.label; safe_name)))) and
         (.usb as $usb | all($usb.devices[]; .profile == $usb.profile)) and
         (.usb.devices | (map(.id) | unique | length) == length and (map(.token) | unique | length) == length) and
-        .usb.pending == (.usb.devices | map(select(.state == "blocked" or .state == "rejected")) | length) and
-        (if .usb.available then true else .usb.state == "unknown" and (.usb.devices | length == 0) end)
+        (if .usb.available then .usb.pending == (.usb.devices | map(select(.state == "blocked" or .state == "rejected")) | length)
+         else .usb.pending == null and .usb.state == "unknown" and (.usb.devices | length == 0) end)
     ' >/dev/null 2>&1
 }
 

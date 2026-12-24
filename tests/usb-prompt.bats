@@ -53,15 +53,20 @@ setup() {
     [ "$(jq length "$USB_PROMPT_DIRECTORY/seen.json")" -eq 2 ]
 }
 
-@test 'cancelled or failed GUI launch is not retried for the same attachment' {
+@test 'failed GUI launch is retried while a delivered review stays dismissed' {
     usb_prompt::launch() {
         printf 'cancel\n' >>"$PROMPT_LOG"
         return 1
     }
     run usb_prompt::poll
     [ "$status" -eq 1 ]
+    [ "$(usb_prompt::read_seen)" = '[]' ]
+    usb_prompt::launch() { printf 'review\n' >>"$PROMPT_LOG"; }
     usb_prompt::poll
-    [ "$(cat "$PROMPT_LOG")" = cancel ]
+    usb_prompt::poll
+    [ "$(cat "$PROMPT_LOG")" = $'cancel\nreview' ]
+    [ "$(stat -c '%a' "$USB_PROMPT_DIRECTORY/pending.json")" = 600 ]
+    jq -e --arg key "conference:$TOKEN" '. == [$key]' "$USB_PROMPT_DIRECTORY/pending.json"
 }
 
 @test 'allowed then blocked state preserves dismissal for the same attachment' {

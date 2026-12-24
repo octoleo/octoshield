@@ -94,7 +94,11 @@ setup() {
                 case "$2" in ImplicitPolicyTarget) printf 'block\n' ;; InsertedDevicePolicy) printf 'apply-policy\n' ;; esac
                 ;;
             append-rule) printf '%s\n' "$2" >>"$USB_CONFIG_DIR/rules.conf" ;;
-            allow-device | block-device) [[ ${TEST_COMMAND_FAIL:-no} != yes ]] ;;
+            allow-device | block-device)
+                [[ ${TEST_COMMAND_FAIL:-no} != yes ]] || return 1
+                [[ ${TEST_SKIP_DEVICE_CHANGE:-no} != yes ]] || return 0
+                sed -i -E "s/^$2: [a-z]+ /$2: ${1%-device} /" "$TEST_DEVICES"
+                ;;
             *) return 1 ;;
         esac
     }
@@ -289,7 +293,8 @@ setup() {
 @test "enrolling inactive profile requires physical review and never changes active policy" {
     run usb::profile_enroll conference
     [ "$status" -eq 0 ]
-    grep -Fx "$TEST_SECOND" "$USB_STATE_DIR/profiles/conference.rules"
+    grep -Fx "$TEST_RULE" "$USB_STATE_DIR/profiles/conference.rules"
+    run ! grep -Fx "$TEST_SECOND" "$USB_STATE_DIR/profiles/conference.rules"
     [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$TEST_RULE" ]
     run ! grep -q restart "$TEST_CALLS"
 }
@@ -695,4 +700,102 @@ profile_edit_fixture() {
     [ "$(profiles::get travel network.autoconnect)" = true ]
     run profiles::validate set travel services.printing enabled true
     [ "$status" -ne 0 ]
+}
+
+@test "inactive enrollment skips a declined device and reviews additions and removals before saving" {
+    printf '%s\n' "$TEST_SECOND" >"$USB_STATE_DIR/profiles/home.rules"
+    printf '9: allow id 5555:eeee hash "unselected" via-port "1-3"\n' >>"$TEST_DEVICES"
+    local choices=0
+    core::confirm() {
+        if [[ $* == 'Include this device '* ]]; then
+            ((choices += 1))
+            if ((choices == 2)); then
+                CORE_DECLINED=true
+                return 1
+            fi
+        fi
+    }
+    run usb::profile_enroll home
+    [ "$status" -eq 0 ]
+    [[ $output == *"Add: $TEST_RULE"* && $output == *"Remove: $TEST_SECOND"* ]]
+    [ "$(cat "$USB_STATE_DIR/profiles/home.rules")" = "$TEST_RULE" ]
+    run ! grep -q restart "$TEST_CALLS"
+}
+
+@test "inactive enrollment aborts when the target becomes active during review" {
+    core::confirm() { printf 'office\n' >"$USB_STATE_DIR/active-profile"; }
+    run usb::profile_enroll office
+    [ "$status" -ne 0 ]
+    [ ! -e "$USB_STATE_DIR/profiles/office.rules" ]
+}
+
+@test "inventory puts pending devices first and keeps every interface function" {
+    printf '9: block id 5555:eeee hash "dock" via-port "1-3" with-interface { 03:01:01 03:01:02 08:06:50 02:06:00 09:00:01 03:01:01 }\n' >>"$TEST_DEVICES"
+    run usb::devices_json
+    [ "$status" -eq 0 ]
+    jq -e '.[0].state == "blocked" and .[-1].state == "allowed" and .[1].functions == "Keyboard, Mouse, Storage, Network, Hub"' <<<"$output"
+}
+
+@test "successful USBGuard allow without authorization is unverified even if the rule was saved" {
+    local token
+    token=$(usb::_attachment_token 8 "$(usb::_device 8)")
+    TEST_SKIP_DEVICE_CHANGE=yes
+    run usb::approve 8 "$token" legacy once
+    [ "$status" -eq 5 ]
+    run usb::approve 8 "$token" legacy profile
+    [ "$status" -eq 5 ]
+    [[ $output == *'saved rule was verified'* && $output == *'did not verify'* ]]
+    grep -Fx "$TEST_SECOND" "$USB_STATE_DIR/legacy.rules"
+    run ! grep -q '^record USB device 8' "$TEST_CALLS"
+}
+
+@test "unplugged saved USB permission can be forgotten in its effective profile only" {
+    usb::profile_apply office
+    : >"$TEST_DEVICES"
+    local snapshot token
+    snapshot=$(usb::saved)
+    jq -e '.kind == "usb" and .profile == "office" and (.saved | length == 1) and .saved[0].connected == false' <<<"$snapshot"
+    [[ $snapshot != *keyboardhash* ]]
+    token=$(jq -er '.saved[0].token' <<<"$snapshot")
+    run usb::forget_saved "$token" home
+    [ "$status" -ne 0 ]
+    run usb::forget_saved "$token" office
+    [ "$status" -eq 0 ]
+    grep -q 'ends all temporary approvals' "$TEST_CALLS"
+    [ -z "$(cat "$USB_STATE_DIR/profiles/office.rules")" ]
+    [ "$(cat "$USB_STATE_DIR/legacy.rules")" = "$TEST_RULE" ]
+    [ -z "$(cat "$USB_CONFIG_DIR/rules.conf")" ]
+}
+
+@test "unplugged revocation rejects a reconnected device before or during confirmation" {
+    local token
+    token=$(usb::saved | jq -er '.saved[0] | select(.connected) | .token')
+    run usb::forget_saved "$token" legacy
+    [ "$status" -ne 0 ]
+    : >"$TEST_DEVICES"
+    core::confirm() { printf '7: %s\n' "$TEST_RULE" >"$TEST_DEVICES"; }
+    run usb::forget_saved "$token" legacy
+    [ "$status" -ne 0 ]
+    [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$TEST_RULE" ]
+    run ! grep -q restart "$TEST_CALLS"
+}
+
+@test "USB setup actions distinguish stopped drifted and unreadable protection" {
+    TEST_ACTIVE=no
+    usb::profile_snapshot | jq -e '.status.action == "start" and .status.pending == null'
+    TEST_ACTIVE=yes TEST_RUNTIME_DRIFT=yes
+    usb::profile_snapshot | jq -e '.status.action == "review"'
+    TEST_RUNTIME_DRIFT=no TEST_INVOCATION=unavailable
+    usb::profile_snapshot | jq -e '.status.action == "retry" and .status.pending == null'
+}
+
+@test "copying preferences omits both USB trust and incoming permissions" {
+    profile_edit_fixture
+    local original
+    original=$(profiles::dispatch show office)
+    profiles::dispatch create travel office preferences
+    [ ! -e "$USB_STATE_DIR/profiles/travel.rules" ]
+    [ "$(profiles::get travel firewall.rules)" = '[]' ]
+    [ "$(cat "$USB_STATE_DIR/profiles/office.rules")" = "$TEST_RULE" ]
+    [ "$(profiles::dispatch show office)" = "$original" ]
 }

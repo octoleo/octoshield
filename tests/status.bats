@@ -503,7 +503,7 @@ usb_fixture() {
     run status::collect_usb
     [ "$status" -eq 0 ]
     status::validate_usb_document <<<"$output"
-    jq -e '.usb.available == false and .usb.state == "unknown" and .usb.pending == 0 and (.usb.devices | length == 0)' <<<"$output"
+    jq -e '.usb.available == false and .usb.state == "unknown" and .usb.pending == null and (.usb.devices | length == 0)' <<<"$output"
     usb::devices_json() { printf '[]\n'; }
     run status::collect_usb
     [ "$status" -eq 0 ]
@@ -575,4 +575,18 @@ usb_fixture() {
     [ "$status" -ne 0 ]
     run status::validate_usb_document <<<"$(jq '.usb.available = false' <<<"$document")"
     [ "$status" -ne 0 ]
+}
+
+@test 'unavailable inventory preserves the USB setup action and has no pending count' {
+    usb::profile_snapshot() {
+        printf '%s\n' '{"status":{"state":"unknown","summary":"Resume enrollment","profile":"legacy","action":"resume","pending":null},"available":false,"devices":[]}'
+    }
+    run status::collect_usb
+    [ "$status" -eq 0 ]
+    status::validate_usb_document <<<"$output"
+    jq -e '.usb.action == "resume" and .usb.pending == null and (.usb.available | not)' <<<"$output"
+    run status::collect
+    [ "$status" -eq 0 ]
+    status::validate_document <<<"$output"
+    jq -e '.usb.pending == null and .controls.usb.pending == null and (.usb.available | not)' <<<"$output"
 }

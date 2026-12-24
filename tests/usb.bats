@@ -12,6 +12,9 @@ setup() {
     USB_STATE_DIR="$BATS_TEST_TMPDIR/state"
     USB_LOG_DIR="$BATS_TEST_TMPDIR/log"
     USB_UNIT_DIR="$BATS_TEST_TMPDIR/units"
+    USB_PROC_DIR="$BATS_TEST_TMPDIR/proc"
+    mkdir -p "$USB_PROC_DIR/sys/kernel/random"
+    printf '11111111-2222-3333-4444-555555555555\n' >"$USB_PROC_DIR/sys/kernel/random/boot_id"
     TEST_CALLS="$BATS_TEST_TMPDIR/calls"
     TEST_POLICY='allow id 1234:abcd serial "trusted" name "Keyboard" hash "abcd" via-port "1-1" with-interface 03:01:01'
     TEST_DEVICE="7: $TEST_POLICY"
@@ -58,6 +61,7 @@ setup() {
     systemctl() {
         printf 'systemctl %s\n' "$*" >>"$TEST_CALLS"
         case "$1" in
+            show) printf '%s\n' "${TEST_INVOCATION:-0123456789abcdef0123456789abcdef}" ;;
             mask) ln -s /dev/null "$USB_UNIT_DIR/$2" ;;
             unmask) rm "$USB_UNIT_DIR/$2" ;;
             is-enabled) return 1 ;;
@@ -74,7 +78,7 @@ setup() {
                 if [[ ${TEST_POLICY_CHANGE:-no} == yes && -f "$BATS_TEST_TMPDIR/generated" ]]; then
                     printf '%s changed\n' "$TEST_POLICY"
                 else
-                    printf '%s\n' "$TEST_POLICY"
+                    printf '%s\n' "${TEST_GENERATED:-$TEST_POLICY}"
                 fi
                 touch "$BATS_TEST_TMPDIR/generated"
                 ;;
@@ -84,7 +88,10 @@ setup() {
                 case "$2" in ImplicitPolicyTarget) printf 'block\n' ;; InsertedDevicePolicy) printf 'apply-policy\n' ;; esac
                 ;;
             append-rule) printf '%s\n' "$2" >>"$USB_CONFIG_DIR/rules.conf" ;;
-            allow-device | block-device) [[ ${TEST_DEVICE_FAIL:-no} != yes ]] ;;
+            allow-device | block-device)
+                [[ ${TEST_DEVICE_FAIL:-no} != yes ]] || return 1
+                TEST_DEVICE="$2: ${1%-device} ${TEST_DEVICE#* * }"
+                ;;
             *) return 1 ;;
         esac
     }
@@ -108,7 +115,7 @@ setup() {
 @test "repeat setup preserves trusted rules and never enrolls newly present devices" {
     usb::apply
     : >"$TEST_CALLS"
-    TEST_POLICY='allow id ffff:ffff name "untrusted" hash "new" via-port "2-1"'
+    local TEST_GENERATED='allow id ffff:ffff name "untrusted" hash "new" via-port "2-1"'
     run usb::apply
     [ "$status" -eq 0 ]
     run ! grep -q generate-policy "$TEST_CALLS"
@@ -171,8 +178,9 @@ setup() {
 }
 
 @test "empty or broad generated policy is refused" {
-    for TEST_POLICY in '' 'allow' 'allow id *:*'; do
-        run usb::_valid_policy <<<"$TEST_POLICY"
+    local policy
+    for policy in '' 'allow' 'allow id *:*'; do
+        run usb::_valid_policy <<<"$policy"
         [ "$status" -ne 0 ]
     done
 }
@@ -304,4 +312,53 @@ setup() {
     run usb::status
     [ "$status" -eq 0 ]
     [[ $output == *'NOT active'* ]]
+}
+
+@test "USB enrollment steps distinguish new interrupted and independently managed policies" {
+    usb::profile_snapshot | jq -e '.status.action == "setup" and .status.pending == null'
+    TEST_UNMANAGED=yes
+    usb::profile_snapshot | jq -e '.status.action == "review"'
+    mkdir -p "$USB_STATE_DIR"
+    touch "$USB_STATE_DIR/pending"
+    usb::profile_snapshot | jq -e '.status.action == "resume"'
+}
+
+@test "initial enrollment reviews each device and cancellation preserves the safe mask" {
+    local TEST_GENERATED="$TEST_POLICY"$'\nallow id 2222:eeee name "Camera" hash "camera" via-port "1-2"'
+    core::confirm() {
+        printf '%s\n' "$*" >>"$TEST_CALLS"
+        [[ $* != *'port 1-2?'* ]]
+    }
+    run usb::apply
+    [ "$status" -eq 3 ]
+    grep -q 'port 1-1?' "$TEST_CALLS"
+    grep -q 'port 1-2?' "$TEST_CALLS"
+    [ ! -f "$USB_STATE_DIR/enrolled" ]
+    [ -L "$USB_UNIT_DIR/usbguard.service" ]
+}
+
+@test "setup cannot claim success if an enrolled keyboard stays blocked" {
+    TEST_DEVICE="7: block ${TEST_POLICY#allow }"
+    run usb::apply
+    [ "$status" -eq 5 ]
+    [[ $output == *'authorizations could not be verified'* ]]
+    [ -f "$USB_STATE_DIR/enrolled" ]
+    run ! grep -q '^record USBGuard enabled' "$TEST_CALLS"
+}
+
+@test "declining startup retains the saved USB policy without enabling service" {
+    usb::apply
+    : >"$TEST_CALLS"
+    TEST_ACTIVE=no TEST_DECLINE=yes
+    run usb::apply
+    [ "$status" -eq 3 ]
+    [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$TEST_POLICY" ]
+    run ! grep -q 'systemctl enable' "$TEST_CALLS"
+}
+
+@test "a recycled numeric ID after daemon restart cannot inherit terminal consent" {
+    core::confirm() { TEST_INVOCATION=abcdef0123456789abcdef0123456789; }
+    run usb::allow 7
+    [ "$status" -ne 0 ]
+    run ! grep -q 'allow-device' "$TEST_CALLS"
 }
