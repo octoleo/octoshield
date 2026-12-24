@@ -1,3 +1,10 @@
+octoshield (1.4.1) unstable; urgency=medium
+
+  * Simplify the protection dashboard, connection editing and activity.
+  * Use transparent desktop artwork and show progress below the page.
+
+ -- OctoLeo <octoleo@users.noreply.github.com>  Thu, 24 Dec 2026 21:56:00 +0000
+
 octoshield (1.4.0) unstable; urgency=medium
 
   * Simplify profile editing and show which protections are active.
