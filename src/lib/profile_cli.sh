@@ -61,20 +61,24 @@ profile_cli::create() {
     esac
 }
 
-# Keep the same nine-field order as profiles::_edited. The shared save checks
-# the original values and applies only changed controls assigned to this profile.
 profile_cli::setting() {
-    local name=$1 settings before after assigned key value index
-    local -a fields=('Wi-Fi autoconnect' 'Local discovery' Printing Bluetooth 'Incoming SSH' 'Discovery service' 'File sharing' 'Remote desktop' Monitoring)
+    local name=$1 settings before after assigned key value index field
+    local -A labels=([network.autoconnect]='Wi-Fi autoconnect' [network.discovery]='Local discovery'
+        [services.ssh]='Incoming SSH' [services.discovery]='Discovery service' [services.samba]='File sharing'
+        [services.remote_desktop]='Remote desktop' [services.printing]=Printing [services.bluetooth]=Bluetooth
+        [monitor.enabled]=Monitoring)
     local -a values options
     settings=$(cli::system profile show "$name") || return 1
-    before=$(jq -er '[.network.autoconnect,.network.discovery,.services.printing,.services.bluetooth,.services.ssh,
-        .services.discovery,.services.samba,.services.remote_desktop,.monitor.enabled]|map(tostring)|join(",")' <<<"$settings") || return 1
+    before=$(jq -er --args 'select(.fields==$ARGS.positional) |
+        [.fields[] as $key | getpath($key|split("."))] | map(tostring) | join(",")' "${PROFILE_SETTINGS[@]}" <<<"$settings") || return 1
     IFS=, read -r -a values <<<"$before"
     assigned=$(jq -r '.assigned|if length>0 then join(", ") else "none" end' <<<"$settings") || return 1
     while :; do
         options=()
-        for index in "${!fields[@]}"; do options+=("$index" "${fields[index]} · ${values[index]}"); done
+        for index in "${!PROFILE_SETTINGS[@]}"; do
+            field=${PROFILE_SETTINGS[index]}
+            options+=("$index" "${labels[$field]} · ${values[index]}")
+        done
         key=$(profile_cli::choice "Editing $name. Assigned protections: $assigned" "${options[@]}" \
             save 'Save and review changes to assigned protections' discard 'Discard changes') || return 0
         case "$key" in
@@ -88,14 +92,19 @@ profile_cli::setting() {
                 cli::system profile save "$name" "$before" "$after"
                 return
                 ;;
-            2 | 3 | 4 | 5 | 6 | 7)
-                value=$(profile_cli::choice "${fields[key]}" baseline 'Restore original service state' \
-                    enabled 'Enable and start the installed service' disabled 'Stop and mask the installed service') || continue
-                ;;
-            0) value=$(profile_cli::choice 'Wi-Fi autoconnect' true 'Restore original choices' false 'Disable') || continue ;;
-            1 | 8) value=$(profile_cli::choice "${fields[key]}" true Enabled false Disabled) || continue ;;
+            [0-9]) field=${PROFILE_SETTINGS[key]:-} ;;
             *) return 2 ;;
         esac
+        case "$field" in
+            services.*)
+                value=$(profile_cli::choice "${labels[$field]}" baseline 'Restore original service state' \
+                    enabled 'Enable and start the installed service' disabled 'Stop and mask the installed service') || continue
+                ;;
+            network.autoconnect) value=$(profile_cli::choice "${labels[$field]}" true 'Restore original choices' false 'Disable') || continue ;;
+            network.discovery | monitor.enabled) value=$(profile_cli::choice "${labels[$field]}" true Enabled false Disabled) || continue ;;
+            *) return 2 ;;
+        esac
+        profiles::validate set "$name" "$field" "$value" || return 2
         values[key]=$value
     done
 }

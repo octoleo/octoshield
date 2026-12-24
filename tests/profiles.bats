@@ -206,6 +206,8 @@ setup() {
     run profiles::dispatch apply conference
     [ "$status" -ne 0 ]
     profiles::state | jq -e '.results.services.status=="failed" and .switch.monitor=="failed"'
+    source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
+    status::profile_snapshot | jq -e '.state=="switch_incomplete" and .switch.services=="unverified" and .switch.monitor=="failed"'
     run grep -q '^apply ' "$CALLS"
     [ "$status" -eq 1 ]
 }

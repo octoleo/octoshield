@@ -14,7 +14,7 @@ connections::validate() {
             ;;
         save)
             [[ $# -eq 6 && $3 =~ ^[a-f0-9]{64}$ ]] && office::valid_uuid "$2" &&
-                [[ $4 =~ ^(true|false|keep)$ && $5 =~ ^(true|false|keep)$ && $6 =~ ^(stable|permanent|keep)$ && $4$5$6 != keepkeepkeep ]]
+                [[ $4 =~ ^(true|false|keep|restore|accept)$ && $5 =~ ^(true|false|keep|restore|accept)$ && $6 =~ ^(stable|permanent|keep|restore|accept)$ && $4$5$6 != keepkeepkeep ]]
             ;;
         set)
             [[ $# -eq 4 ]] && office::valid_uuid "$2" || return 1
@@ -346,20 +346,17 @@ connections::verify_runtime() {
 # Update only the fields this operation owns. In particular, an unrelated native
 # edit must remain a conflict for a later whole-profile apply or restore.
 connections::_record_setting() {
-    local uuid=$1 patch=$2 before=$3 after=$4 saved expected updated
+    local uuid=$1 patch=$2 before=$3 saved expected updated
     saved=$(profile_controls::_read network) || return 1
     expected=$(jq -c '.observed//.before' <<<"$saved") || return 1
     [[ $(profile_controls::_hash <<<"$expected") == "$(jq -r .expected <<<"$saved")" ]] || return 1
-    updated=$(jq -c --arg uuid "$uuid" --argjson patch "$patch" --argjson before "$before" --argjson after "$after" '
+    updated=$(jq -c --arg uuid "$uuid" --argjson patch "$patch" --argjson before "$before" '
         ($before.connections|map(select(.uuid==$uuid))|first) as $original |
-        ($after.connections|map(select(.uuid==$uuid))|first) as $actual |
-        if $original==null or $actual==null then error("Selected connection disappeared") else
+        if $original==null then error("Selected connection disappeared") else
         if all(.before.connections[]; .uuid!=$uuid) then .before.connections+=[$original]|.before.connections|=sort_by(.uuid) else . end |
         .observed=(.observed//.before) |
         if all(.observed.connections[]; .uuid!=$uuid) then .observed.connections+=[$original] else . end |
-        .observed.connections|= (map(if .uuid==$uuid then
-            . + ($patch|with_entries(select(.value==$actual[.key])))
-            else . end)|sort_by(.uuid)) end' <<<"$saved") || return 1
+        .observed.connections|= (map(if .uuid==$uuid then .+$patch else . end)|sort_by(.uuid)) end' <<<"$saved") || return 1
     expected=$(jq -c .observed <<<"$updated" | profile_controls::_hash) || return 1
     updated=$(jq -c --arg expected "$expected" '.expected=$expected' <<<"$updated") || return 1
     profile_controls::_write network "$updated"
@@ -420,7 +417,7 @@ connections::_check_token() {
 
 connections::_save() {
     local uuid=$1 token=$2 auto=$3 discovery=$4 mac=$5 active record profile document updated before after fingerprint
-    local edits patch native_auto=no mode=0 failed=0 now
+    local edits patch native_auto mode native_mac failed=0 now policy config baseline
     local -a args=()
     API_CHANGE_STARTED=false
     core::require_root || return 1
@@ -440,17 +437,45 @@ connections::_save() {
     connections::_check_token "$token" "$record" "$document" || return 1
     fingerprint=$(connections::_review_fingerprint "$uuid") || return 1
     before=$(profile_controls::_network_snapshot) || return 1
-    # Keep a reviewed preference even when Ubuntu already has that value.
-    # Only send properties that actually need changing to NetworkManager.
-    edits=$(jq -cn --arg auto "$auto" --arg discovery "$discovery" --arg mac "$mac" '
-        {autoconnect:$auto,discovery:$discovery,mac:$mac} | with_entries(select(.value!="keep")
-        | if .key!="mac" then .value|=fromjson else . end)') || return 1
-    [[ $auto != true ]] || native_auto=yes
-    [[ $discovery != true ]] || mode=2
-    patch=$(jq -c --arg auto "$native_auto" --arg mode "$mode" '
-        if has("autoconnect") then .autoconnect=$auto else . end |
-        if has("discovery") then del(.discovery)|.llmnr=$mode|.mdns=$mode else . end' <<<"$edits") || return 1
+    # Only explicit edits and accepted Ubuntu values become exceptions.
+    # Restore reads the same effective policy used by Apply, including any
+    # deliberate exception already on this connection.
+    baseline=$(connections::_baseline) || return 1
+    if [[ $auto$discovery$mac =~ restore|accept && ($profile == unmanaged || $baseline == null) ]]; then
+        core::die 'Review the effective network profile and its saved comparison before resolving a difference.'
+        return 1
+    fi
+    edits=$(jq -ce --arg auto "$auto" --arg discovery "$discovery" --arg mac "$mac" '
+        . as $saved | {autoconnect:$auto,discovery:$discovery,mac:$mac} |
+        with_entries(select(.value!="keep" and .value!="restore") |
+          if .value=="accept" then
+            .value=(if .key=="autoconnect" then $saved.autoconnect=="yes"
+              elif .key=="mac" and ($saved.mac|IN("stable","permanent")) then $saved.mac
+              elif .key=="discovery" and $saved.mdns==$saved.llmnr and ($saved.mdns|IN("0","2")) then $saved.mdns=="2"
+              else error("Cannot save a mixed or unknown setting as a profile exception") end)
+          elif .key!="mac" then .value|=fromjson else . end)' <<<"$record") || return 1
+    config=$(jq -ce --arg p "$profile" --arg id "$uuid" --argjson edits "$edits" '
+        (.profiles[$p].network//{}) | if $edits=={} then . else .connections[$id]+=$edits end |
+        select((.connections|length)<=128)' <<<"$document") || {
+        core::die 'No more connection exceptions can be saved in this profile.'
+        return 1
+    }
+    if [[ $baseline == null ]]; then baseline=$(jq -c '{before:.}' <<<"$before") || return 1; fi
+    policy=$(profile_controls::_network_expected "$before" "$config" "$baseline") || return 1
+    # Ethernet autoconnect can be tracked without a profile default.
+    patch=$(jq -ce --arg id "$uuid" --arg a "$auto" --arg d "$discovery" --arg m "$mac" --argjson policy "$policy" '
+        ((first((.observed//.before).connections[]?|select(.uuid==$id))//{}) + $policy[$id]) |
+        {autoconnect,llmnr,mdns,mac} |
+        if $a=="keep" then del(.autoconnect) else . end |
+        if $d=="keep" then del(.llmnr,.mdns) else . end |
+        if $m=="keep" then del(.mac) else . end |
+        select(all(.[]; .!=null))' <<<"$baseline") || return 1
+    native_auto=$(jq -r .autoconnect <<<"$patch")
+    mode=$(jq -r .mdns <<<"$patch")
+    native_mac=$(jq -r .mac <<<"$patch")
     core::log "Connection $(jq -r .name <<<"$record") ($uuid). Effective profile: $profile."
+    if [[ $auto$discovery$mac == *restore* ]]; then core::log 'Restore uses the effective preference without changing its inheritance.'; fi
+    if [[ $profile != unmanaged && $edits != '{}' ]]; then core::log "Save these connection exceptions in $profile: $edits"; fi
     if [[ $auto != keep ]]; then
         core::log "Automatic connection: $(jq -r .autoconnect <<<"$record") → $native_auto. No reconnect is required."
         [[ $(jq -r .autoconnect <<<"$record") == "$native_auto" ]] || args+=(connection.autoconnect "$native_auto")
@@ -460,8 +485,8 @@ connections::_save() {
         [[ $(jq -r '.llmnr+.mdns' <<<"$record") == "$mode$mode" ]] || args+=(connection.llmnr "$mode" connection.mdns "$mode")
     fi
     if [[ $mac != keep ]]; then
-        core::log "Private Wi-Fi address: $(jq -r .mac <<<"$record") → $mac."
-        [[ $(jq -r .mac <<<"$record") == "$mac" ]] || args+=(802-11-wireless.cloned-mac-address "$mac")
+        core::log "Private Wi-Fi address: $(jq -r .mac <<<"$record") → $native_mac."
+        [[ $(jq -r .mac <<<"$record") == "$native_mac" ]] || args+=(802-11-wireless.cloned-mac-address "$native_mac")
     fi
     core::log 'Saving will not request a reconnect. Discovery and address changes take effect on the next activation.'
     core::confirm 'Save these connection choices and retain the recovery baseline?' || return 1
@@ -471,7 +496,10 @@ connections::_save() {
         core::die 'Connection or profile settings changed during review. Refresh and try again.'
         return 1
     }
-    connections::_check_token "$token" "$record" "$document" || return 1
+    if [[ -n $token ]]; then
+        record=$(connections::_connection "$uuid" "$now") || return 1
+        connections::_check_token "$token" "$record" "$document" || return 1
+    fi
     # Read by the privileged API completion envelope.
     # shellcheck disable=SC2034
     API_CHANGE_STARTED=true
@@ -479,17 +507,21 @@ connections::_save() {
     core::backup "$PROFILE_ETC/NetworkManager/system-connections" || return 1
     core::backup "$PROFILE_RUN/NetworkManager/system-connections" || return 1
     if [[ $profile != unmanaged ]]; then
-        updated=$(jq -c --arg profile "$profile" --arg uuid "$uuid" --argjson edits "$edits" '
-            .profiles[$profile].network.connections[$uuid]+=$edits' <<<"$document") || return 1
-        profiles::_save "$updated" || return 1
+        core::backup "$CORE_STATE/profiles/state.json" || return 1
         profiles::_result network applying 'Saving connection-specific privacy settings.' || return 1
     fi
     if ((${#args[@]})); then nmcli connection modify uuid "$uuid" "${args[@]}" || failed=1; fi
     after=$(profile_controls::_network_snapshot) || failed=1
-    if [[ -n ${after:-} ]]; then connections::_record_setting "$uuid" "$patch" "$before" "$after" || failed=1; fi
     if ! jq -e --arg uuid "$uuid" --argjson before "$before" --argjson patch "$patch" '
         def selected: [.connections[]|select(.uuid==$uuid)] | if length==1 then .[0] else error("Selected connection unavailable") end;
         selected == (($before|selected)+$patch)' <<<"$after" >/dev/null; then failed=1; fi
+    if ((failed == 0)); then
+        connections::_record_setting "$uuid" "$patch" "$before" || failed=1
+    fi
+    if ((failed == 0)) && [[ $profile != unmanaged && $edits != '{}' ]]; then
+        if ! updated=$(profiles::_read | jq -ce --arg p "$profile" --argjson config "$config" '
+            select(.active.network==$p) | .profiles[$p].network=$config') || ! profiles::_save "$updated"; then failed=1; fi
+    fi
     if ((failed)); then
         if [[ $profile != unmanaged ]]; then profiles::_result network failed 'Connection change did not verify. Review its saved and active settings.' || :; fi
         core::die 'The connection change did not verify. No reconnect was attempted. Check its settings and saved recovery baseline.'
@@ -499,12 +531,12 @@ connections::_save() {
         # Other pending profile edits remain pending. Never absorb unrelated work.
         if profile_controls::_satisfies network "$profile" "$after"; then
             profile_controls::remember_desired network "$profile" || return 1
-            profiles::_result network applied 'Connection override saved. Active settings are inspected separately.' || return 1
+            profiles::_result network applied 'Saved connection verified. Active settings are inspected separately.' || return 1
         else
-            profiles::_result network pending 'Connection override saved. Other profile settings still need Apply.' || return 1
+            profiles::_result network pending 'Saved connection verified. Other profile settings still need Apply.' || return 1
         fi
     fi
-    core::record "CONNECTION $uuid $profile $edits" || return 1
+    core::record "CONNECTION $uuid $profile $auto $discovery $mac" || return 1
     core::log 'Saved connection choices verified. No reconnect was requested.'
 }
 

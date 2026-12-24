@@ -19,7 +19,7 @@ setup() {
         printf '%s\n' "$value"
     }
     profiles::public_status() {
-        printf '%s\n' '{"global":"conference","active":{"firewall":"conference","usb":"office"},"overrides":{"usb":"office"},"results":{},"catalog":[{"id":"conference","name":"Conference"},{"id":"home","name":"Home"}]}'
+        printf '%s\n' '{"global":"conference","active":{"firewall":"conference","usb":"office","network":"conference","services":"conference","monitor":"conference"},"overrides":{"usb":"office"},"results":{"firewall":{"status":"applied"},"usb":{"status":"applied"},"network":{"status":"applied"},"services":{"status":"applied"},"monitor":{"status":"applied"}},"catalog":[{"id":"conference","name":"Conference"},{"id":"home","name":"Home"}]}'
     }
     status::control() { status::result active 'Verified test control'; }
     repair::status() { status::result active 'No known retired settings need repair.'; }
@@ -81,7 +81,17 @@ fixture() {
     fixture
     run status::read
     [ "$status" -eq 0 ]
-    jq -e '.schema == 1 and .profiles.available and .profiles.active == "conference" and .profiles.overrides.usb == "office" and .profiles.catalog[1].name == "Home" and .exposures.forwarding.state == "partial"' <<<"$output"
+    jq -e '.schema == 1 and .profiles.available and .profiles.state == "active" and .profiles.active == "conference" and .profiles.overrides.usb == "office" and .profiles.catalog[1].name == "Home" and .exposures.forwarding.state == "partial"' <<<"$output"
+}
+
+@test 'a requested destination cannot be active without verified assignments' {
+    profiles::public_status() {
+        printf '%s\n' '{"global":"conference","active":{},"overrides":{},"results":{},"catalog":[]}'
+    }
+    fixture
+    status::read | jq -e '.profiles.global=="conference" and .profiles.state=="changes_incomplete" and .profiles.active=="unmanaged"'
+    run status::text
+    [[ $output == *'Changes incomplete for conference'* ]]
 }
 
 @test 'repair observations replace the retired sudo control without publishing private fields' {
@@ -164,17 +174,17 @@ fixture() {
     }
     run status::collect
     [ "$status" -eq 0 ]
-    jq -e '.controls.firewall.state == "partial" and .controls.usb.state == "partial" and (.controls.firewall.summary | contains("failed"))' <<<"$output"
+    jq -e '.profiles.state=="changes_incomplete" and .profiles.active!="conference" and .controls.firewall.state == "partial" and .controls.usb.state == "partial" and (.controls.firewall.summary | contains("failed"))' <<<"$output"
 }
 @test 'CLI and sanitized cache distinguish failed, unverified and skipped switch work from overrides' {
     profiles::public_status() {
-        printf '%s\n' '{"global":"conference","active":{"services":"office"},"overrides":{},"catalog":[],"results":{},
+        printf '%s\n' '{"global":"conference","active":{"firewall":"conference","services":"office"},"overrides":{},"catalog":[],"results":{"firewall":{"status":"applied"}},
             "switch":{"firewall":"verified","usb":"failed","network":"unverified","services":"skipped","monitor":"PRIVATE","private":"skipped"}}'
     }
     fixture
     run status::read
     [ "$status" -eq 0 ]
-    jq -e '.profiles.switch == {firewall:"verified",usb:"failed",network:"unverified",services:"skipped"} and
+    jq -e '.profiles.state=="switch_incomplete" and .profiles.active!="conference" and .profiles.switch == {firewall:"verified",usb:"failed",network:"unverified",services:"skipped"} and
         .controls.firewall.state=="active" and .controls.usb.state=="partial" and .controls.network.state=="partial" and .controls.services.state=="partial"' <<<"$output"
     source "$BATS_TEST_DIRNAME/../src/lib/cli.sh"
     run cli::main status

@@ -10,8 +10,14 @@ profiles::custom_name() {
 }
 profiles::valid_control() { case "${1-}" in firewall | usb | network | services | monitor) return 0 ;; *) return 1 ;; esac }
 profiles::valid_transaction() { [[ ${#1} -le 40 && $1 =~ ^[0-9]{8}T[0-9]{6}Z-[1-9][0-9]*$ ]]; }
+# Keep the existing profile save CSV order in one place. Both editors use
+# these named fields, supplied with the authenticated profile inspection.
+PROFILE_SETTINGS=(network.autoconnect network.discovery services.printing services.bluetooth services.ssh
+    services.discovery services.samba services.remote_desktop monitor.enabled)
 profiles::valid_key() {
-    case "${1-}" in network.autoconnect | network.discovery | services.printing | services.bluetooth | services.ssh | services.discovery | services.samba | services.remote_desktop | monitor.enabled) return 0 ;; *) return 1 ;; esac
+    local key
+    for key in "${PROFILE_SETTINGS[@]}"; do [[ $key != "${1-}" ]] || return 0; done
+    return 1
 }
 profiles::valid_port() { [[ ${1-} =~ ^[1-9][0-9]{0,4}$ ]] && ((10#$1 <= 65535)); }
 profiles::valid_source() {
@@ -176,23 +182,37 @@ profiles::active() {
     document=$(profiles::_read) || return 1
     jq -r --arg control "$1" '.active[$control]' <<<"$document"
 }
-# The private editor may see original unit states and the number of approvals.
+# Use only the vendor/product ID and physical port from validated managed
+# rules. Neither the inspection nor the copy preview needs a device hash.
+profiles::_device_labels() {
+    awk '/^allow / {if ($2!="id" || $6!="via-port") exit 1; gsub(/"/,"",$7); print "USB " $3 " on port " $7}'
+}
+
+# Show saved choices for the requested profile without loading live devices.
 # No paths, device identifiers or native data are added to the public catalog.
 profiles::_show() {
-    local document=$1 profile=$2 units='[]' policy count=null
+    local document=$1 profile=$2 units='[]' policy devices=null
     if declare -F profile_controls::_read >/dev/null; then
         units=$(profile_controls::_read services | jq -ce '.before.units') || units='[]'
     fi
     if declare -F usb::_profile_policy >/dev/null && policy=$(usb::_profile_policy "$profile" 2>/dev/null); then
-        count=$(awk '/^allow / {n++} END {print n+0}' <<<"$policy") || return 1
+        devices=$(profiles::_device_labels <<<"$policy") || return 1
+        devices=$(jq -Rsc 'split("\n")|map(select(length>0))' <<<"$devices") || return 1
     fi
-    jq -ce --arg p "$profile" --argjson units "$units" --argjson usb "$count" '
+    jq -ce --arg p "$profile" --argjson units "$units" --argjson usb "$devices" --args '
         .active as $a | .profiles[$p] // error("Unknown profile") |
-        . + {id:$p,assigned:[$a|to_entries[]|select(.value==$p)|.key],usb_count:$usb,
+        def review($control; $items):
+          "Saved for \($p) · Assigned profile: \($a[$control])\n" +
+          (if $items==null then "Saved choices unavailable. Reopen this profile to retry."
+           elif ($items|length)==0 then "No saved exceptions." else $items|join("\n") end);
+        . + {id:$p,fields:$ARGS.positional,assigned:[$a|to_entries[]|select(.value==$p)|.key],
+             usb_count:($usb|if .==null then null else length end),
+             reviews:{usb:review("usb";$usb),network:review("network";
+               [.network.connections//{}|to_entries[]|.key+" · "+(.value|to_entries|map(.key+"="+(.value|tostring))|join(", "))])},
              original:{services:([ $units[] |
                ({ "cups.service":"printing", "bluetooth.service":"bluetooth", "ssh.service":"ssh",
                   "avahi-daemon.service":"discovery", "smbd.service":"samba", "gnome-remote-desktop.service":"remote_desktop" }[.unit]) as $key
-               | select($key!=null) | {key:$key,value:(.enabled+", "+.active)} ] | from_entries)}}' <<<"$document"
+               | select($key!=null) | {key:$key,value:(.enabled+", "+.active)} ] | from_entries)}}' "${PROFILE_SETTINGS[@]}" <<<"$document"
 }
 profiles::public_status() {
     local document
@@ -258,10 +278,9 @@ profiles::_unchanged() {
 # Compare only the fields the user changed. Never turn a stale copy of an
 # unrelated field, a permission or a connection exception into a new edit.
 profiles::_edited() {
-    jq -ce --arg p "$2" --arg before "$3" --arg after "$4" '
+    jq -ce --arg p "$2" --arg before "$3" --arg after "$4" --args '
       def fields: split(",")|map(if .=="true" then true elif .=="false" then false else . end);
-      ["network.autoconnect","network.discovery","services.printing","services.bluetooth","services.ssh",
-       "services.discovery","services.samba","services.remote_desktop","monitor.enabled"] as $keys |
+      $ARGS.positional as $keys |
       ($before|fields) as $old | ($after|fields) as $new |
       reduce range(0;$keys|length) as $i (.;
         ($keys[$i]|split(".")) as $path |
@@ -271,7 +290,7 @@ profiles::_edited() {
           if .active[$path[0]]==$p then
             .results[$path[0]]={status:"pending",message:"Saved preferences are waiting for application."}
           else . end
-        end)' <<<"$1"
+        end)' "${PROFILE_SETTINGS[@]}" <<<"$1"
 }
 profiles::_review_rules() {
     jq -r '.rules[] | "  Allow \(.protocol)/\(.port) from \(.source) on \(.interface), " +
@@ -521,7 +540,7 @@ profiles::_edit_catalog() {
         profiles::_review_rules "$(jq -c --arg p "$base" '.profiles[$p].firewall' <<<"$document")" || return 1
         jq -r --arg p "$base" '.profiles[$p].network.connections // {} | to_entries[] |
             "  Connection \(.key) " + (.value|to_entries|map(.key+"="+(.value|tostring))|join(", "))' <<<"$document" >&2 || return 1
-        if ((devices)); then awk '/^allow / {print "  USB " $3 " on port " $7}' <<<"$policy" >&2 || return 1; fi
+        if ((devices)); then profiles::_device_labels <<<"$policy" >&2 || return 1; fi
         core::confirm "$prompt $rules firewall rules, $devices USB approvals and $connections connection exceptions. Other profiles stay unchanged." || return 3
     fi
     current=$(profiles::_read) || return 1

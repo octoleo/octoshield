@@ -200,7 +200,7 @@ setup() {
     FAIL=modify
     run connections::set "$UUID" discovery true
     [ "$status" -ne 0 ]
-    jq -e '.results.network.status=="failed"' "$CORE_STATE/profiles/state.json"
+    jq -e '.results.network.status=="failed" and .profiles.home.network.connections==null' "$CORE_STATE/profiles/state.json"
     run ! grep -q '^reconnect ' "$CALLS"
 }
 
@@ -516,4 +516,78 @@ privacy_fixture() {
     run ! connections::dispatch save "$SECOND" "$token" true keep keep
     connections::list | jq -e --arg id "$SECOND" 'any(.findings[]; .uuid==$id and .field=="autoconnect" and .expected=="Off" and .saved=="On" and .recorded=="On")'
     jq -e --arg id "$SECOND" '.profiles.office.network.connections[$id].autoconnect==false' "$CORE_STATE/profiles/state.json"
+}
+
+discovery_fixture() {
+    local document
+    document=$(profiles::_read)
+    profiles::_save "$(jq '.active.network="office" | .results.network={status:"applied",message:"test"}' <<<"$document")"
+    profile_controls::_capture network
+    jq '.[1].interface="" | .[1].mdns="2" | .[1].llmnr="2"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    DISCOVERY_TOKEN=$(connections::list | jq -er '.connections[1].token')
+    : >"$CALLS"
+}
+
+@test 'Restore repairs Ubuntu and keeps inheritance after a profile default changes' {
+    discovery_fixture
+    connections::dispatch save "$SECOND" "$DISCOVERY_TOKEN" keep restore keep
+    jq -e '.[1].mdns=="0" and .[1].llmnr=="0"' "$NET"
+    connections::list | jq -e '.findings==[] and .connections[1].expected.mdns=="0"'
+    document=$(profiles::_read)
+    jq -e '.profiles.office.network.connections==null' <<<"$document"
+    profiles::_save "$(jq '.profiles.office.network.discovery=true' <<<"$document")"
+    profile_controls::apply network office
+    jq -e '.[1].mdns=="2" and .[1].llmnr=="2"' "$NET"
+    run ! grep -q '^reconnect ' "$CALLS"
+}
+
+@test 'Keep accepts only the reviewed value without a native rewrite and pins it on reapply' {
+    discovery_fixture
+    connections::dispatch save "$SECOND" "$DISCOVERY_TOKEN" keep accept keep
+    run ! grep -qE '^(nmcli|reconnect) ' "$CALLS"
+    profiles::get office network | jq -e --arg id "$SECOND" '.discovery==false and .connections[$id]=={discovery:true}'
+    connections::list | jq -e '.findings==[] and .connections[1].expected.llmnr=="2"'
+    profile_controls::apply network office
+    jq -e '.[0].mdns=="0" and .[1].mdns=="2" and .[1].llmnr=="2"' "$NET"
+    profile_controls::_read network | jq -e '.before.connections[1].mdns=="0"'
+}
+
+@test 'failed native writes and ignored changes never create new exceptions' {
+    discovery_fixture
+    for FAIL in modify ignored; do
+        run ! connections::dispatch save "$SECOND" "$DISCOVERY_TOKEN" false restore keep
+        profiles::get office network | jq -e '.connections==null'
+        connections::list | jq -e '.findings[0].field=="discovery" and .findings[0].saved=="On"'
+    done
+    run ! grep -q '^reconnect ' "$CALLS"
+}
+
+@test 'Restore respects an explicit override and refuses a stale profile decision' {
+    discovery_fixture
+    document=$(profiles::_read)
+    profiles::_save "$(jq --arg id "$SECOND" '.profiles.office.network.discovery=true | .profiles.office.network.connections[$id]={discovery:false}' <<<"$document")"
+    run ! connections::dispatch save "$SECOND" "$DISCOVERY_TOKEN" keep restore keep
+    run ! connections::dispatch save "$SECOND" "$DISCOVERY_TOKEN" keep accept keep
+    [ ! -s "$CALLS" ]
+    local token
+    token=$(connections::list | jq -er '.connections[1].token')
+    connections::dispatch save "$SECOND" "$token" keep restore keep
+    profiles::get office network | jq -e --arg id "$SECOND" '.discovery and .connections[$id]=={discovery:false}'
+    jq -e '.[1].mdns=="0" and .[1].llmnr=="0"' "$NET"
+}
+
+@test 'resolving a difference rechecks the displayed target after consent and preserves mixed values' {
+    discovery_fixture
+    # Even if the supporting fingerprint remains unchanged, re-read the
+    # selected value rather than hashing a stale, pre-consent connection.
+    connections::_review_fingerprint() { printf 'unchanged\n'; }
+    core::confirm() { jq '.[1].mdns="0"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"; }
+    run ! connections::dispatch save "$SECOND" "$DISCOVERY_TOKEN" keep restore keep
+    [ ! -s "$CALLS" ]
+    local token
+    token=$(connections::list | jq -er '.connections[1].token')
+    run ! connections::dispatch save "$SECOND" "$token" keep accept keep
+    [ ! -s "$CALLS" ]
+    profiles::get office network | jq -e '.connections==null'
+    jq -e '.[1].mdns=="0" and .[1].llmnr=="2"' "$NET"
 }

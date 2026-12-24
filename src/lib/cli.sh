@@ -45,7 +45,8 @@ Usage: octoshield [COMMAND]
   connections set UUID KEY VALUE
                             Change autoconnect, discovery or MAC choice
   connections save UUID TOKEN AUTO DISCOVERY MAC
-                            Review changed fields together. Use keep for unchanged fields.
+                            Use restore for the effective preference, accept to save
+                            the Ubuntu value as an exception, keep to leave unchanged.
   connections connect UUID TOKEN  Connect an offline entry after review
   connections reconnect UUID [TOKEN] Reconnect after reviewing the interruption
   connections reconcile     Review and accept external saved network changes
@@ -547,6 +548,9 @@ cli::connections_menu() {
         *) return 2 ;;
     esac
     if jq -e '.type=="wifi" or .type=="802-11-wireless"' <<<"$selected" >/dev/null; then fields+=('Wi-Fi MAC (1 stable, 2 hardware)'); fi
+    if [[ $(jq -r .profile <<<"$document") != unmanaged ]]; then
+        printf 'Type r to restore the profile preference, or k to keep the Ubuntu value as an exception.\n'
+    fi
     printf 'Choose a value to save it. Enter leaves a field unchanged. Type q to cancel.\n'
     for field in "${fields[@]}"; do
         printf '%s: ' "$field"
@@ -554,6 +558,8 @@ cli::connections_menu() {
         case "$value" in
             q) return 0 ;;
             '') edits+=(keep) ;;
+            r) edits+=(restore) ;;
+            k) edits+=(accept) ;;
             1) edits+=(true) ;;
             2) edits+=(false) ;;
             *) return 2 ;;

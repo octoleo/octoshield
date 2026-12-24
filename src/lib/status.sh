@@ -583,8 +583,7 @@ status::profile_snapshot() {
     jq -ce --argjson available "$available" '
         def safeid: type == "string" and test("^[a-z][a-z0-9_-]{0,47}$");
         def mappings: if type == "object" then with_entries(select((.key | IN("firewall","usb","network","services","monitor","updates","apparmor")) and (.value | safeid))) else {} end;
-        {available:$available,active:(if (.global | safeid) then .global else "unmanaged" end),
-         global:(if (.global | safeid) then .global else "unmanaged" end),
+        {available:$available,global:(if (.global | safeid) then .global else "unmanaged" end),
          assignments:(.active | mappings), overrides:(.overrides | mappings),
          switch:((.switch // {}) | with_entries(select((.key|IN("firewall","usb","network","services","monitor")) and (.value|IN("verified","failed","skipped","unverified","applying"))))),
          results:((.results // {}) | with_entries(select((.key | IN("firewall","usb","network","services","monitor")) and (.value.status | IN("applied","failed","unmanaged","pending","applying"))) | .value |= {status:.status})),
@@ -592,8 +591,24 @@ status::profile_snapshot() {
             {id,name:(.name | gsub("[\u0000-\u001f\u007f]";"") | .[0:80])} +
             (if (.autoconnect|type=="boolean") and (.monitor|type=="boolean") and (.disabled|type=="number" and floor==. and .>=0 and .<=6)
              then {summary:((if .autoconnect then "Saved Wi-Fi defaults" else "Wi-Fi auto-connect off" end) +
-                 " · Services off \(.disabled)/6 · Monitoring " + (if .monitor then "on" else "off" end))} else {} end)]}
-    ' <<<"$data" 2>/dev/null || printf '%s\n' '{"available":false,"active":"unmanaged","global":"unmanaged","assignments":{},"overrides":{},"results":{},"catalog":[]}'
+                 " · Services off \(.disabled)/6 · Monitoring " + (if .monitor then "on" else "off" end))} else {} end)]} |
+        # The global ID is the requested destination. A verified mixed profile
+        # can include explicit assignments or a deliberately restored control.
+        . as $p |
+        .switch |= with_entries(if .value=="verified" and
+          ($p.assignments[.key]!=$p.global or $p.results[.key].status!="applied")
+          then .value="unverified" else . end) |
+        .state = (if .available!=true then "unknown"
+          elif (.switch|length)>0 then "switch_incomplete"
+          elif any(.results[]; .status|IN("failed","pending","applying")) then "changes_incomplete"
+          elif .global=="unmanaged" then "unmanaged"
+          elif all("firewall","usb","network","services","monitor"; . as $key |
+            $p.assignments[$key] as $id |
+            $id!=null and ($id==$p.global or $id==$p.overrides[$key]) and
+            $p.results[$key].status==(if $id=="unmanaged" then "unmanaged" else "applied" end))
+          then "active" else "changes_incomplete" end) |
+        .active = (if .state=="active" then .global else "unmanaged" end)
+    ' <<<"$data" 2>/dev/null || printf '%s\n' '{"available":false,"state":"unknown","active":"unmanaged","global":"unmanaged","assignments":{},"overrides":{},"results":{},"catalog":[]}'
 }
 
 status::_project_usb_devices() {
@@ -750,6 +765,7 @@ status::validate_document() {
         (.exposures | type == "object") and
         (all(.exposures[]; (.state | state) and (.summary | type == "string" and length <= 1024))) and
         (.profiles.active | type == "string") and (.profiles.catalog | type == "array") and
+        (.profiles.state | IN(null,"unknown","unmanaged","active","switch_incomplete","changes_incomplete")) and
         (if .network.available == false then .network.fingerprint==null and .network.connected_count==null
          else (.network.fingerprint | type == "string" and test("^[a-f0-9]{64}$")) and
               (.network.connected_count | type == "number" and . >= 0 and . <= 65535 and floor == .) end) and
@@ -882,10 +898,12 @@ status::text() {
     document=$(status::read 2>/dev/null) || return 1
     jq -r '
         "OctoShield — verified system status", "",
-        (if (.profiles.switch|length)>0 then
+        (if .profiles.available==false then "Profile status unavailable"
+         elif .profiles.state=="switch_incomplete" or (.profiles.switch|length)>0 then
             "Switch incomplete for " + .profiles.global + ". " + (.profiles.switch|to_entries|map(.key+" "+.value)|join(", ")) +
             ". Review remaining steps with octoshield profile apply " + .profiles.global + "."
-        else "Profile: " + (.profiles.active // .profiles.global // "unmanaged") end),
+         elif .profiles.state=="changes_incomplete" then "Changes incomplete for " + .profiles.global + ". Check the affected controls."
+         else "Profile: " + (.profiles.active // .profiles.global // "unmanaged") end),
         ("Checked: " + (.checked_at | todateiso8601)), "",
         ((.profiles.overrides // {}) | to_entries[] | "Override: \(.key) uses \(.value)"),
         (.controls | to_entries[] | "\(.key): \(.value.state) — \(.value.summary)"), "",

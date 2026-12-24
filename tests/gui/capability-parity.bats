@@ -208,6 +208,8 @@ test::reject_privileged() {
     test::privileged_parity connections connect "$uuid" "$token"
     test::privileged_parity connections reconnect "$uuid" "$token"
     test::privileged_parity connections save "$uuid" "$token" false keep stable
+    test::privileged_parity connections save "$uuid" "$token" restore accept keep
+    test::privileged_parity connections save "$uuid" "$token" accept restore restore
     test::privileged_parity access allow home 443 tcp 192.0.2.0/24 "wlan0@$uuid" 15
     test::privileged_parity diagnostics show containers 0 "$token"
     test::privileged_parity diagnostics show containers 20

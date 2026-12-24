@@ -10,6 +10,9 @@
 #include <stdlib.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 
+#define EDIT_FIELDS "\"fields\":[\"network.autoconnect\",\"network.discovery\",\"services.printing\",\"services.bluetooth\"," \
+    "\"services.ssh\",\"services.discovery\",\"services.samba\",\"services.remote_desktop\",\"monitor.enabled\"],"
+
 static App test_app;
 static gchar *test_executable;
 
@@ -64,16 +67,22 @@ static void ready_access_fixture(void)
     g_assert_true(show_access(&test_app, root));
 }
 
-static void save_widget_png(GtkWidget *widget, const char *path)
+static void wait_for_page(void)
 {
-    if (g_getenv("OCTOSHIELD_TEST_SCREENSHOTS") == NULL)
-        return;
     gint64 deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
     while (test_app.pages && gtk_stack_get_transition_running(test_app.pages) && g_get_monotonic_time() < deadline) {
         g_main_context_iteration(NULL, FALSE);
         g_usleep(1000);
     }
-    deadline = g_get_monotonic_time() + 250 * G_TIME_SPAN_MILLISECOND;
+    g_assert_false(test_app.pages && gtk_stack_get_transition_running(test_app.pages));
+}
+
+static void save_widget_png(GtkWidget *widget, const char *path)
+{
+    if (g_getenv("OCTOSHIELD_TEST_SCREENSHOTS") == NULL)
+        return;
+    wait_for_page();
+    gint64 deadline = g_get_monotonic_time() + 250 * G_TIME_SPAN_MILLISECOND;
     while (g_get_monotonic_time() < deadline) {
         while (g_main_context_iteration(NULL, FALSE))
             ;
@@ -150,7 +159,8 @@ static int refresh_session_fixture(void)
                 json_array_get_length(args) != 5 || g_strcmp0(json_array_get_string_element(args, 4), "preferences")) return 73;
         } else if (g_str_equal(kind, "profile") && g_str_equal(command, "show")) {
             if (g_strcmp0(json_array_get_string_element(args, 2), "travel")) return 74;
-            g_autofree gchar *travel = g_strdup_printf("{\"id\":\"travel\",\"assigned\":[],\"usb_count\":0,"
+            g_autofree gchar *travel = g_strdup_printf("{" EDIT_FIELDS "\"id\":\"travel\",\"assigned\":[],\"usb_count\":0,"
+                "\"reviews\":{\"usb\":\"Travel devices · assigned to office\",\"network\":\"Travel connections · assigned to office\"},"
                 "\"network\":{\"autoconnect\":%s,\"discovery\":false},\"monitor\":{\"enabled\":true},"
                 "\"services\":{\"printing\":\"%s\",\"bluetooth\":\"baseline\",\"ssh\":\"disabled\","
                 "\"discovery\":\"disabled\",\"samba\":\"disabled\",\"remote_desktop\":\"disabled\"}}",
@@ -456,6 +466,39 @@ static void test_observed_status_and_overrides(void)
     g_assert_cmpstr(gtk_button_get_label(test_app.profile_switch), ==, "Check again");
 }
 
+static void test_incomplete_profile_reopens(void)
+{
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser,
+        "{\"checked_at\":123,\"profiles\":{\"global\":\"conference\",\"active\":\"unmanaged\",\"state\":\"switch_incomplete\","
+        "\"assignments\":{\"firewall\":\"conference\",\"usb\":\"conference\",\"network\":\"office\",\"services\":\"office\",\"monitor\":\"office\"},"
+        "\"switch\":{\"firewall\":\"verified\",\"usb\":\"verified\",\"network\":\"failed\",\"services\":\"skipped\",\"monitor\":\"skipped\"}}}",
+        -1, NULL));
+    JsonObject *root = json_node_get_object(json_parser_get_root(parser));
+    guint i;
+    g_assert_true(g_ptr_array_find_with_equal_func(test_app.profile_ids, "conference", g_str_equal, &i));
+    gtk_drop_down_set_selected(test_app.edit_profile, i);
+    show_editor(&test_app, TRUE);
+    render_status(&test_app, root);
+    AdwPreferencesRow *row = ADW_PREFERENCES_ROW(gtk_list_box_get_row_at_index(test_app.profile_cards, i));
+    g_assert_cmpstr(gtk_label_get_text(test_app.overview_title), ==, "Switch incomplete · Conference");
+    g_assert_cmpstr(adw_preferences_row_get_title(row), ==, "Conference · Switch incomplete");
+    g_assert_cmpstr(gtk_label_get_text(test_app.editor_title), ==, adw_preferences_row_get_title(row));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "Network failed. Services skipped. Monitoring skipped."));
+    JsonObject *profiles = object_member(root, "profiles");
+    json_object_remove_member(profiles, "switch");
+    json_object_set_string_member(profiles, "state", "active");
+    json_object_set_string_member(profiles, "active", "conference");
+    for (guint j = 0; j < G_N_ELEMENTS(main_checks); j++)
+        json_object_set_string_member(object_member(profiles, "assignments"), main_checks[j].key, "conference");
+    render_status(&test_app, root);
+    g_assert_cmpstr(adw_preferences_row_get_title(row), ==, "Conference · Active");
+    g_assert_cmpstr(gtk_label_get_text(test_app.editor_title), ==, adw_preferences_row_get_title(row));
+    g_assert_cmpstr(gtk_label_get_text(test_app.overview_title), ==, "Conference");
+    show_editor(&test_app, FALSE);
+    render_status(&test_app, NULL);
+}
+
 static void test_profile_catalog_selection(void)
 {
     g_autoptr(JsonParser) parser = json_parser_new();
@@ -645,6 +688,45 @@ static void test_data_models(void)
     test_app.usb_inventory = FALSE;
     render_status(&test_app, NULL);
     update_actions(&test_app);
+}
+
+static void test_preference_fields(void)
+{
+    guint office;
+    g_assert_true(g_ptr_array_find_with_equal_func(test_app.profile_ids, "office", g_str_equal, &office));
+    gtk_drop_down_set_selected(test_app.edit_profile, office);
+    Operation operation = {.app = &test_app, .inspection = PROFILE_INSPECTION, .title = "Inspection",
+                           .profile_target = "office", .editor_revision = test_app.editor_revision};
+    test_app.operation = &operation;
+    const char *profile = "{" EDIT_FIELDS "\"id\":\"office\",\"network\":{\"autoconnect\":true,\"discovery\":false},"
+        "\"services\":{\"printing\":\"baseline\",\"bluetooth\":\"baseline\",\"ssh\":\"disabled\","
+        "\"discovery\":\"disabled\",\"samba\":\"disabled\",\"remote_desktop\":\"disabled\"},\"monitor\":{\"enabled\":true}}";
+    handle_data_log(&test_app, profile);
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser, profile, -1, NULL));
+    JsonArray *fields = array_member(json_node_get_object(json_parser_get_root(parser)), "fields");
+    for (guint i = 0; i < json_array_get_length(fields); i++) {
+        const char *field = json_array_get_string_element(fields, i);
+        GtkDropDown *choice = g_hash_table_lookup(test_app.setting_choices, field);
+        guint original = gtk_drop_down_get_selected(choice);
+        gtk_drop_down_set_selected(choice, original == 0 ? 1 : 0);
+        g_autoptr(GString) before = g_string_new(NULL);
+        g_autoptr(GString) after = g_string_new(NULL);
+        g_assert_true(preference_values(&test_app, before, after));
+        g_auto(GStrv) a = g_strsplit(before->str, ",", -1);
+        g_auto(GStrv) b = g_strsplit(after->str, ",", -1);
+        g_assert_cmpuint(g_strv_length(a), ==, json_array_get_length(fields));
+        g_assert_cmpuint(g_strv_length(b), ==, g_strv_length(a));
+        for (guint j = 0; a[j]; j++) g_assert_cmpint(g_str_equal(a[j], b[j]), ==, i != j);
+        gtk_drop_down_set_selected(choice, original);
+        g_assert_false(test_app.profile_dirty);
+    }
+    json_node_set_string(json_array_get_element(fields, 3), "services.printing");
+    g_assert_false(preference_order(&test_app, fields));
+    json_node_set_string(json_array_get_element(fields, 3), "services.unrecognized");
+    g_assert_false(preference_order(&test_app, fields));
+    test_app.operation = NULL;
+    reset_profile_choices(&test_app);
 }
 
 static void test_profile_choice_freshness(void)
@@ -2096,6 +2178,18 @@ static void test_profile_copy_target(void)
     g_assert_true(test_app.profile_dirty);
     update_catalog(&test_app, json_node_get_array(json_parser_get_root(parser)));
     g_assert_cmpuint(gtk_drop_down_get_selected(automatic), ==, 1);
+    guint previous_usb = gtk_drop_down_get_selected(test_app.usb_enroll_profile);
+    gtk_expander_set_expanded(test_app.editor_usb, TRUE);
+    gtk_expander_set_expanded(test_app.editor_connections, TRUE);
+    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.editor_usb), "Travel devices · assigned to office"));
+    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.editor_connections), "Travel connections · assigned to office"));
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.usb_enroll_profile), ==, previous_usb);
+    g_assert_null(test_app.operation);
+    select_access_profile("office");
+    g_assert_true(confirm_leave(&test_app, "profile-firewall"));
+    gtk_window_close(GTK_WINDOW(test_app.preview));
+    g_assert_cmpstr(selected_profile(&test_app, test_app.access_profile), ==, "office");
+    g_assert_cmpstr(selected_profile(&test_app, test_app.edit_profile), ==, "travel");
     g_assert_true(confirm_leave(&test_app, "overview"));
     gtk_window_close(GTK_WINDOW(test_app.preview));
     g_assert_true(test_app.profile_dirty);
@@ -2110,6 +2204,8 @@ static void test_profile_copy_target(void)
     open_profile_editor(&test_app, "travel");
     gtk_drop_down_set_selected(test_app.edit_profile, 2);
     refresh_test_drain();
+    g_assert_null(gtk_expander_get_child(test_app.editor_usb));
+    g_assert_null(gtk_expander_get_child(test_app.editor_connections));
     g_assert_null(strstr(gtk_label_get_text(test_app.profile_details), "Saved profile: travel"));
     gtk_drop_down_set_selected(test_app.edit_profile, 4);
     g_assert_true(json_parser_load_from_data(parser, "[{\"id\":\"conference\"},{\"id\":\"public\"},{\"id\":\"office\"},{\"id\":\"home\"}]", -1, NULL));
@@ -2175,7 +2271,7 @@ static void settle_window(void)
 static void test_offline_privacy_draft(void)
 {
     select_page(&test_app, "privacy");
-    settle_window();
+    wait_for_page();
     g_autoptr(JsonParser) parser = json_parser_new();
     const char *offline = "22222222-2222-2222-2222-222222222222";
     const char *data =
@@ -2204,15 +2300,20 @@ static void test_offline_privacy_draft(void)
     g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.privacy_findings), "Keep On in Office"));
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 2);
     save_widget_png(GTK_WIDGET(test_app.window), "build/ui-offline-privacy.png");
-    g_auto(GStrv) keep = privacy_request(&test_app, selected_connection(&test_app), 0, 0);
+    g_auto(GStrv) restore = privacy_request(&test_app, selected_connection(&test_app), 0, "restore");
+    g_assert_nonnull(restore);
+    g_assert_cmpstr(restore[2], ==, offline);
+    g_assert_cmpstr(restore[4], ==, "restore");
+    g_assert_cmpstr(restore[5], ==, "keep");
+    g_auto(GStrv) keep = privacy_request(&test_app, selected_connection(&test_app), 0, "accept");
     g_assert_nonnull(keep);
     g_assert_cmpstr(keep[2], ==, offline);
-    g_assert_cmpstr(keep[4], ==, "true");
+    g_assert_cmpstr(keep[4], ==, "accept");
     g_assert_cmpstr(keep[5], ==, "keep");
     gtk_drop_down_set_selected(test_app.privacy_autoconnect, 1);
     gtk_drop_down_set_selected(test_app.privacy_mac, 1);
     g_assert_true(show_connections(&test_app, root));
-    g_auto(GStrv) edit = privacy_request(&test_app, selected_connection(&test_app), -1, 2);
+    g_auto(GStrv) edit = privacy_request(&test_app, selected_connection(&test_app), -1, NULL);
     g_assert_nonnull(edit);
     g_assert_cmpstr(edit[2], ==, offline);
     g_assert_cmpstr(edit[4], ==, "false");
@@ -2223,7 +2324,7 @@ static void test_offline_privacy_draft(void)
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     g_assert_true(show_connections(&test_app, root));
     g_assert_false(gtk_widget_get_sensitive(test_app.privacy_save));
-    g_assert_null(privacy_request(&test_app, selected_connection(&test_app), -1, 2));
+    g_assert_null(privacy_request(&test_app, selected_connection(&test_app), -1, NULL));
     json_array_remove_element(items, 1);
     for (guint i = 0; i < 2; i++) {
         g_assert_true(show_connections(&test_app, root));
@@ -2437,11 +2538,13 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/window/adaptive-large-text", test_adaptive_window);
     g_test_add_func("/ui/window/screenshots-real-pages-light-and-dark", test_page_screenshots);
     g_test_add_func("/ui/status/observed-partial-and-overrides", test_observed_status_and_overrides);
+    g_test_add_func("/ui/status/incomplete-profile-reopens", test_incomplete_profile_reopens);
     g_test_add_func("/ui/status/repair-and-retired-control", test_repair_status_and_removed_control);
     g_test_add_func("/ui/status/private-activity-and-incomplete-recovery", test_recovery_activity);
     g_test_add_func("/ui/status/catalog-preserves-selection", test_profile_catalog_selection);
     g_test_add_func("/ui/status/overview-service-warning", test_overview_service_warning);
     g_test_add_func("/ui/status/device-and-update-models", test_data_models);
+    g_test_add_func("/ui/profiles/individual-fields", test_preference_fields);
     g_test_add_func("/ui/status/profile-choice-freshness", test_profile_choice_freshness);
     g_test_add_func("/ui/status/large-profile-and-device-records", test_large_data_records);
     g_test_add_func("/ui/status/overview-requests-new-evidence", test_overview_requests_new_evidence);

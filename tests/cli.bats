@@ -434,6 +434,9 @@ SCRIPT
     [ "$status" -eq 0 ]
     [[ $output == *'expected Off, saved On'* && $output == *"SYSTEM connections save $saved_uuid $identity false keep stable"* ]]
     [[ $output != *'SYSTEM connections reconnect'* ]]
+    run cli::connections_menu <<<$'1\n1\nr\n\nk'
+    [ "$status" -eq 0 ]
+    [[ $output == *"SYSTEM connections save $saved_uuid $identity restore keep accept"* ]]
     run cli::connections_menu <<<$'1\n1\n1\nq'
     [ "$status" -eq 0 ]
     [[ $output != *SYSTEM* ]]
@@ -444,10 +447,11 @@ SCRIPT
 
 @test 'profile manager copies only preferences by default and reviews assigned changes together' {
     source "$BATS_TEST_DIRNAME/../src/lib/profile_cli.sh"
+    usb::_profile_policy() { :; }
     cli::system() {
         case "$1 $2" in
             'profile list') profiles::_defaults | jq '[.profiles.office+{id:"office"}]' ;;
-            'profile show') profiles::_defaults | jq '.profiles.office+{assigned:["monitor"]}' ;;
+            'profile show') profiles::_show "$(profiles::_defaults)" office | jq '.assigned=["monitor"]' ;;
             *) printf 'SYSTEM %s\n' "$*" ;;
         esac
     }
@@ -463,6 +467,38 @@ SCRIPT
     run profile_cli::setting office <<<$'8\nfalse\ndiscard'
     [ "$status" -eq 0 ]
     [[ $output != *SYSTEM* ]]
+}
+
+@test 'each profile menu choice changes only its named field through the shared save path' {
+    source "$BATS_TEST_DIRNAME/../src/lib/profile_cli.sh"
+    usb::_profile_policy() { :; }
+    local document edited index field value
+    document=$(profiles::_defaults)
+    cli::system() {
+        case "$1 $2" in
+            'profile show') profiles::_show "$document" "$3" ;;
+            'profile save') profiles::validate "${@:2}" && profiles::_edited "$document" "${@:3}" ;;
+            *) return 1 ;;
+        esac
+    }
+    profile_cli::choice() { IFS= read -r selection && printf '%s\n' "$selection"; }
+    for index in "${!PROFILE_SETTINGS[@]}"; do
+        field=${PROFILE_SETTINGS[index]}
+        case "$field" in
+            services.*) value=enabled ;;
+            network.discovery) value=true ;;
+            *) value=false ;;
+        esac
+        edited=$(profile_cli::setting office <<<"$index"$'\n'"$value"$'\nsave')
+        jq -e --arg key "$field" --arg value "$value" --argjson original "$document" '
+            ($key|split(".")) as $path | .profiles.office as $result |
+            ($result|getpath($path)|tostring)==$value and
+            ($result|delpaths([$path]))==($original.profiles.office|delpaths([$path]))' <<<"$edited"
+    done
+    run profile_cli::setting office <<<$'2\ntrue\nsave'
+    [ "$status" -eq 2 ]
+    run profile_cli::setting office <<<$'9\nfalse\nsave'
+    [ "$status" -eq 2 ]
 }
 
 @test 'private activity menu selects by outcome and keeps exact validated record IDs' {
