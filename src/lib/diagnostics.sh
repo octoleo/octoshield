@@ -10,8 +10,6 @@ diagnostics::validate() {
     [[ $# -lt 4 || (($2 == containers || $2 == services) && $3 == 0 && $4 =~ ^[a-f0-9]{64}$) ]]
 }
 
-diagnostics::mutates() { return 1; }
-
 diagnostics::_finding() {
     jq -cn --arg title "$1" --arg state "$2" --arg detail "$3" --arg source "${4-}" --arg action "${5-}" \
         '{title:$title,state:$state,detail:$detail,source:$source,action:$action}'
