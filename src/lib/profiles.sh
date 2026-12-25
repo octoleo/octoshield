@@ -20,6 +20,18 @@ profiles::valid_key() {
     return 1
 }
 profiles::valid_port() { [[ ${1-} =~ ^[1-9][0-9]{0,4}$ ]] && ((10#$1 <= 65535)); }
+profiles::valid_ports() {
+    local value=${1-} limit=${2:-32} port
+    local -a ports=()
+    local -A seen=()
+    [[ ${#value} -le 191 && $value =~ ^[0-9]+(,[0-9]+)*$ ]] || return 1
+    IFS=, read -r -a ports <<<"$value"
+    ((${#ports[@]} <= limit)) || return 1
+    for port in "${ports[@]}"; do
+        profiles::valid_port "$port" && [[ -z ${seen[$port]-} ]] || return 1
+        seen[$port]=1
+    done
+}
 profiles::valid_source() {
     local value=${1-} address prefix part count=0 compressed=0
     local -a pieces=()

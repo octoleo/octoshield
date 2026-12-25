@@ -71,7 +71,7 @@ profile_firewall::_options() {
 profile_firewall::_rule() {
     local family=$1 line=$2 protocol='' port='' source='' interface='' module='' jump='' destination=''
     local now=${3:-0} value index canonical any time_module=0 stop='' expires=0
-    local -a words=()
+    local -a words=() destinations=()
     profile_firewall::_options "$line" words || return 1
     for ((index = 2; index < ${#words[@]}; index += 2)); do
         value=${words[index + 1]}
@@ -97,7 +97,7 @@ profile_firewall::_rule() {
                     ((time_module == 0)) || return 1
                     time_module=1
                 else
-                    [[ -z $module && ($value == tcp || $value == udp) ]] || return 1
+                    [[ -z $module && ($value == tcp || $value == udp || $value == multiport) ]] || return 1
                     module=$value
                 fi
                 ;;
@@ -109,6 +109,10 @@ profile_firewall::_rule() {
                 [[ -z $port ]] && profiles::valid_port "$value" || return 1
                 port=$value
                 ;;
+            --dports)
+                [[ -z $port && $module == multiport && $value == *,* ]] && profiles::valid_ports "$value" 15 || return 1
+                port=$value
+                ;;
             -j)
                 [[ -z $jump && $value == ACCEPT ]] || return 1
                 jump=$value
@@ -116,7 +120,10 @@ profile_firewall::_rule() {
             *) return 1 ;;
         esac
     done
-    [[ -n $protocol && -n $port && $jump == ACCEPT && (-z $module || $module == "$protocol") ]] || return 1
+    [[ -n $protocol && -n $port && $jump == ACCEPT ]] || return 1
+    if [[ $module == multiport ]]; then
+        [[ $port == *,* && $time_module == 0 ]] || return 1
+    else [[ -z $module || $module == "$protocol" ]] || return 1; fi
     interface=${interface:-any}
     profiles::valid_interface "$interface" || return 1
     canonical=$(profile_firewall::_network "$family" "${source:-any}") || return 1
@@ -134,7 +141,12 @@ profile_firewall::_rule() {
     # A remaining expired rule grants no new traffic: the kernel time matcher
     # has already stopped matching even if userspace housekeeping is paused.
     ((expires == 0 || expires > now)) || return 0
-    printf '%s|%s|%s|%s|%s|%s\n' "$family" "$protocol" "$port" "$canonical" "$interface" "$expires"
+    # Compare saved and live permissions per port. UFW deletes a list as a unit.
+    IFS=, read -r -a destinations <<<"$port"
+    if [[ ${4-} == grouped ]]; then destinations=("$port"); fi
+    for port in "${destinations[@]}"; do
+        printf '%s|%s|%s|%s|%s|%s\n' "$family" "$protocol" "$port" "$canonical" "$interface" "$expires"
+    done
 }
 
 profile_firewall::_essential_input() {

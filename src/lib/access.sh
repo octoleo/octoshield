@@ -4,17 +4,8 @@
 # the existing profile engine; callers hold core::begin's mutation lock.
 
 access::valid_id() { [[ ${1-} =~ ^[gr][0-9]{1,16}-[0-9]{1,10}-[0-9]{1,5}$ ]]; }
-access::valid_ports() {
-    local value=${1-} port
-    local -a validated_ports=()
-    [[ ${#value} -le 191 && $value =~ ^[0-9]+(,[0-9]+)*$ ]] || return 1
-    IFS=, read -r -a validated_ports <<<"$value"
-    ((${#validated_ports[@]} <= 32)) || return 1
-    for port in "${validated_ports[@]}"; do profiles::valid_port "$port" || return 1; done
-    [[ $(printf '%s\n' "${validated_ports[@]}" | sort -u | wc -l) -eq ${#validated_ports[@]} ]]
-}
 access::_valid_permission() {
-    [[ $# -eq 6 ]] && access::valid_ports "$1" && [[ $2 == tcp || $2 == udp ]] &&
+    [[ $# -eq 6 ]] && profiles::valid_ports "$1" && [[ $2 == tcp || $2 == udp ]] &&
         profiles::valid_source "$3" && profiles::valid_interface "${4%%@*}" || return 1
     if [[ $4 == *@* ]]; then
         [[ ${4%%@*} != any && $3 != any ]] && office::valid_uuid "${4#*@}" || return 1
@@ -324,7 +315,7 @@ access::_edit_rules() {
         [[ -n $group ]] || continue
         if jq -e '.rules[0].expires_at==0' <<<"$group" >/dev/null; then
             persistent=true
-            profile_controls::_permanent_rules "$profile" "$group" "$action" || return 1
+            profile_controls::_permanent_rules "$profile" "$group" "$action" "$saved" || return 1
         else
             profile_firewall::temporary_apply "$group" "$action" || return 1
         fi

@@ -447,24 +447,43 @@ profile_controls::preflight() {
     profile_controls::conflict "$control" "${4-}" "$config" "$snapshot"
 }
 profile_controls::_permanent_rules() {
-    local profile=$1 config=$2 identifier port protocol source interface expiry
-    local -a args=()
-    while IFS=$'\t' read -r identifier port protocol source interface expiry; do
-        [[ -n $port ]] || continue
-        # Finite permissions are added directly to runtime chains after reload;
-        # UFW's persistent files must never reopen an expired port at boot.
-        ((expiry == 0)) || continue
-        profiles::valid_port "$port" && profiles::valid_source "$source" && profiles::valid_interface "$interface" || return 1
+    local profile=$1 config=$2 identifier ports protocol source interface rows family network line native port
+    local -a args=() lists=()
+    # Group only permanent permissions with the same owner and scope. UFW
+    # accepts at most 15 ports per rule, while a profile group can hold 32.
+    rows=$(jq -r '
+        .rules | map(select(.expires_at==0)) |
+        group_by([(.group//.id),.protocol,.source,.interface])[] | sort_by(.port) |
+        range(0;length;15) as $i | .[$i:$i+15] |
+        [ (.[0].group//.[0].id), (map(.port)|join(",")), .[0].protocol, .[0].source, .[0].interface ] | @tsv' <<<"$config") || return 1
+    while IFS=$'\t' read -r identifier ports protocol source interface; do
+        [[ -n $ports ]] || continue
+        profiles::valid_ports "$ports" 15 && profiles::valid_source "$source" && profiles::valid_interface "$interface" || return 1
         args=(allow in)
         [[ $interface == any ]] || args+=(on "$interface")
-        args+=(proto "$protocol" from "$source" to any port "$port")
-        if [[ ${3-} == delete ]]; then
-            args=(--force delete "${args[@]}")
-        else
-            args+=(comment "OctoShield:$profile:$identifier")
+        args+=(proto "$protocol" from "$source" to any port)
+        if [[ ${3-} != delete ]]; then
+            ufw "${args[@]}" "$ports" comment "OctoShield:$profile:$identifier" || return 1
+            continue
         fi
-        ufw "${args[@]}" || return 1
-    done < <(jq -r '.rules[]|[.id,.port,.protocol,.source,.interface,.expires_at]|@tsv' <<<"$config")
+        # Older versions installed separate rules for the same saved group.
+        # Match the exact list and scope in the already verified snapshot.
+        IFS=, read -r -a lists <<<"$ports"
+        if [[ $ports == *,* ]]; then
+            family=4
+            [[ $source != *:* ]] || family=6
+            network=$(profile_firewall::_network "$family" "$source") || return 1
+            native=$(jq -er --arg key "ipv$family" '.observed[$key]' <<<"$4") || return 1
+            while IFS= read -r line; do
+                [[ $line == "-A ufw${family#4}-user-input "* && $line == *" --dports $ports "* ]] || continue
+                if [[ $(profile_firewall::_rule "$family" "$line" 0 grouped) == "$family|$protocol|$ports|$network|$interface|0" ]]; then
+                    lists=("$ports")
+                    break
+                fi
+            done <<<"$native"
+        fi
+        for port in "${lists[@]}"; do ufw --force delete "${args[@]}" "$port" || return 1; done
+    done <<<"$rows"
 }
 profile_controls::_firewall_apply() {
     local profile=$1 defaults listing count index config
