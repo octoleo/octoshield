@@ -497,9 +497,11 @@ cli::connections_menu() {
             (if (.next_cursor//"")!="" then "More saved connections are available." elif .incomplete then "Some connections or active settings could not be inspected." else empty end),
             (.connections as $rows | .findings[]? as $f |
               (if $f.uuid=="" then "Shared NetworkManager settings" else (first($rows[]|select(.uuid==$f.uuid)|.name)//$f.uuid) end)
-              +" · "+$f.field+" · expected "+$f.expected+", saved "+$f.saved)' <<<"$document" | cli::safe_text || return 1
-        choices=$(jq -c '(.findings//[]|map(.uuid)) as $affected |
-            (.connections|sort_by(.uuid as $id|($affected|index($id))==null)|map(.label=(.name+" · "+.type+" · "+
+              +" · "+$f.field+" · "+(if $f.expected==$f.saved then "changed outside OctoShield, now matches profile"
+                else "expected "+$f.expected+", saved "+$f.saved end))' <<<"$document" | cli::safe_text || return 1
+        choices=$(jq -c '[select(.profile!="unmanaged") | .findings[]? |
+                select(.expected!=.saved and (.field|IN("autoconnect","discovery","mac")))|.uuid] as $affected |
+            (.connections|map(.review=(.uuid as $id|($affected|index($id))!=null))|sort_by(.review|not)|map(.label=(.name+" · "+.type+" · "+
                 (if .active then .interface elif .active_known then "offline" else "active status unknown" end)))) +
             [{label:"Review external changes to tracking only"}] +
             (if (.next_cursor//"")!="" then [{label:"Next connections",cursor:.next_cursor}] else [] end) +
@@ -533,8 +535,8 @@ cli::connections_menu() {
         *) return 2 ;;
     esac
     if jq -e '.type=="wifi" or .type=="802-11-wireless"' <<<"$selected" >/dev/null; then fields+=('Wi-Fi MAC (1 stable, 2 hardware)'); fi
-    if [[ $(jq -r .profile <<<"$document") != unmanaged ]]; then
-        printf 'Type r to restore the profile preference, or k to keep the Ubuntu value as an exception.\n'
+    if jq -e '.review' <<<"$selected" >/dev/null; then
+        printf 'For differences, type r to restore the profile preference or k to keep the Ubuntu value as an exception.\n'
     fi
     printf 'Choose a value to save it. Enter leaves a field unchanged. Type q to cancel.\n'
     for field in "${fields[@]}"; do

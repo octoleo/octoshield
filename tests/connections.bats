@@ -204,6 +204,17 @@ managed_network() {
     connections::list | jq -e '.findings==[]'
 }
 
+@test 'reviewing a change that matches the profile preserves inheritance and needs no application' {
+    managed_network office
+    profiles::_save "$(profiles::state | jq '.profiles.office.network.discovery=true')"
+    jq 'map(.mdns="2"|.llmnr="2")|.[1].interface=""' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    connections::list | jq -e '(.findings|length)==2 and all(.findings[];.recorded=="Off" and .saved=="On" and .expected==.saved)'
+    connections::reconcile
+    connections::list | jq -e '.findings==[]'
+    profiles::state | jq -e '.profiles.office.network.connections==null and .results.network.status=="applied"'
+    run ! grep -qE '^(nmcli|reconnect) ' "$CALLS"
+}
+
 @test 'managed override survives profile apply without being reported as external drift' {
     managed_network home
     connections::set "$UUID" autoconnect false >/dev/null
