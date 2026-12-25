@@ -457,7 +457,7 @@ SCRIPT
     cli::system() {
         if [[ $1 == connections && $2 == list ]]; then
             printf '{"profile":"office","connections":[{"name":"Cable","type":"ethernet","active":true,"interface":"enp1s0","uuid":"other"},
-              {"name":"Workshop","type":"wifi","active_known":true,"active":false,"uuid":"%s","token":"%s","autoconnect":"yes","mdns":"2","llmnr":"0","mac":"permanent","runtime":{"summary":"Offline"}}],
+              {"name":"Workshop","review":true,"type":"wifi","active_known":true,"active":false,"uuid":"%s","token":"%s","autoconnect":"yes","mdns":"2","llmnr":"0","mac":"permanent","runtime":{"summary":"Offline"}}],
               "findings":[{"uuid":"%s","field":"autoconnect","expected":"Off","saved":"On"}]}\n' "$saved_uuid" "$identity" "$saved_uuid"
         else printf 'SYSTEM %s\n' "$*"; fi
     }
@@ -581,7 +581,7 @@ SCRIPT
                 printf '{"profile":"office","connections":[],"next_cursor":"%s"}\n' "$id"
                 ;;
             "connections list $id")
-                printf '{"profile":"office","cursor":"%s","connections":[{"name":"Workshop","uuid":"%s","token":"%s","type":"ethernet","active":false,"active_known":true,"runtime":{"summary":"Offline"}}],
+                printf '{"profile":"office","cursor":"%s","connections":[{"name":"Workshop","review":true,"uuid":"%s","token":"%s","type":"ethernet","active":false,"active_known":true,"runtime":{"summary":"Offline"}}],
                     "findings":[{"uuid":"%s","field":"discovery","expected":"Off","saved":"On"}]}\n' "$id" "$id" "$identity" "$id"
                 ;;
             *) printf 'SYSTEM %s\n' "$*" ;;

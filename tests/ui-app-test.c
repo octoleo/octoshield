@@ -149,17 +149,17 @@ static int refresh_session_fixture(gboolean privacy)
                     "\"findings\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"field\":\"added\",\"expected\":\"Absent\",\"saved\":\"Present\"}],"
                     "\"connections\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"Wired\",\"active\":true,"
                     "\"runtime\":{\"state\":\"unknown\",\"summary\":\"Resolver unavailable\"}}]}");
-            } else if (saved && ++saved_reads >= 3) {
+            } else if (saved && ++saved_reads >= 4) {
                 fixture_text_event("data", id, "{\"kind\":\"connections\",\"cursor\":\"" OFFLINE_UUID "\","
                     "\"connections\":[{\"uuid\":\"33333333-3333-3333-3333-333333333333\",\"name\":\"Other\",\"active\":true}],"
                     "\"findings\":[{\"uuid\":\"" OFFLINE_UUID "\",\"field\":\"removed\",\"expected\":\"Present\",\"saved\":\"Absent\"}]}");
             } else {
                 if (json_array_get_length(args) != 3 || g_strcmp0(json_array_get_string_element(args, 2), OFFLINE_UUID)) return 82;
                 g_autofree gchar *page = g_strdup_printf("{\"kind\":\"connections\",\"profile\":\"office\",\"cursor\":\"" OFFLINE_UUID "\","
-                    "\"connections\":[{\"uuid\":\"" OFFLINE_UUID "\",\"name\":\"Workshop\",\"type\":\"ethernet\",\"active\":false,"
+                    "\"connections\":[{\"uuid\":\"" OFFLINE_UUID "\",\"name\":\"Workshop\",\"type\":\"ethernet\",\"active\":false,\"review\":%s,"
                     "\"runtime\":{\"state\":\"inactive\",\"summary\":\"Saved settings will be used on the next connection.\"},"
                     "\"autoconnect\":\"no\",\"token\":\"" OFFLINE_TOKEN "\",\"mdns\":\"%s\",\"llmnr\":\"%s\",\"expected\":{\"autoconnect\":\"no\",\"mdns\":\"0\",\"llmnr\":\"0\"}}],"
-                    "\"findings\":[%s]}", saved ? "0" : "2", saved ? "0" : "2", saved ? "" :
+                    "\"findings\":[%s]}", saved ? "false" : "true", saved ? "0" : "2", saved ? "0" : "2", saved ? "" :
                     "{\"uuid\":\"" OFFLINE_UUID "\",\"field\":\"discovery\",\"expected\":\"Off\",\"saved\":\"On\"}");
                 fixture_text_event("data", id, page);
             }
@@ -2405,7 +2405,7 @@ static void test_privacy_review_pages(void)
     g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "privacy");
     g_assert_cmpstr(string_member(selected_connection(&test_app), "name", NULL), ==, "Wired");
     g_assert_true(gtk_widget_get_visible(test_app.privacy_next));
-    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_findings)));
+    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.privacy_findings), "Review…"));
     select_page(&test_app, "overview");
     network->issue = TRUE;
     review_status_clicked(network->review, &test_app);
@@ -2413,10 +2413,7 @@ static void test_privacy_review_pages(void)
     g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, OFFLINE_UUID);
     g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_findings)));
     g_assert_null(test_app.preview);
-    GtkWidget *restore = widget_find_label(GTK_WIDGET(test_app.privacy_findings), "Restore Off");
-    g_assert_nonnull(restore);
-    GtkWidget *decision = gtk_widget_get_ancestor(restore, GTK_TYPE_BUTTON);
-    g_assert_nonnull(decision);
+    GtkButton *decision = row_button(GTK_WIDGET(test_app.privacy_findings), "Restore Off");
     g_assert_true(gtk_widget_get_visible(test_app.privacy_first));
     g_assert_false(gtk_widget_get_visible(test_app.privacy_next));
     g_signal_emit_by_name(decision, "clicked");
@@ -2428,6 +2425,15 @@ static void test_privacy_review_pages(void)
     refresh_test_drain();
     g_assert_true(gtk_widget_get_visible(test_app.privacy_next));
     g_assert_cmpstr(string_member(selected_connection(&test_app), "name", NULL), ==, "Wired");
+    /* The later page is now healthy. A notification should return to the
+     * outstanding review on page one without a second scan. */
+    network->issue = FALSE;
+    test_app.alert_topic = "network";
+    review_notification(&test_app);
+    refresh_test_drain();
+    g_assert_null(test_app.privacy_fallback);
+    g_assert_true(gtk_widget_get_visible(test_app.privacy_next));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.privacy_summary), "Unable to verify"));
     g_signal_emit_by_name(test_app.privacy_next, "clicked");
     refresh_test_drain();
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 1);
@@ -2455,7 +2461,7 @@ static void test_offline_privacy_draft(void)
         "{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"Wired lab\",\"type\":\"ethernet\",\"active\":true,"
         "\"token\":\"" OFFLINE_TOKEN "\",\"autoconnect\":\"yes\",\"mdns\":\"2\",\"llmnr\":\"2\","
         "\"runtime\":{\"state\":\"unknown\",\"summary\":\"DNS discovery cannot be verified.\"}},"
-        "{\"uuid\":\"22222222-2222-2222-2222-222222222222\",\"name\":\"Workshop\",\"type\":\"wifi\",\"active\":false,"
+        "{\"uuid\":\"22222222-2222-2222-2222-222222222222\",\"name\":\"Workshop\",\"type\":\"wifi\",\"active\":false,\"review\":true,"
         "\"token\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
         "\"autoconnect\":\"yes\",\"mdns\":\"0\",\"llmnr\":\"2\",\"mac\":\"stable\",\"expected\":{\"autoconnect\":\"no\"},"
         "\"runtime\":{\"state\":\"inactive\",\"summary\":\"Offline. Saved settings are available.\"}}],"
@@ -2464,10 +2470,13 @@ static void test_offline_privacy_draft(void)
     g_assert_true(json_parser_load_from_data(parser, data, -1, NULL));
     JsonObject *root = json_node_get_object(json_parser_get_root(parser));
     g_assert_true(show_connections(&test_app, root));
+    gtk_drop_down_set_selected(test_app.privacy_connection, 1);
+    g_assert_true(show_connections(&test_app, root));
+    g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_connection), ==, 1);
     gtk_drop_down_set_selected(test_app.privacy_connection, 0);
     g_assert_false(gtk_widget_get_visible(test_app.privacy_mac_row));
     g_assert_false(gtk_widget_get_visible(test_app.privacy_connect));
-    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_findings)));
+    g_assert_false(gtk_widget_get_visible(gtk_widget_get_first_child(GTK_WIDGET(test_app.privacy_findings))));
     g_assert_false(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_discovery)));
     g_assert_true(gtk_widget_get_visible(test_app.privacy_edit));
     g_assert_false(gtk_widget_get_visible(test_app.privacy_save));
@@ -2488,10 +2497,14 @@ static void test_offline_privacy_draft(void)
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 0);
     g_assert_true(show_connections(&test_app, root));
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_connection), ==, 0);
+    JsonObject *wired = json_array_get_object_element(array_member(root, "connections"), 0);
+    json_object_set_string_member(object_member(wired, "runtime"), "state", "pending");
     test_app.review_focus = "network";
     g_assert_true(show_connections(&test_app, root));
     focus_reviewed_row(&test_app);
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_connection), ==, 1);
+    GtkStringList *choices = GTK_STRING_LIST(gtk_drop_down_get_model(test_app.privacy_connection));
+    for (guint i = 0; i < 2; i++) g_assert_nonnull(strstr(gtk_string_list_get_string(choices, i), "Review"));
     g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, offline);
     g_assert_true(gtk_widget_get_visible(test_app.privacy_mac_row));
     g_assert_true(gtk_widget_get_visible(test_app.privacy_connect));
@@ -2562,24 +2575,27 @@ static void test_privacy_review_shared(void)
     test_app.review_focus = "network";
     g_assert_true(show_connections(&test_app, root));
     focus_reviewed_row(&test_app);
-    g_assert_null(gtk_widget_get_first_child(GTK_WIDGET(test_app.privacy_findings)));
-    g_assert_true(gtk_expander_get_expanded(test_app.privacy_details));
-    g_assert_nonnull(strstr(gtk_expander_get_label(test_app.privacy_details), "already match"));
+    GtkWidget *list = GTK_WIDGET(test_app.privacy_findings);
+    g_assert_false(gtk_expander_get_expanded(test_app.privacy_details));
+    g_assert_true(widget_has_label_text(list, "Changed settings already match the profile"));
+    g_assert_false(widget_has_label_text(list, "Restore On"));
+    g_assert_false(widget_has_label_text(list, "Keep On in Office"));
     JsonObject *finding = json_array_get_object_element(array_member(root, "findings"), 0);
     json_object_set_string_member(finding, "field", "shared");
     json_object_set_string_member(finding, "uuid", "");
     json_object_set_boolean_member(finding, "mismatch", TRUE);
     json_object_set_boolean_member(finding, "external", TRUE);
+    json_array_remove_element(array_member(root, "connections"), 0);
     g_assert_true(show_connections(&test_app, root));
-    g_assert_nonnull(strstr(gtk_expander_get_label(test_app.privacy_details), "Shared privacy"));
-    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(test_app.privacy_review)), ==, "Review…");
+    g_assert_true(gtk_widget_get_visible(list));
+    g_assert_true(widget_has_label_text(list, "Shared privacy settings differ from the profile"));
+    g_assert_true(widget_has_label_text(list, "Review…"));
     json_object_set_boolean_member(finding, "external", FALSE);
     g_assert_true(show_connections(&test_app, root));
-    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(test_app.privacy_review)), ==, "Apply network profile…");
-    g_assert_cmpstr(g_object_get_data(G_OBJECT(test_app.privacy_review), "profile"), ==, "office");
+    GtkButton *button = row_button(list, "Apply network profile…");
+    g_assert_cmpstr(g_object_get_data(G_OBJECT(button), "profile"), ==, "office");
     clear_private_state(&test_app);
-    g_assert_null(g_object_get_data(G_OBJECT(test_app.privacy_review), "profile"));
-    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(test_app.privacy_review)), ==, "Review…");
+    g_assert_null(gtk_widget_get_first_child(list));
     select_page(&test_app, "overview");
 }
 

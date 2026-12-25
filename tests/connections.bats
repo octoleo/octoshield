@@ -208,7 +208,7 @@ managed_network() {
     managed_network office
     profiles::_save "$(profiles::state | jq '.profiles.office.network.discovery=true')"
     jq 'map(.mdns="2"|.llmnr="2")|.[1].interface=""' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
-    connections::list | jq -e '(.findings|length)==2 and all(.findings[];.recorded=="Off" and .saved=="On" and .expected==.saved)'
+    connections::list | jq -e 'all(.connections[]; .review==false) and (.findings|length)==2 and all(.findings[];.recorded=="Off" and .saved=="On" and .expected==.saved)'
     connections::reconcile
     connections::list | jq -e '.findings==[]'
     profiles::state | jq -e '.profiles.office.network.connections==null and .results.network.status=="applied"'
@@ -445,7 +445,7 @@ privacy_fixture() {
     details=$(connections::list)
     jq -e --arg id "$SECOND" '.profile=="office" and .connections[0].runtime.state=="unknown"
         and .connections[0].runtime.llmnr=="0" and (.connections[0].runtime.reconnect|not)
-        and .connections[1].expected.autoconnect=="no" and .connections[1].active==false
+        and .connections[1].expected.autoconnect=="no" and .connections[1].active==false and .connections[1].review
         and any(.findings[]; .uuid==$id and .field=="autoconnect" and .expected=="Off" and .saved=="On")' <<<"$details"
     token=$(jq -er '.connections[1].token' <<<"$details")
     : >"$CALLS"
