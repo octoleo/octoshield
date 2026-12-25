@@ -489,7 +489,7 @@ cli::access_menu() {
 
 cli::connections_menu() {
     local document choices selected uuid action token field value activation
-    local -a edits=() fields=('Automatic connection (1 on, 2 off)' 'Local discovery (1 on, 2 off)')
+    local -a edits=() fields=('Automatic connection (1 on, 2 off)' 'Local network discovery (1 on, 2 off)')
     core::require_local || return 1
     local cursor=''
     while :; do
@@ -502,14 +502,18 @@ cli::connections_menu() {
                 else "expected "+$f.expected+", saved "+$f.saved end))' <<<"$document" | cli::safe_text || return 1
         choices=$(jq -c '(.connections|sort_by(.review|not)|map(.label=(.name+" · "+.type+" · "+
                 (if .active then .interface elif .active_known then "offline" else "active status unknown" end)))) +
-            [{label:"Review external changes to tracking only"}] +
+            (if any(.findings[]?; .external) then [{label:"Review external changes"}]
+             elif any(.findings[]?; .field=="shared" and .mismatch) then [{label:"Apply network profile",profile:.profile}] else [] end) +
             (if (.next_cursor//"")!="" then [{label:"Next connections",cursor:.next_cursor}] else [] end) +
             (if (.cursor//"")!="" then [{label:"First connections",cursor:""}] else [] end)' <<<"$document") || return 1
         selected=$(cli::select_item 'Network or review action' "$choices") || return 0
         jq -e 'has("cursor")' <<<"$selected" >/dev/null || break
         cursor=$(jq -er '.cursor' <<<"$selected") || return 1
     done
-    if ! jq -e 'has("uuid")' <<<"$selected" >/dev/null; then
+    if jq -e '.profile' <<<"$selected" >/dev/null; then
+        cli::system profile apply "$(jq -r .profile <<<"$selected")" network
+        return
+    elif ! jq -e 'has("uuid")' <<<"$selected" >/dev/null; then
         cli::system connections reconcile
         return
     fi

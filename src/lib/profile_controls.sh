@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Native adapters retain a first-adoption baseline and refuse to overwrite drift.
 PROFILE_ETC=/etc
-PROFILE_RUN=/run
 PROFILE_SHARE=/usr/share/ufw
 
 profile_controls::_directory() { printf '%s/profiles/controls\n' "$CORE_STATE"; }
@@ -157,7 +156,7 @@ profile_controls::_network_config() {
         printf '%s\n' '{"exists":false,"content":"","mode":"644"}'
         return
     fi
-    [[ -f $file && ! -L $file && $(stat -c %s "$file") -le 65536 ]] || return 1
+    core::safe_file "$file" 65536 0 || return 1
     content=$(cat "$file") || return 1
     mode=$(stat -c %a "$file") || return 1
     jq -cn --arg content "$content" --arg mode "$mode" '{exists:true,content:$content,mode:$mode}'
@@ -222,7 +221,9 @@ profile_controls::snapshot() {
 profile_controls::_network_expected() {
     jq -ce --argjson config "$2" --argjson baseline "$3" \
         --arg defaults "$PROFILE_NETWORK_DEFAULTS" --arg mode "$PROFILE_NETWORK_MODE" '
-      (.config == {exists:true,content:$defaults,mode:$mode}) as $shared_ok |
+      def settings: split("\n") | map(gsub("^\\s+|\\s+$";"") | select(length>0 and (startswith("#")|not)) | sub("\\s*=\\s*";"="));
+      (.config.exists and .config.mode==$mode and (.config.content|settings)==($defaults|settings)) as $shared_ok |
+      ($baseline.before.connections|INDEX(.uuid)) as $original |
       .connections | map(. as $c | ($config.connections[.uuid]//{}) as $override |
         (if $override|has("discovery") then $override.discovery else $config.discovery end) as $discovery |
         (.type=="wifi" or .type=="802-11-wireless") as $wireless |
@@ -230,8 +231,10 @@ profile_controls::_network_expected() {
           {llmnr:(if $discovery then "2" else "0" end)} | .mdns=.llmnr |
           if $wireless then .mac=($override.mac//"stable") else . end |
           if $override|has("autoconnect") then .autoconnect=(if $override.autoconnect then "yes" else "no" end)
-          elif $wireless then .autoconnect=(if $config.autoconnect then
-              ([$baseline.before.connections[]|select(.uuid==$c.uuid)|.autoconnect][0]//"no") else "no" end)
+          elif $wireless and ($config.autoconnect|not) then .autoconnect="no"
+          elif $wireless and $baseline.policy.autoconnect==false and
+               $baseline.policy.connections[$c.uuid].autoconnect==null and $original[$c.uuid].autoconnect=="yes"
+          then .autoconnect="yes"
           else . end
         )}) | from_entries | {shared_ok:$shared_ok,connections:.}' <<<"$1"
 }
@@ -248,34 +251,32 @@ profile_controls::_network_differences() {
           elif $key=="mac" then (if .mac=="stable" then "Stable" elif .mac=="permanent" then "Permanent" else (.mac//"") end)
           else .type end;
         ($previous.connections|INDEX(.uuid)) as $old |
-        ($current.connections|INDEX(.uuid)) as $new |
-        [ (($old+$new)|keys[]) as $uuid |
-          if $old[$uuid]==null then {uuid:$uuid,field:"added",expected:"Absent",saved:"Present"}
-          elif $new[$uuid]==null then (select($current.incomplete!=true)|{uuid:$uuid,field:"removed",expected:"Present",saved:"Absent"})
-          else ["type","autoconnect","discovery","mac"][] as $field |
-            ($old[$uuid]|display($field)) as $recorded |
-            ($old[$uuid]+$policy.connections[$uuid]|display($field)) as $expected |
-            ($new[$uuid]|display($field)) as $saved |
-            select($recorded!=$saved or $expected!=$saved) |
-            {uuid:$uuid,field:$field,expected:$expected,saved:$saved,recorded:$recorded} end
+        [ $current.connections[] as $row | $row.uuid as $uuid |
+          $old[$uuid] as $prior | ($policy.connections[$uuid]//$prior) as $wanted |
+          ["type","autoconnect","discovery","mac"][] as $field |
+          select($wanted!=null and ($wanted|has(if $field=="discovery" then "mdns" else $field end))) |
+          (($prior//$row)|display($field)) as $recorded |
+          ($wanted|display($field)) as $expected |
+          ($row|display($field)) as $saved |
+          select($recorded!=$saved or $expected!=$saved) |
+          {uuid:$uuid,field:$field,expected:$expected,saved:$saved,recorded:$recorded,external:($recorded!=$saved)}
         ] + (($previous.config!=$current.config) as $external |
             if $policy.shared_ok==false then
               [{uuid:"",field:"shared",mismatch:true,external:$external,expected:"Profile defaults",saved:"Different"}]
-            elif $external then
+            elif $external and $policy==null then
               [{uuid:"",field:"shared",external:true,expected:"Recorded configuration",saved:"Changed configuration"}]
             else [] end)'
 }
 
 profile_controls::_network_changes() {
-    local line changes differences
-    differences=$(profile_controls::_network_differences "$1" "$2") || return 1
+    local line changes
     changes=$(jq -r '.[] |
       if .field=="shared" then "NetworkManager global OctoShield configuration changed (content, presence or permissions). Inspect /etc/NetworkManager/conf.d/90-octoshield.conf before accepting."
-      else "Connection \(.uuid): \(.field) \(.expected|tojson) -> \(.saved|tojson)" end' <<<"$differences") || return 1
+      else "Connection \(.uuid): \(.field) \(.expected|tojson) -> \(.saved|tojson)" end' <<<"$1") || return 1
     while IFS= read -r line; do [[ -z $line ]] || core::log "$line" || return 1; done <<<"$changes"
 }
 profile_controls::conflict() {
-    local control=$1 saved current expected file snapshot
+    local control=$1 saved current expected file snapshot policy=null differences
     file="$(profile_controls::_directory)/$control.json"
     [[ -e $file || -L $file || -n ${2-} ]] || return 0
     saved=$(profile_controls::_read "$control") || return 1
@@ -290,8 +291,14 @@ profile_controls::conflict() {
     [[ $current == "$expected" ]] || {
         if [[ $control == firewall ]] && profile_controls::_runtime_narrowed "$saved"; then return 0; fi
         if [[ $control == network ]]; then
-            profile_controls::_network_changes "$(jq -c '.observed//.before' <<<"$saved")" "$snapshot" || return 1
-            core::die 'Saved network settings differ from the recorded state. Use Connections > Review all saved networks, or octoshield connections reconcile. No native settings were overwritten.'
+            # Only a write needs strict outside-edit checks. Inventory churn
+            # never changes a permission. Restore checks the complete baseline.
+            if [[ -n ${3-} ]]; then policy=$(profile_controls::_network_expected "$snapshot" "$3" "$saved") || return 1; fi
+            differences=$(profile_controls::_network_differences "$(jq -c '.observed//.before' <<<"$saved")" "$snapshot" "$policy" |
+                jq -ce '[.[] | select(.external)]') || return 1
+            [[ $differences != '[]' ]] || return 0
+            profile_controls::_network_changes "$differences" || return 1
+            core::die 'Review the external settings before applying changes. Use octoshield connections reconcile.'
             return 1
         fi
         if [[ $control == monitor ]]; then
@@ -403,7 +410,7 @@ profile_controls::preflight() {
                 return 1
             }
             core::log 'Apply saved Wi-Fi and Ethernet settings. Discovery and MAC changes take effect after a manual reconnect.'
-            jq -r '"  Automatic Wi-Fi connections " + (if .autoconnect then "follow the recorded Ubuntu settings" else "off" end) +
+            jq -r '"  Automatic Wi-Fi connections " + (if .autoconnect then "follow Ubuntu, restoring known choices after a restriction" else "off" end) +
                 ". Discovery " + (if .discovery then "on" else "off" end) + ". Wi-Fi MAC addresses stay stable by default."' <<<"$config" >&2 || return 1
             ;;
         services)
@@ -426,7 +433,7 @@ profile_controls::preflight() {
         *) return 1 ;;
     esac
     [[ -n ${4-} ]] || profile_controls::snapshot "$control" >/dev/null || return 1
-    profile_controls::conflict "$control" "${4-}"
+    profile_controls::conflict "$control" "${4-}" "$config"
 }
 profile_controls::_permanent_rules() {
     local profile=$1 config=$2 identifier port protocol source interface expiry
@@ -481,25 +488,44 @@ profile_controls::_firewall_apply() {
         return 1
     fi
 }
-profile_controls::_network_apply() {
-    local profile=$1 config before snapshot policy uuid discovery autoconnect mac
+# Apply, edit and restore go through NetworkManager. The private baseline
+# contains only the managed fields, never copies of connection keyfiles.
+profile_controls::_network_modify() {
+    local rows uuid auto llmnr mdns mac
     local -a args
-    config=$(profiles::get "$profile" network) || return 1
+    rows=$(jq -r --argjson wanted "$2" '
+        .connections[] | . as $now | $wanted[.uuid] as $target |
+        select($target!=null) |
+        [.uuid, (["autoconnect","llmnr","mdns","mac"][] as $key |
+           if $target[$key]!=null and $now[$key]!=$target[$key] then $target[$key] else "=" end)] |
+        select(any(.[1:][]; .!="=")) | join("|")' <<<"$1") || return 1
+    while IFS='|' read -r uuid auto llmnr mdns mac; do
+        [[ -n $uuid ]] || continue
+        args=()
+        [[ $auto == "=" ]] || args+=(connection.autoconnect "$auto")
+        [[ $llmnr == "=" ]] || args+=(connection.llmnr "$llmnr")
+        [[ $mdns == "=" ]] || args+=(connection.mdns "$mdns")
+        [[ $mac == "=" ]] || args+=(802-11-wireless.cloned-mac-address "$mac")
+        nmcli connection modify uuid "$uuid" "${args[@]}" || return 1
+    done <<<"$rows"
+}
+profile_controls::_network_apply() {
+    local config=$1 before snapshot policy updated
     before=$(profile_controls::_read network) || return 1
     snapshot=$(profile_controls::_network_snapshot) || return 1
     policy=$(profile_controls::_network_expected "$snapshot" "$config" "$before") || return 1
-    core::backup "$PROFILE_ETC/NetworkManager/system-connections" || return 1
-    core::backup "$PROFILE_RUN/NetworkManager/system-connections" || return 1
-    core::write_file "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" "$PROFILE_NETWORK_MODE" <<<"$PROFILE_NETWORK_DEFAULTS" || return 1
-    while IFS=$'\t' read -r uuid discovery autoconnect mac; do
-        [[ -n $uuid ]] || continue
-        args=(connection.llmnr "$discovery" connection.mdns "$discovery")
-        [[ $autoconnect == - ]] || args+=(connection.autoconnect "$autoconnect")
-        [[ $mac == - ]] || args+=(802-11-wireless.cloned-mac-address "$mac")
-        nmcli connection modify uuid "$uuid" "${args[@]}" || return 1
-    done < <(jq -r '.connections | to_entries[] | [.key,.value.llmnr,(.value.autoconnect//"-"),(.value.mac//"-")]|@tsv' <<<"$policy")
-    nmcli general reload conf || return 1
-    core::log 'Saved network settings changed. Check Connections for any active discovery or address changes awaiting activation.'
+    # Keep an original for a network first affected after profile setup.
+    updated=$(jq -c --argjson current "$snapshot" --argjson policy "$policy" '
+        (.before.connections|INDEX(.uuid)) as $known |
+        .before.connections += [$current.connections[] |
+            select($known[.uuid]==null and .!=(.+$policy.connections[.uuid]))] |
+        .before.connections |= sort_by(.uuid)' <<<"$before") || return 1
+    [[ $updated == "$before" ]] || profile_controls::_write network "$updated" || return 1
+    if ! jq -e .shared_ok <<<"$policy" >/dev/null; then
+        core::write_file "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" "$PROFILE_NETWORK_MODE" <<<"$PROFILE_NETWORK_DEFAULTS" || return 1
+        nmcli general reload conf || return 1
+    fi
+    profile_controls::_network_modify "$snapshot" "$(jq -c .connections <<<"$policy")"
 }
 profile_controls::_unit_restore() {
     local unit=$1 enabled=$2 active=$3
@@ -579,12 +605,13 @@ profile_controls::_services_apply() {
 }
 profile_controls::apply() {
     local control=$1 profile=$2 success=0 value current
-    profile_controls::conflict "$control" "${3-}" || return 1
+    if [[ $control == network ]]; then value=$(profiles::get "$profile" network) || return 1; fi
+    profile_controls::conflict "$control" "${3-}" "${value-}" || return 1
     [[ $control != firewall ]] || profile_controls::_firewall_replacement || return 1
     profile_controls::_capture "$control" || return 1
     case "$control" in
         firewall) profile_controls::_firewall_apply "$profile" && success=1 ;;
-        network) profile_controls::_network_apply "$profile" && success=1 ;;
+        network) profile_controls::_network_apply "$value" && success=1 ;;
         services) profile_controls::_services_apply "$profile" && success=1 ;;
         monitor)
             value=$(profiles::get "$profile" monitor.enabled) || return 1
@@ -607,7 +634,7 @@ profile_controls::apply() {
     profile_controls::verify_and_record "$control" "$profile" "$current"
 }
 profile_controls::_restore_native() {
-    local control=$1 saved before directory temporary unit enabled active uuid autoconnect llmnr mdns mac type content mode current restore_expected preview
+    local control=$1 saved before directory temporary unit enabled active content mode current restore_expected preview
     directory=$(profile_controls::_directory) || return 1
     [[ -e $directory/$control.json ]] || {
         core::die "No original $control baseline is available. Check recovery records before retrying."
@@ -621,7 +648,8 @@ profile_controls::_restore_native() {
         restore_expected=$(jq -c --argjson baseline "$before" '
             .config=$baseline.config |
             .connections|=map(. as $connection | ([$baseline.connections[]|select(.uuid==$connection.uuid)][0]//$connection))' <<<"$current") || return 1
-        profile_controls::_network_changes "$current" "$restore_expected" || return 1
+        preview=$(profile_controls::_network_differences "$current" "$restore_expected") || return 1
+        profile_controls::_network_changes "$preview" || return 1
         core::log 'Restore the displayed saved settings. Connections absent from the baseline are retained; deleted connections are not recreated. Active connections are not reconnected.'
         core::confirm 'Restore these saved NetworkManager settings?' || return 3
         [[ $(profile_controls::_read network) == "$saved" && $(profile_controls::_network_snapshot) == "$current" ]] || {
@@ -717,21 +745,19 @@ profile_controls::_restore_native() {
             rm -rf -- "$temporary" || return 1
             ;;
         network)
-            if [[ $(jq -r .config.exists <<<"$before") == true ]]; then
-                content=$(jq -r .config.content <<<"$before") || return 1
-                mode=$(jq -r .config.mode <<<"$before") || return 1
-                [[ $mode =~ ^[0-7]{3,4}$ ]] || return 1
-                core::write_file "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" "$mode" <<<"$content" || return 1
-            else
-                core::backup "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" || return 1
-                rm -f -- "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" || return 1
+            if [[ $(jq -c .config <<<"$current") != "$(jq -c .config <<<"$before")" ]]; then
+                if [[ $(jq -r .config.exists <<<"$before") == true ]]; then
+                    content=$(jq -r .config.content <<<"$before") || return 1
+                    mode=$(jq -r .config.mode <<<"$before") || return 1
+                    [[ $mode =~ ^[0-7]{3,4}$ ]] || return 1
+                    core::write_file "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" "$mode" <<<"$content" || return 1
+                else
+                    core::backup "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" || return 1
+                    rm -f -- "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" || return 1
+                fi
+                nmcli general reload conf || return 1
             fi
-            while IFS=$'\t' read -r uuid type autoconnect llmnr mdns mac; do
-                [[ -n $uuid ]] || continue
-                nmcli connection modify uuid "$uuid" connection.autoconnect "$autoconnect" connection.llmnr "$llmnr" connection.mdns "$mdns" || return 1
-                case "$type" in wifi | 802-11-wireless) nmcli connection modify uuid "$uuid" 802-11-wireless.cloned-mac-address "$mac" || return 1 ;; esac
-            done < <(jq -r --argjson baseline "$before" '.connections[]|select(.uuid as $uuid|any($baseline.connections[];.uuid==$uuid))|[.uuid,.type,.autoconnect,.llmnr,.mdns,.mac]|@tsv' <<<"$restore_expected")
-            nmcli general reload conf || return 1
+            profile_controls::_network_modify "$current" "$(jq -c '.connections|INDEX(.uuid)' <<<"$restore_expected")" || return 1
             [[ $(profile_controls::_network_snapshot) == "$restore_expected" ]] || {
                 core::die 'Restored network settings did not verify. The recovery baseline has been retained.'
                 return 5
@@ -866,7 +892,7 @@ profile_controls::verify() {
         expected=$(jq -r .expected <<<"$saved") || return 1
         config=$(jq -ce --arg p "$profile" --arg c "$control" '.profiles[$p][$c]' <<<"$document") || return 1
         desired=$(profile_controls::_hash <<<"$config") || return 1
-        if [[ $(profile_controls::_hash <<<"$current") != "$expected" ]]; then
+        if [[ $control != network && $(profile_controls::_hash <<<"$current") != "$expected" ]]; then
             state=partial
             if [[ $control == monitor ]]; then
                 summary='The collector changed outside OctoShield. Use Enable or Disable in Monitoring to review the service.'

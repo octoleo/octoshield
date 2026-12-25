@@ -584,7 +584,18 @@ SCRIPT
             *) printf 'SYSTEM %s\n' "$*" ;;
         esac
     }
-    run cli::connections_menu <<<$'2\n1\n1\n\nr'
+    run cli::connections_menu <<<$'1\n1\n1\n\nr'
     [ "$status" -eq 0 ]
     [[ $output == *"SYSTEM connections save $id $identity keep restore keep"* ]]
+}
+
+@test 'a reviewed shared mismatch offers the assigned network profile without selecting a saved network' {
+    cli::system() {
+        if [[ $1 == connections && $2 == list ]]; then
+            printf '%s\n' '{"profile":"office","connections":[],"findings":[{"uuid":"","field":"shared","mismatch":true,"external":false,"expected":"Profile defaults","saved":"Different"}]}'
+        else printf 'SYSTEM %s\n' "$*"; fi
+    }
+    run cli::connections_menu <<<1
+    [ "$status" -eq 0 ]
+    [[ $output == *'SYSTEM profile apply office network'* && $output != *'connections reconcile'* ]]
 }

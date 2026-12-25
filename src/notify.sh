@@ -87,17 +87,15 @@ notify::settle() {
              .next_network=.network.fingerprint | .network=$network
            else . end) |
           ($old.last_publications//$old.exposures.containers.publications) as $before |
-          ($old.published_at//$old.checked_at) as $at |
           .exposures.containers.publications as $current |
           if $current==null then
-            .last_publications=$before | .published_at=$at | .absent=$old.absent
+            .last_publications=$before | .absent=$old.absent
           else
-            # Only absent services need a grace period. A present service with
-            # fewer bindings is a genuine narrowing, effective immediately.
+            # Keep bounded identities across slow recreations. A present
+            # service with fewer bindings narrows the comparison immediately.
             .checked_at as $time |
-            .absent=((($old.absent//{})+(($before//{})|map_values({at:$at,bindings:.}))) |
-              with_entries(select(.value.at<=$time and .value.at>$time-180 and
-                   (.key as $key | $current|has($key)|not))) |
+            .absent=((($old.absent//{})+(($before//{})|map_values({at:$time,bindings:.}))) |
+              with_entries(select(.key as $key | $current|has($key)|not)) |
               to_entries|sort_by(.value.at)|.[-128:]|from_entries)
           end
         end' <<<"$old $2"
@@ -115,10 +113,6 @@ notify::reviews() {
                 notify::open_message 'Network connection changed' \
                     'An uplink changed. Review the affected incoming permissions before continuing to share.' firewall "$token" &
                 ;;
-            uplink)
-                notify::open_message 'Network connection changed' \
-                    'An uplink or default route changed. Your selected profile stays in effect. Review the active connection.' network &
-                ;;
             firewall | usb | network | services | monitor | updates | apparmor)
                 notify::open_message 'Protection status changed' \
                     "Review $target in OctoShield. A protection check needs attention." "$target" &
@@ -130,15 +124,14 @@ notify::reviews() {
         ($old.last_publications//$old.exposures.containers.publications) as $before |
         (if $before then
            (.exposures.containers.publications//{} | to_entries[]) |
-           ($before[.key]//($old.absent[.key] |
-             select(.at>$now.checked_at-180 and .at<=$now.checked_at) | .bindings)//[]) as $seen |
+           ($before[.key]//$old.absent[.key].bindings//[]) as $seen |
            select(any(.value[]; . as $binding |
                ($seen|index($binding))==null and ($seen|index(($binding|split("/")[0])+"/*"))==null)) |
            "containers "+.key
          else empty end),
         (if .network.fingerprint and $network.fingerprint and .network.fingerprint!=$network.fingerprint then
            [.network.shares//{} | to_entries[] | select($network.shares[.key] and $network.shares[.key]!=.value) | .key] |
-           if length>0 then "share "+(sort|join(",")) else "uplink" end
+           select(length>0) | "share "+(sort|join(","))
          else empty end),
         (.controls | to_entries[] | $old.controls[.key] as $last |
           select(.value.disabled_by_profile!=true and

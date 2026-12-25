@@ -5,6 +5,7 @@ load 'fixtures.sh'
 
 setup() {
     bats_require_minimum_version 1.5.0
+    source "$BATS_TEST_DIRNAME/../src/lib/core.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profiles.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profile_controls.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/office.sh"
@@ -44,6 +45,7 @@ setup() {
     connections::_run() { "$@"; }
     chown() { :; }
     fixture::unprivileged_install
+    fixture::root_metadata
     profiles::_secure_file() {
         [[ ! -L $1 ]] || return 1
         if [[ ${2-} == directory ]]; then [[ -d $1 && $(stat -c %a "$1") == 700 ]]; else [[ -f $1 && $(stat -c %a "$1") == 600 ]]; fi
@@ -84,7 +86,7 @@ setup() {
                 printf 'reconnect %s\n' "$*" >>"$CALLS"
                 if [[ ${ACTIVATE:-no} == yes ]]; then jq '.[0].interface="wlan0"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"; fi
                 ;;
-            'general reload conf') : ;;
+            'general reload conf') printf 'reload configuration\n' >>"$CALLS" ;;
             *)
                 printf 'Unexpected nmcli: %s\n' "$*" >&2
                 return 1
@@ -472,14 +474,14 @@ privacy_fixture() {
     run ! grep -q '^reconnect ' "$CALLS"
 }
 
-@test 'removed added and shared changes are distinct and never expose configuration contents' {
+@test 'inventory changes stay quiet while shared changes remain private and actionable' {
     connections::set "$UUID" autoconnect false
     jq '.[1].uuid="33333333-3333-3333-3333-333333333333"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
     mkdir -p "$PROFILE_ETC/NetworkManager/conf.d"
     printf 'PRIVATE_CONTENT\n' >"$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf"
     run connections::list
     [ "$status" -eq 0 ]
-    jq -e --arg id "$SECOND" 'any(.findings[]; .uuid==$id and .field=="removed") and any(.findings[]; .field=="added") and any(.findings[]; .field=="shared")' <<<"$output"
+    jq -e '(.findings|length)==1 and .findings[0].field=="shared" and .findings[0].external' <<<"$output"
     [[ $output != *PRIVATE_CONTENT* ]]
 }
 
@@ -670,4 +672,53 @@ discovery_fixture() {
     [ "$total" -eq 100 ]
     jq -e '.cursor!="" and (.incomplete|not) and (.findings|length)==1 and .findings[0].field=="discovery"
         and (.connections[-1].uuid==.findings[0].uuid) and (.connections[-1].token|length)==64' <<<"$page"
+}
+
+@test 'Office leaves new Wi-Fi automatic connection to Ubuntu until explicitly restricted' {
+    jq '.[1].interface=""' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    managed_network office
+    local id=33333333-3333-3333-3333-333333333333 token
+    jq --arg id "$id" '. + [.[0]+{uuid:$id,interface:"",name:"New Wi-Fi"}]' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    connections::list | jq -e '.findings==[] and (.connections[2].expected|has("autoconnect")|not)'
+    profile_controls::verify network | jq -e '.state=="active"'
+    profile_controls::apply network office
+    run ! grep -q '^nmcli ' "$CALLS"
+    profiles::_save "$(profiles::state | jq '.profiles.office.network.autoconnect=false')"
+    token=$(connections::list | jq -er --arg id "$id" '.connections[]|select(.uuid==$id and .review and .expected.autoconnect=="no")|.token')
+    connections::dispatch save "$id" "$token" restore keep keep
+    connections::list | jq -e --arg id "$id" 'all(.findings[]; .uuid!=$id)'
+    jq -e '.[2].autoconnect=="no" and .[0].autoconnect=="yes"' "$NET"
+}
+
+@test 'one network edit and one application never back up unrelated credentials' {
+    connections::set "$SECOND" autoconnect false
+    run ! grep -q 'NetworkManager/system-connections' "$CALLS"
+    profile_controls::apply network office
+    run ! grep -q 'NetworkManager/system-connections' "$CALLS"
+    run ! grep -q 'DO-NOT-EXPOSE' "$CORE_STATE/profiles/controls/network.json"
+}
+
+@test 'Ubuntu changes to unrestricted fields and harmless default comments stay quiet' {
+    jq '.[1].interface=""' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    managed_network office
+    local file="$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf"
+    printf '# Keep my comment\n' >>"$file"
+    jq 'del(.[1]) | .[0].autoconnect="no" | .[0].name="Renamed Wi-Fi"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    profile_controls::verify network | jq -e '.state=="active"'
+    connections::list | jq -e '.findings==[]'
+    profile_controls::apply network office
+    grep -qx '# Keep my comment' "$file"
+    run ! grep -qE '^(nmcli|reload|reconnect) ' "$CALLS"
+    jq -e 'length==1 and .[0].autoconnect=="no"' "$NET"
+}
+
+@test 'a broad restriction captures a newly affected connection before changing it' {
+    managed_network office
+    local id=33333333-3333-3333-3333-333333333333
+    jq --arg id "$id" '. + [.[0]+{uuid:$id,interface:"",name:"New Wi-Fi"}]' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    managed_network conference
+    jq -e '.[2].autoconnect=="no"' "$NET"
+    profile_controls::apply network office
+    jq -e '.[2].autoconnect=="yes"' "$NET"
+    grep -qx "nmcli connection modify uuid $id connection.autoconnect yes" "$CALLS"
 }
