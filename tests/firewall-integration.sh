@@ -323,6 +323,24 @@ firewall_test::isolated() {
         firewall_test::probe allowed octolan 4 192.168.77.2 192.168.77.1 9000
         firewall_test::assert_ready
         printf 'PASS: changed activation closes new TCP connections and preserves unrelated access\n'
+
+        FIREWALL_TEST_CASE='kernel deadline with no cleanup observer'
+        firewall_test::change access::dispatch allow office 443 tcp any any 1
+        deadline=$(profiles::get office firewall | jq -er '.rules[]|select(.port==443)|.expires_at')
+        firewall_test::probe allowed octolan 4 192.168.77.2 192.168.77.1 443
+        firewall_test::probe allowed octolan 6 fd42:77::2 fd42:77::1 443
+        local remaining
+        remaining=$((deadline - $(date +%s) + 1))
+        ((remaining > 0 && remaining <= 61)) || firewall_test::fail 'Unexpected one-minute deadline.'
+        sleep "$remaining"
+        # Prove new sessions are blocked before any userspace housekeeping.
+        firewall_test::probe blocked octolan 4 192.168.77.2 192.168.77.1 443
+        firewall_test::probe blocked octolan 6 fd42:77::2 fd42:77::1 443
+        firewall_test::change profiles::expire
+        profile_controls::snapshot firewall | jq -e '[.ipv4,.ipv6]|all(.[];contains("--datestop")|not)' >/dev/null
+        firewall_test::probe allowed octolan 4 192.168.77.2 192.168.77.1 9000
+        firewall_test::assert_ready
+        printf 'PASS: kernel expiry blocks fresh IPv4 and IPv6 connections before targeted cleanup\n'
     )
 
     FIREWALL_TEST_CASE='external disable with retained empty native chains'

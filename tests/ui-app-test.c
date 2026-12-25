@@ -602,8 +602,9 @@ static void test_profile_catalog_selection(void)
 static void test_recovery_activity(void)
 {
     GtkWidget *activity = gtk_widget_get_ancestor(GTK_WIDGET(test_app.history), ADW_TYPE_PREFERENCES_GROUP);
-    GtkWidget *restore = gtk_widget_get_ancestor(GTK_WIDGET(test_app.restore_rows[0]), GTK_TYPE_EXPANDER);
-    g_assert_true(gtk_widget_is_ancestor(GTK_WIDGET(test_app.monitor_counts), gtk_widget_get_parent(activity)));
+    GtkWidget *alerts = gtk_widget_get_next_sibling(activity);
+    GtkWidget *restore = gtk_widget_get_next_sibling(alerts);
+    g_assert_true(gtk_widget_is_ancestor(GTK_WIDGET(test_app.monitor_counts), alerts));
     g_assert_true(gtk_widget_get_next_sibling(test_app.unfinished) == activity);
     g_assert_true(GTK_IS_EXPANDER(restore));
     g_assert_false(gtk_expander_get_expanded(GTK_EXPANDER(restore)));

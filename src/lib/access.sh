@@ -316,23 +316,28 @@ access::_rollback() {
 # Edit one group only. Withdraw its old scope before adding a replacement.
 # A failed readback must never trigger a replay of a previous grant or draft.
 access::_edit_rules() {
-    local profile=$1 selected=$2 policy=$3 saved=$4 added=${5-} current remaining action group
+    local profile=$1 selected=$2 policy=$3 saved=$4 added=${5-} current remaining action group persistent=false
     remaining=$(jq -c --argjson old "${selected:-null}" --argjson new "${added:-null}" \
         '.rules=(.rules-($old.rules//[])+($new.rules//[]))' <<<"$policy") || return 1
     for action in delete add; do
         if [[ $action == delete ]]; then group=$selected; else group=$added; fi
         [[ -n $group ]] || continue
         if jq -e '.rules[0].expires_at==0' <<<"$group" >/dev/null; then
+            persistent=true
             profile_controls::_permanent_rules "$profile" "$group" "$action" || return 1
         else
             profile_firewall::temporary_apply "$group" "$action" || return 1
         fi
     done
     current=$(profile_controls::snapshot firewall) || return 5
+    if [[ $persistent == false ]] && ! jq -es '.[0].observed.config==.[1].config' <<<"$saved $current" >/dev/null; then
+        core::die 'UFW files changed during a temporary edit. Review the saved settings.'
+        return 5
+    fi
     if ! profile_controls::_firewall_verified "$remaining" 2>/dev/null; then
         # A permanent edit may cause a native reload. Never silently reopen
         # timers it removed, or accept the loss of the newly requested grant.
-        jq -es 'any(.[]; .rules[0].expires_at==0)' <<<"${selected:-null} ${added:-null}" >/dev/null || return 5
+        [[ $persistent == true ]] || return 5
         remaining=$(jq -ce --argjson new "${added:-null}" '(.rules|length) as $n |
             .rules|=map(select(.expires_at==0 or (. as $r|($new.rules//[])|index($r)!=null))) |
             select((.rules|length)<$n)' <<<"$remaining") || return 5

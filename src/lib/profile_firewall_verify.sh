@@ -316,6 +316,12 @@ profile_firewall::_native() {
                 ;;
         esac
     done <<<"$output"
+    # UFW's saved user files contain a filter table, without the live
+    # built-in policies and INPUT hooks. Parse their permissions identically.
+    if [[ $mode == saved ]]; then
+        ((filters == 1 && user && !user_hook && !input_hook)) && [[ -z $table ]]
+        return
+    fi
     if [[ $mode != reconcile ]] && ((!input || !forward || !outgoing)); then
         profile_firewall::_failure "IPv$family kernel defaults do not match DROP incoming/forwarded and ACCEPT outgoing."
         return 1
@@ -456,7 +462,7 @@ profile_firewall::temporary_apply() {
 }
 
 profile_firewall::verify() {
-    local config=$1 ipv4 ipv6 expected='' actual4 actual6 port protocol source interface expires now family network
+    local config=$1 ipv4 ipv6 expected='' actual4 actual6 port protocol source interface expires now family network file saved
     profile_firewall::_validate_config "$config" || {
         profile_firewall::_failure 'The selected firewall permission configuration is invalid.'
         return 1
@@ -483,4 +489,15 @@ profile_firewall::verify() {
         profile_firewall::_failure 'The running UFW permissions differ from the selected ports, sources, interfaces or deadlines.'
         return 1
     }
+    # A live-only change disappears on reload. Timers must never be saved.
+    if [[ -n ${2-} ]]; then
+        for family in 4 6; do
+            file=$2/user${family#4}.rules
+            if ! core::safe_file "$file" 1048576 || ! saved=$(profile_firewall::_native "$family" "$(<"$file")" 0 saved) ||
+                [[ $(sed -n "/^$family|.*|0$/p" <<<"$expected" | LC_ALL=C sort -u) != "$(sed '/^$/d' <<<"$saved" | LC_ALL=C sort -u)" ]]; then
+                profile_firewall::_failure "The saved IPv$family UFW permissions differ from the permanent policy or could not be verified."
+                return 1
+            fi
+        done
+    fi
 }

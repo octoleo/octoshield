@@ -927,3 +927,11 @@ mock_activation() {
     run grep -E '^(apply|preflight) ' "$CALLS"
     [ "$status" -eq 1 ]
 }
+
+@test 'timed-only edit cannot accept an unrelated change to saved UFW settings' {
+    local saved
+    saved=$(cat "$SAVED")
+    profile_controls::snapshot() { printf '{"config":"outside-change"}\n'; }
+    run ! access::_edit_rules home '' '{"rules":[]}' "$saved" '{"rules":[{"expires_at":3000}]}'
+    [ "$(cat "$SAVED")" = "$saved" ]
+}

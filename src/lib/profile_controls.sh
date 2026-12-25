@@ -1001,7 +1001,7 @@ profile_controls::expire() {
     # inert entries so cycles of short grants cannot exhaust the verifier.
     expired=$(jq -c --argjson now "$now" '.rules|=map(select(.expires_at>0 and .expires_at<=$now))' <<<"$policy") || return 1
     policy=$(jq -c --argjson expired "$expired" '.rules -= $expired.rules' <<<"$policy") || return 1
-    profile_firewall::verify "$policy" || return 1
+    profile_firewall::verify "$policy" "$PROFILE_ETC/ufw" || return 1
     checked=$(profile_controls::snapshot firewall) || return 1
     [[ $checked == "$current" ]] || {
         core::die 'Firewall policy changed during expiry verification; retrying on the next observation.'
@@ -1011,7 +1011,7 @@ profile_controls::expire() {
         profile_firewall::temporary_apply "$expired" delete || return 1
         current=$(profile_controls::snapshot firewall) || return 1
         [[ $(jq -r .config <<<"$current") == "$(jq -r .config <<<"$checked")" ]] || return 1
-        profile_firewall::verify "$policy" || return 1
+        profile_firewall::verify "$policy" "$PROFILE_ETC/ufw" || return 1
     fi
     profile_controls::_record_firewall "$saved" "$current" "$policy"
 }
@@ -1138,7 +1138,7 @@ profile_controls::_runtime_narrowed() {
         [[ $before == "$after" ]] || return 1
     done
     permanent=$(jq -c '.policy|.rules|=map(select(.expires_at==0))' <<<"$saved") || return 1
-    profile_firewall::verify "$permanent"
+    profile_firewall::verify "$permanent" "$PROFILE_ETC/ufw"
 }
 
 profile_controls::_firewall_verified() {
@@ -1155,7 +1155,7 @@ profile_controls::_firewall_verified() {
     }
     # "disabled (routed)" is a display of forwarding sysctls, not its DROP
     # policy. Prove both kernel families and their actual INPUT hooks instead.
-    profile_firewall::verify "$config"
+    profile_firewall::verify "$config" "$PROFILE_ETC/ufw"
 }
 
 # Live findings remain visible even when a previous operation failed. This is

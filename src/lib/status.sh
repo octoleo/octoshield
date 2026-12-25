@@ -131,7 +131,7 @@ status::monitor() {
         status::result inactive 'Security event monitoring is stopped; firewall and USB enforcement are independent.' | jq -c '.monitoring.running=false'
         return
     fi
-    status::_heartbeat | jq -c '.monitoring.running=true'
+    status::_heartbeat summary | jq -c '.monitoring.running=true'
 }
 
 status::_heartbeat() {
@@ -156,7 +156,10 @@ status::_heartbeat() {
     fi
     IFS= read -r line <"$file" || line=
     if [[ $line =~ ^v1\ [0-9]+-[0-9]+-[0-9]+\ [0-9]{1,20}\ [0-9]{1,20}\ [0-9]{1,20}$ ]]; then
-        if [[ ${1-} == counters ]]; then printf '%s\n' "$line"; return; fi
+        if [[ ${1-} == counters ]]; then
+            printf '%s\n' "$line"
+            return
+        fi
         local _version _instance firewall usb auth
         read -r _version _instance firewall usb auth <<<"$line"
         jq -cn --argjson checked "$modified" --arg firewall "$firewall" --arg usb "$usb" --arg auth "$auth" '
