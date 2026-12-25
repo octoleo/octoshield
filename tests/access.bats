@@ -137,6 +137,45 @@ setup() {
     [ "$status" -ne 0 ]
 }
 
+@test 'permanent writer keeps independent groups separate and chunks only at the UFW limit' {
+    source "$BATS_TEST_DIRNAME/../src/lib/profile_controls.sh"
+    ufw() { printf '%s\n' "$*" >>"$CALLS"; }
+    local count policy
+    for count in 1 2 15 16 32; do
+        policy=$(jq -cn --argjson count "$count" '{rules:[range($count;0;-1) |
+            {group:"g1-2-3",id:("r1-2-"+tostring),protocol:"udp",port:.,source:"any",interface:"any",expires_at:0}]}')
+        : >"$CALLS"
+        profile_controls::_permanent_rules office "$policy" add
+        [ "$(wc -l <"$CALLS")" -eq $(((count + 14) / 15)) ]
+        [ "$(awk '{print $10}' "$CALLS" | paste -sd,)" = "$(seq -s, 1 "$count")" ]
+    done
+    : >"$CALLS"
+    policy=$(jq -c '.rules |= (.[0:4] | .[0].group="g2-2-2" | .[1].expires_at=9999)' <<<"$policy")
+    profile_controls::_permanent_rules office "$policy"
+    [ "$(wc -l <"$CALLS")" -eq 2 ]
+    grep -Fx 'allow in proto udp from any to any port 29,30 comment OctoShield:office:g1-2-3' "$CALLS"
+    grep -Fx 'allow in proto udp from any to any port 32 comment OctoShield:office:g2-2-2' "$CALLS"
+}
+
+@test 'permanent web edits delete the verified native list or the legacy singles at the selected scope' {
+    source "$BATS_TEST_DIRNAME/../src/lib/profile_controls.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/profile_firewall_verify.sh"
+    ufw() { printf '%s\n' "$*" >>"$CALLS"; }
+    local group native saved
+    group=$(jq -cn '{rules:[443,80]|map({group:"g1-2-3",id:("r1-2-"+tostring),protocol:"tcp",port:.,
+        source:"2001:db8::/64",interface:"wlan0",expires_at:0})}')
+    native='-A ufw6-user-input -s 2001:db8::/64 -i wlan0 -p tcp -m multiport --dports 80,443 -j ACCEPT'
+    saved=$(jq -cn --arg native "$native" '{observed:{ipv6:$native}}')
+    profile_controls::_permanent_rules home "$group" delete "$saved"
+    [ "$(cat "$CALLS")" = '--force delete allow in on wlan0 proto tcp from 2001:db8::/64 to any port 80,443' ]
+    : >"$CALLS"
+    saved=$(jq -cn --arg other "${native/wlan0/eth0}" --arg a "${native/-m multiport --dports 80,443/--dport 80}" \
+        --arg b "${native/-m multiport --dports 80,443/--dport 443}" '{observed:{ipv6:([$other,$a,$b]|join("\n"))}}')
+    profile_controls::_permanent_rules home "$group" delete "$saved"
+    [ "$(awk '{print $NF}' "$CALLS" | paste -sd,)" = '80,443' ]
+    [ "$(wc -l <"$CALLS")" -eq 2 ]
+}
+
 @test 'web preset becomes one live group and its deadline begins after approval' {
     run access::dispatch allow home 80,443 tcp 192.168.1.0/24 wlan0 60
     [ "$status" -eq 0 ]

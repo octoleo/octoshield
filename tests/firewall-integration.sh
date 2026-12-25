@@ -48,6 +48,13 @@ firewall_test::web_scope() {
     done
 }
 
+# Expect one web rule alongside the independent TCP 9000 permission.
+firewall_test::web_rule() {
+    awk '/^-A ufw-user-input / {rules++; if (/ -m multiport --dports 80,443 /) web++}
+         END {exit !(rules == 2 && web == 1)}' ||
+        firewall_test::fail 'Expected a single native TCP 80,443 rule and the separate 9000 rule.'
+}
+
 firewall_test::assert_ready() {
     access::list office | jq --exit-status '.ready == true and .state == "active" and .assigned_profile == "office" and .recovery.last_result == "applied"' >/dev/null ||
         firewall_test::fail 'Access did not report the verified office profile ready.'
@@ -253,7 +260,7 @@ firewall_test::isolated() {
     access::list office | jq --exit-status '.recovery.can_restore' >/dev/null
     printf 'PASS: verified Office allows and revokes exact TCP 9003 source without an original restore point; cancellation and scope are enforced\n'
 
-    FIREWALL_TEST_CASE='permanent scoped web access, reload and grouped revocation'
+    FIREWALL_TEST_CASE='permanent scoped web access, reload, edit and grouped revocation'
     firewall_test::change access::dispatch allow office 9000 tcp 192.168.77.0/24 octolan0 0
     firewall_test::change access::dispatch allow office 80,443 tcp 192.168.77.0/24 octolan0 0
     firewall_test::assert_ready
@@ -263,7 +270,28 @@ firewall_test::isolated() {
     firewall_test::probe allowed octolan 4 192.168.77.2 192.168.77.1 9000
     ufw reload
     firewall_test::assert_ready
+    firewall_test::web_rule </etc/ufw/user.rules
+    iptables-save | firewall_test::web_rule
     firewall_test::web_scope allowed
+    firewall_test::change access::dispatch update office "$web_group" 443,9003 tcp 192.168.77.0/24 octolan0 keep
+    firewall_test::probe blocked octolan 4 192.168.77.2 192.168.77.1 80
+    firewall_test::probe allowed octolan 4 192.168.77.2 192.168.77.1 9003
+
+    # Recreate the previous release's two UFW rules for the same saved group.
+    ufw --force delete allow in on octolan0 proto tcp from 192.168.77.0/24 to any port 443,9003
+    local rule_id
+    for port in 443 9003; do
+        rule_id=$(profiles::get office firewall | jq -er --argjson port "$port" '.rules[] | select(.port==$port) | .id')
+        ufw allow in on octolan0 proto tcp from 192.168.77.0/24 to any port "$port" comment "OctoShield:office:$rule_id"
+    done
+    firewall_test::change profile_controls::_record_actual firewall
+    firewall_test::assert_ready
+    firewall_test::change access::dispatch update office "$web_group" 80,443 tcp 192.168.77.0/24 octolan0 keep
+    firewall_test::web_rule </etc/ufw/user.rules
+    iptables-save | firewall_test::web_rule
+    firewall_test::probe blocked octolan 4 192.168.77.2 192.168.77.1 9003
+    firewall_test::probe allowed octolan 4 192.168.77.2 192.168.77.1 80
+
     # Save an unrelated draft while the group is live. Revocation must
     # withdraw both selected ports without activating even one pending rule.
     local draft_id

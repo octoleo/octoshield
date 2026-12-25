@@ -73,6 +73,40 @@ fixture_config() {
     [ "$status" -ne 0 ]
 }
 
+@test 'native multiport rules verify exact live and persisted ports for both families' {
+    local policy
+    core::safe_file() { [[ -f $1 && ! -L $1 ]]; }
+    policy=$(fixture_config | jq -c '.rules += [(.rules[0] | .port=80 | .id="r1-1-2")] | .rules[].group="g1-1-1"')
+    TEST_IPV4_RULES='-A ufw-user-input -p tcp -m multiport --dports 80,443 -j ACCEPT'
+    TEST_IPV6_RULES=${TEST_IPV4_RULES/ufw-/ufw6-}
+    printf '*filter\n:ufw-user-input - [0:0]\n%s\nCOMMIT\n' "$TEST_IPV4_RULES" >"$BATS_TEST_TMPDIR/user.rules"
+    printf '*filter\n:ufw6-user-input - [0:0]\n%s\nCOMMIT\n' "$TEST_IPV6_RULES" >"$BATS_TEST_TMPDIR/user6.rules"
+    profile_firewall::verify "$policy" "$BATS_TEST_TMPDIR"
+    sed -i 's/80,443/80,443,8443/' "$BATS_TEST_TMPDIR/user6.rules"
+    run ! profile_firewall::verify "$policy" "$BATS_TEST_TMPDIR"
+    [[ $output == *'saved IPv6'* ]]
+    TEST_IPV4_RULES=${TEST_IPV4_RULES/80,443/80,8443}
+    run ! profile_firewall::verify "$policy"
+    TEST_IPV4_RULES=''
+    TEST_IPV6_RULES='-A ufw6-user-input -s 2001:db8::/64 -i wlan0 -p udp -m multiport --dports 80,443 -j ACCEPT'
+    policy=$(jq -c '.rules[] |= (.source="2001:db8::/64"|.interface="wlan0"|.protocol="udp")' <<<"$policy")
+    profile_firewall::verify "$policy"
+    TEST_IPV6_RULES=${TEST_IPV6_RULES/wlan0/eth0}
+    run ! profile_firewall::verify "$policy"
+}
+
+@test 'native port lists require a permanent, bounded multiport destination match' {
+    local match
+    for match in '--dports 80,443' '-m udp --dports 80,443' '-m multiport --dport 80' \
+        '-m multiport --dports 80,80' '-m multiport --dports 80,' '-m multiport --dports 80,65536' \
+        '-m multiport --dports 80,443:445' '-m multiport --dports 80,443 -m time --datestop 2030-01-01T00:00:00' \
+        "-m multiport --dports $(seq -s, 1 16)"; do
+        run ! profile_firewall::_rule 4 "-A ufw-user-input -p udp $match -j ACCEPT"
+    done
+    run profile_firewall::_rule 4 "-A ufw-user-input -p udp -m multiport --dports $(seq -s, 1 15) -j ACCEPT"
+    [ "$status" -eq 0 ] && [ "${#lines[@]}" -eq 15 ]
+}
+
 @test 'source and interface scopes must match instead of merely counting rules' {
     TEST_IPV4_RULES='-A ufw-user-input -s 192.168.4.0/24 -i wlan0 -p tcp -m tcp --dport 443 -j ACCEPT'
     run profile_firewall::verify "$(fixture_config 192.168.4.99/24 wlan0)"
