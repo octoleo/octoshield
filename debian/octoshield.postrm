@@ -14,9 +14,14 @@ fi
 if [ -z "${DPKG_ROOT:-}" ] && command -v systemctl >/dev/null 2>&1; then
     case "$1" in
         purge)
-            systemctl disable octoshield-status.service >/dev/null 2>&1 || true
-            systemctl disable octoshield-monitor.service >/dev/null 2>&1 || true
-            systemctl --global disable octoshield-notify.service >/dev/null 2>&1 || true
+            for unit in system/octoshield-status.service system/octoshield-monitor.service user/octoshield-notify.service; do
+                path=/etc/systemd/$unit
+                if [ -e "$path" ] || [ -L "$path" ] || [ -e "$path.d" ] || [ -L "$path.d" ]; then continue; fi
+                case "$unit" in
+                    user/*) systemctl --global disable "${unit#*/}" >/dev/null 2>&1 || true ;;
+                    system/*) systemctl disable "${unit#*/}" >/dev/null 2>&1 || true ;;
+                esac
+            done
             ;;
     esac
     case "$1" in

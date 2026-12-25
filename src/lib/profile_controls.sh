@@ -890,7 +890,7 @@ profile_controls::restore() {
     return "$result"
 }
 profile_controls::verify() {
-    local control=$1 profile saved current expected desired state summary document config result disabled=false
+    local control=$1 profile saved current expected desired state summary document config disabled=false
     profiles::valid_control "$control" || return 1
     document=$(profiles::state) || return 1
     profile=$(jq -er --arg c "$control" '.active[$c]' <<<"$document") || return 1
@@ -898,11 +898,7 @@ profile_controls::verify() {
         profile_controls::firewall_observe "$profile"
         return
     fi
-    result=$(jq -r --arg c "$control" '.results[$c].status//"unmanaged"' <<<"$document") || return 1
-    if [[ $result == failed || $result == applying ]]; then
-        state=partial
-        summary='The previous profile change did not complete. Inspect and restore or retry.'
-    elif [[ $profile == unmanaged ]]; then
+    if [[ $profile == unmanaged ]]; then
         state=unknown
         summary='No profile controls this area; inspect its native state.'
     elif ! saved=$(profile_controls::_read "$control") || ! current=$(profile_controls::snapshot "$control"); then

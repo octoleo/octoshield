@@ -285,7 +285,7 @@ api::operation() {
 
 # Called only after validation in the privileged helper or the root CLI.
 api::change() {
-    local frontend=$1 result=0 label
+    local frontend=$1 result=0 label PROFILE_SAVE_SCOPE=full
     shift
     label=$*
     if [[ $frontend == gui ]]; then label="GUI $label"; fi
@@ -302,9 +302,14 @@ api::change() {
             connections:* | office:network | apply:network) scope=network ;;
             office:service | apply:services) scope=services ;;
             monitor:* | apply:monitor) scope=monitor ;;
+            profile:apply) scope=${4:-full} ;;
+            profile:restore) scope=${3:-full} ;;
+            profile:save) scope=$PROFILE_SAVE_SCOPE ;;
+            profile:create | profile:delete) scope=profiles ;;
         esac
-        if [[ $1 == profile && ($2 == apply || $2 == restore) ]]; then
+        if [[ $1 == profile && ($scope == usb || ($scope == full && ($2 == apply || $2 == restore))) ]]; then
             core::refresh_status usb >/dev/null 2>&1 || core::log 'USB inspection unavailable.'
+            [[ $scope != usb ]] || scope=profiles
         fi
         core::refresh_status "$scope" >/dev/null 2>&1 || core::log 'Status refresh failed. The background observer will retry.'
     fi

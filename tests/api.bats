@@ -140,6 +140,8 @@ setup() {
 }
 
 @test 'profile reads do not begin transactions while changes do' {
+    status::refresh() { :; }
+    core::refresh_status() { printf "refresh %s\n" "$1" >>"$TEST_CALLS"; }
     profiles::dispatch() { printf '%s\n' "$*"; }
     run api::main profile list
     [ "$status" -eq 0 ]
@@ -147,6 +149,7 @@ setup() {
     run api::main profile apply office firewall
     [ "$status" -eq 0 ]
     grep -Fx 'begin GUI profile apply office firewall' "$TEST_CALLS"
+    [ "$(grep "^refresh " "$TEST_CALLS")" = "refresh firewall" ]
     grep -Fx 'record COMPLETE' "$TEST_CALLS"
 }
 

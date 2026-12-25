@@ -323,7 +323,22 @@ done
 equal "$(readlink "$local_unit")" /dev/null 'preserve the observer mask'
 equal "$(readlink "$local_hook")" /usr/local/lib/octoshield/src/nm-dispatcher.sh 'preserve the standalone hook'
 equal "$(cat "$launcher")" 'custom launcher' 'preserve the standalone launcher'
-rm "$local_unit" "$local_hook" "$launcher"
+local_monitor=$fixture/etc/systemd/system/octoshield-monitor.service
+local_user=$fixture/etc/systemd/user
+mkdir -p "$local_user/octoshield-usb-agent.service.d"
+printf 'custom collector\n' >"$local_monitor"
+ln -s /usr/local/lib/octoshield/systemd/octoshield-notify.service "$local_user/octoshield-notify.service"
+lifecycle prerm remove
+equal "$(cat "$PACKAGE_TEST_LOG")" '' 'removal must not control local units, masks or drop-ins'
+[[ -e $maintenance ]] || fail 'unit overrides must not bypass the removal lock'
+lifecycle postrm remove
+lifecycle postrm purge
+equal "$(cat "$PACKAGE_TEST_LOG")" 'systemctl daemon-reload' 'purge must preserve local unit enablement'
+rm "$local_monitor"
+lifecycle postrm purge
+equal "$(cat "$PACKAGE_TEST_LOG")" $'systemctl disable octoshield-monitor.service\nsystemctl daemon-reload' 'overrides protect only their own unit'
+rm "$local_unit" "$local_hook" "$launcher" "$local_user/octoshield-notify.service"
+rmdir "$local_user/octoshield-usb-agent.service.d"
 
 observer_state disabled inactive
 lifecycle postinst configure

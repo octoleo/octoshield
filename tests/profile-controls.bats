@@ -219,6 +219,9 @@ setup() {
     profiles::_result services applied verified conference
     result=$(profile_controls::verify services)
     jq -e '.state=="active" and .disabled_by_profile and (.summary|contains("stopped"))' <<<"$result"
+    profiles::_result services failed "Earlier switch interrupted."
+    profile_controls::verify services | jq -e '.state=="active" and .disabled_by_profile'
+    profiles::state | jq -e '.results.services.status=="failed"'
     printf '{"cups.service":{"enabled":"enabled","active":"active"}}' >"$UNITS"
     result=$(profile_controls::verify services)
     jq -e '.state=="partial" and (.disabled_by_profile|not)' <<<"$result"
