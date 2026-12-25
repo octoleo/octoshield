@@ -158,7 +158,6 @@ struct Operation {
     gboolean session_operation;
     gboolean changes;
     gboolean background;
-    gchar *failure_reason;
     gboolean revoked;
     gboolean firewall_change;
     gboolean connection_change;
@@ -227,8 +226,6 @@ struct App {
     gchar *result_title;
     gchar *result_summary;
     gchar *diagnostic;
-    gboolean result_failed;
-    const char *result_heading;
     GPtrArray *operation_widgets;
     AdwMessageDialog *confirmation;
     AdwMessageDialog *preview;
@@ -653,7 +650,8 @@ static void close_answers(Operation *operation)
 
 static void operation_present_details(Operation *operation)
 {
-    if (!operation->automatic) return;
+    /* A background retry must not dismiss or replace the original failure. */
+    if (!operation->automatic || operation->app->result_window || operation->app->result_summary) return;
     operation->automatic = FALSE;
     App *app = operation->app;
     clear_activity(app);
@@ -806,8 +804,6 @@ static void handle_line(Reader *reader)
         }
         break;
     case OCTOSHIELD_EVENT_LOG:
-        if (operation->failure_reason == NULL && g_strcmp0(event.code, "error") == 0 && *event.text)
-            operation->failure_reason = g_utf8_substring(event.text, 0, MIN(360, g_utf8_strlen(event.text, -1)));
         if (operation->profile_save && g_strcmp0(event.code, "profile_saved") == 0)
             operation->preferences_saved = TRUE;
         /* Keep private profile records out of the operation log. */
@@ -942,7 +938,6 @@ static void release_operation(Operation *operation)
     octoshield_event_clear(&operation->deferred);
     g_free(operation->answer);
     g_free(operation->profile_target);
-    g_free(operation->failure_reason);
     g_free(operation->title);
     g_free(operation);
     update_actions(app);
@@ -951,40 +946,43 @@ static void release_operation(Operation *operation)
 static void remember_result(Operation *op, gboolean success, int outcome)
 {
     App *app = op->app;
-    if (op->automatic || outcome == 3) return;
-    app->result_title = g_strdup(op->title);
-    app->result_failed = !success;
-    app->diagnostic = diagnostic_report(op, outcome);
+    /* A page already displays the outcome of a structured inspection or refresh. */
+    if (op->automatic || outcome == 3 || (success && (op->data_output || op->status_refresh))) return;
+    const char *title = op->title;
     if (!success) {
         gboolean untouched = outcome == 6 || (!op->protocol_failed && op->done_seen &&
             !op->reported_success && op->change_started_known && !op->change_started);
-        const char *reason = op->failure_reason ? op->failure_reason :
-            op->protocol_failed ? "The helper response was invalid." :
-            !op->done_seen ? "The helper stopped before returning a result." :
-            op->data_output && !op->data_seen && op->reported_success ? "The returned information could not be verified." :
-            outcome == 5 ? "The observed settings did not confirm the requested change." :
-            "The requested operation could not finish.";
-        const char *effect = op->preferences_saved ? "The profile was saved. Live changes did not finish or could not be verified." :
-            untouched ? "No protection changes started." :
-            !op->changes ? "This inspection did not verify current protection." :
-            outcome == 4 ? "Earlier steps may still be active." : "Some settings may have changed.";
-        const char *next = op->firewall_change || op->inspection == ACCESS_INSPECTION ? "Refresh Firewall and review the live rules." :
-            op->connection_change || op->inspection == CONNECTIONS_INSPECTION ? "Refresh Connections and check the saved and active settings." :
-            op->profile_target != NULL ? "Choose the profile again and inspect its saved settings." :
-            !op->changes ? "Refresh this view and retry the inspection." :
-            untouched ? "Check the details here before retrying." :
-            "Check the last change in Activity before retrying.";
-        const char *warning = op->access_withdrawal && !op->failure_reason ? "Closure unconfirmed. " : "";
-        app->result_summary = g_strdup_printf("%s%s\n\n%s %s", warning, reason, effect, next);
+        /* Helper text can contain private identifiers. Keep it in the collapsed log. */
+        title = op->status_refresh ? "Unable to refresh protections" :
+                op->privacy_save ? "Unable to update connection" :
+                op->inspection == CONNECTIONS_INSPECTION ? "Unable to check connections" :
+                op->inspection == ACCESS_INSPECTION ? "Unable to check firewall" :
+                op->inspection == RELEASE_INSPECTION ? "Unable to check for updates" :
+                outcome == 4 ? "Operation incomplete" :
+                outcome == 5 ? "Change unverified" :
+                untouched ? "No changes applied" :
+                op->changes ? "Unable to apply change" : "Unable to complete check";
+        const char *effect = op->preferences_saved ? "Profile saved. Live changes could not be verified." :
+            op->access_withdrawal ? "Closure unconfirmed." :
+            !op->changes ? "The current settings could not be verified." :
+            untouched ? "No protection changes were started." : "Earlier confirmed changes may still be in effect.";
+        const char *next = op->firewall_change || op->inspection == ACCESS_INSPECTION ? "Refresh Firewall to check the rules." :
+            op->connection_change || op->inspection == CONNECTIONS_INSPECTION ? "Refresh Connections to check the saved settings." :
+            op->profile_target ? "Open the profile again to check its settings." :
+            !op->changes || untouched ? "Try again or review the details below." :
+            "Check Activity before trying again.";
+        app->result_summary = g_strdup_printf("%s %s", effect, next);
+        append_log(app, app->result_summary);
     }
+    app->result_title = g_strdup(title);
+    app->diagnostic = diagnostic_report(op, outcome);
     if (app->activity_button != NULL) {
         gtk_widget_set_visible(app->activity_button, TRUE);
         gtk_widget_set_tooltip_text(app->activity_button, success ? "View latest result" : "Review unsuccessful operation");
         if (success) gtk_widget_remove_css_class(app->activity_button, "warning");
         else gtk_widget_add_css_class(app->activity_button, "warning");
     }
-    /* Structured inspections already have a destination on their page. */
-    if (!op->background && (!success || (!op->changes && op->data_output == NULL)))
+    if (!op->background && (!success || !op->changes))
         result_clicked(NULL, app);
 }
 
@@ -1018,28 +1016,28 @@ static void operation_maybe_finish(Operation *operation)
     gboolean changed_connection = operation->connection_change;
     if (success && operation->privacy_save) privacy_clear_draft(app);
     gboolean changed_container = operation->container_change;
-    if (!success) {
-        app->private_refresh = 0;
-        if (operation->inspection == ACCESS_INSPECTION) access_invalidate(app, "Could not check the firewall. Refresh to retry.");
-        if (operation->inspection == CONNECTIONS_INSPECTION) gtk_label_set_text(app->privacy_summary, "Connection inspection failed. Read the operation details and refresh to retry.");
-        if (operation->inspection == DIAGNOSTICS_INSPECTION) gtk_label_set_text(app->diagnostics_summary, "Inspection failed. Read the operation details; no conclusion was established.");
-    }
     if (success && operation->data_output != NULL && !operation->data_truncated)
         handle_data_log(app, operation->data_output->str);
     if (success && operation->data_output != NULL && !operation->data_seen) {
         append_log(app, "The structured result could not be displayed safely. The textual operation details remain available; no previous view has been treated as a new result.");
         success = FALSE;
-        app->private_refresh = 0;
     }
-    if (!success && operation->inspection == RELEASE_INSPECTION)
-        release_reset(app, "Unable to check releases. Check your connection and try again.");
     if (!success) {
+        app->private_refresh = 0;
+        if (operation->inspection == ACCESS_INSPECTION)
+            access_invalidate(app, "Unable to verify firewall rules. Refresh to retry.");
+        if (operation->inspection == CONNECTIONS_INSPECTION)
+            gtk_label_set_text(app->privacy_summary, "Unable to verify connections. Refresh to retry.");
+        if (operation->inspection == DIAGNOSTICS_INSPECTION)
+            gtk_label_set_text(app->diagnostics_summary, "Unable to verify. Refresh to retry.");
+        if (operation->inspection == RELEASE_INSPECTION)
+            release_reset(app, "Unable to check for updates.");
         if (operation->inspection == ACTIVITY_INSPECTION)
             gtk_label_set_text(app->history_note, "Could not verify private records. Refresh to try again.");
         if (operation->inspection == USB_SAVED_INSPECTION)
             gtk_label_set_text(app->usb_saved_summary, "Remembered approvals could not be verified. Refresh to try again.");
         app->private_refresh_manual = 0;
-        if (operation->inspection != RELEASE_INSPECTION) operation_present_details(operation);
+        operation_present_details(operation);
     } else {
         /* A successful exit alone is not a valid inspection: data_seen above
          * is set only after structured result validation and rendering. */
@@ -1057,43 +1055,8 @@ static void operation_maybe_finish(Operation *operation)
     close_answers(operation);
     if (!operation->done_seen)
         append_log(app, "No valid completion result was received. Authentication may have been cancelled, or the helper may have failed. Review the details before retrying.");
-    if (success) {
-        if (!operation->automatic) {
-            app->result_heading = "Operation completed";
-            append_log(app, "Operation completed successfully.");
-            if (operation->changes) {
-                if (operation->profile_create) toast(app, "Profile created");
-                else if (operation->profile_save) toast(app, "Profile saved");
-                else if (operation->privacy_save) toast(app, "Connection settings saved");
-                else toast(app, "Change completed");
-            }
-        }
-    } else {
-        if (outcome == 3) {
-            app->result_heading = "Review declined";
-            append_log(app, "The proposed step was not applied.");
-        } else if (outcome == 4) {
-            app->result_heading = "Operation incomplete";
-            append_log(app, "Earlier steps may still be in effect. Review their results before retrying or restoring.");
-        } else if (outcome == 5) {
-            app->result_heading = "Change unverified";
-            append_log(app, "Check the current settings and recovery record before retrying.");
-        } else if (outcome == 6) {
-            app->result_heading = "Operation failed before changes";
-            append_log(app, "No protection changes were started. Review the details above before retrying.");
-        } else if (operation->done_seen && !operation->reported_success &&
-            !operation->protocol_failed && operation->change_started_known &&
-            !operation->change_started) {
-            app->result_heading = "Operation did not start — review the details";
-            append_log(app, "No protection changes were started. Review the details above before retrying.");
-        } else {
-            app->result_heading = "Operation declined or failed — review the details";
-            append_log(app, "Operation declined or failed. Earlier confirmed changes may still be in effect. Check Activity before retrying.");
-        }
-        if (outcome == 3) toast(app, "Review declined");
-        else if (operation->background) toast(app, "Inspection failed. Review the latest result.");
-    }
-    if (!success && outcome != 3 && changed_firewall) access_retain_failure(app);
+    if (success && !operation->automatic) append_log(app, "Operation completed successfully.");
+    if (outcome == 3) toast(app, "Review declined");
     g_autofree gchar *created = NULL;
     const char *leave = NULL;
     if (operation->profile_target != NULL && operation->editor_revision == app->editor_revision) {
@@ -1110,6 +1073,7 @@ static void operation_maybe_finish(Operation *operation)
     }
     gboolean reload_usb = operation->changes || operation->status_refresh;
     remember_result(operation, success, outcome);
+    if (!success && outcome != 3 && changed_firewall) access_retain_failure(app);
     release_operation(operation);
     refresh_status(app);
     if (reload_usb) request_usb_saved(app);
@@ -1132,7 +1096,7 @@ static void operation_maybe_finish(Operation *operation)
         app->connections_checked_at = 0;
         app->private_refresh |= CONNECTIONS_INSPECTION;
         if (!success && outcome != 3)
-            gtk_label_set_text(app->privacy_summary, "The change did not complete. Refreshing actual saved and active settings; the operation details explain the failure.");
+            gtk_label_set_text(app->privacy_summary, "Change incomplete. Refreshing connections…");
     }
     if (changed_container && success) {
         gtk_label_set_text(app->diagnostics_summary, "The reviewed host ports are now bound to localhost. Keep the generated override in future deployments. See Applied configuration below. Custom routes and firewall paths remain unverified.");
@@ -1302,7 +1266,7 @@ static void launch_request(Request *request)
         if (request->impact != NULL) append_log(app, request->impact);
         if (!request->changes) append_log(app, "Read-only inspection.");
     }
-    if (!operation->automatic || operation->status_refresh)
+    if (!operation->automatic)
         app->progress_timer = g_timeout_add(140, show_progress, app);
     update_actions(app);
     if (session_operation) {
@@ -2007,8 +1971,8 @@ static void fixed_action_clicked(GtkButton *button, gpointer data)
     const Action *action = g_object_get_data(G_OBJECT(button), "fixed-action");
     gboolean release = g_str_equal(action->id, "update-check");
     if (release) release_reset(app, "Checking official releases…");
-    start_action_full(app, action->title, action->impact, action->privileged, action->changes,
-                      g_strv_length((GStrv)action->args), action->args, release);
+    start_action(app, action->title, action->impact, action->privileged, action->changes,
+                 g_strv_length((GStrv)action->args), action->args);
     if (release && !app->operation)
         release_reset(app, "Could not start the release check. Please retry.");
 }
@@ -2470,7 +2434,7 @@ static void open_profile_editor(App *app, const char *id)
         adw_preferences_row_get_title(ADW_PREFERENCES_ROW(card)) : id);
     show_editor(app, TRUE);
     const char *args[] = {"profile", "show", id};
-    start_action_full(app, "Inspect profile configuration", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, TRUE);
+    start_action(app, "Inspect profile configuration", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args);
 }
 
 static GtkWidget *profile_selector(App *app)
@@ -3336,7 +3300,7 @@ static void refresh_clicked(GtkButton *button, gpointer data)
         inspect_diagnostics(app, app->diagnostics_topic, 0, *app->diagnostics_target ? app->diagnostics_target : NULL);
     } else {
         const char *args[] = {"inspect"};
-        start_action_full(app, "Check protections", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args, TRUE);
+        start_action(app, "Check protections", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args);
     }
 }
 
@@ -4246,7 +4210,7 @@ static void inspect_diagnostics(App *app, const char *topic, guint offset, const
     gtk_label_set_text(app->diagnostics_title, "Checking current evidence…");
     gtk_label_set_text(app->diagnostics_summary, "");
     clear_list(app->diagnostics_findings);
-    start_action_full(app, "Review protection details", NULL, TRUE, FALSE, *app->diagnostics_target ? 5 : offset ? 4 : 3, args, TRUE);
+    start_action(app, "Review protection details", NULL, TRUE, FALSE, *app->diagnostics_target ? 5 : offset ? 4 : 3, args);
 }
 
 static void service_recheck_clicked(GtkButton *button, gpointer data)
@@ -5310,7 +5274,7 @@ static void build_updates(App *app)
     gtk_box_append(GTK_BOX(box), app->update_check);
     app->update_link = GTK_LINK_BUTTON(gtk_link_button_new(""));
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->update_link));
-    release_reset(app, "Check the official GitHub release when you choose. Open a downloaded Debian package with Ubuntu’s installer.");
+    release_reset(app, "Check GitHub for a newer release.");
 }
 
 static void build_monitoring(App *app)
@@ -5323,11 +5287,11 @@ static void build_monitoring(App *app)
     GtkWidget *inspect = action_row(app, "monitor-status", "Inspect", "dialog-information-symbolic");
     app->monitor_inspect = adw_action_row_get_activatable_widget(ADW_ACTION_ROW(inspect));
     group_add(group, inspect);
-    group = group_new(page, "Alerts since the collector started", "Repeated firewall blocks, authentication failures and USBGuard denials can trigger alerts. These counts do not establish a compromise.");
+    group = group_new(page, "Alerts since the collector started", "Event counts alone do not show a breach.");
     app->monitor_counts = GTK_LABEL(text_label("", NULL));
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->monitor_counts));
     group_add(group, action_row(app, "monitor-logs", "View", "text-x-generic-symbolic"));
-    group = group_new(page, "Your desktop notifications", "GNOME notification settings and Do Not Disturb can affect delivery. Device approval prompts are separate.");
+    group = group_new(page, "Your desktop notifications", "Device approval prompts are separate.");
     app->notify_toggle = action_button(app, "notify-enable", "Enable…");
     app->notify_state = ADW_ACTION_ROW(control_row("Desktop alerts", NULL, app->notify_toggle));
     group_add(group, GTK_WIDGET(app->notify_state));
@@ -5369,8 +5333,8 @@ static gboolean show_activity(App *app, JsonObject *root)
         gtk_list_box_append(app->history, control_row(title, summary, open));
     }
     gtk_label_set_text(app->history_note, boolean_member(root, "incomplete") ?
-        "Some records are older than the latest 50 or could not be verified. Only verified records appear here." :
-        json_array_get_length(records) ? "Newest first. Records show what happened. Original settings are restored separately." :
+        "Showing up to 50 verified records." :
+        json_array_get_length(records) ? "Newest first." :
         "No system changes have been recorded.");
     return TRUE;
 }
@@ -5392,7 +5356,7 @@ static void build_recovery(App *app)
     gtk_box_append(GTK_BOX(page), restore_options);
     GtkWidget *options = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_expander_set_child(GTK_EXPANDER(restore_options), options);
-    group = group_new(options, "", "Review the settings saved before OctoShield took control.");
+    group = group_new(options, "", "Review saved settings before restoring.");
     for (guint i = 0; i < G_N_ELEMENTS(main_checks); i++) {
         const char *key = main_checks[i].key;
         GtkWidget *review = managed_button(app, "Review", G_CALLBACK(review_status_clicked));
@@ -5411,7 +5375,7 @@ static void build_recovery(App *app)
     gtk_widget_set_visible(app->repair_group, FALSE);
     gtk_widget_set_visible(app->repair_action, FALSE);
 
-    group = group_new(page, "Recovery information", "Desktop preferences have their own private restore action in Settings.");
+    group = group_new(page, "Recovery information", "Restore desktop preferences in Settings.");
     group_add(group, action_row(app, "status", "Inspect", "dialog-information-symbolic"));
     group_add(group, action_row(app, "recovery", "Read", "help-browser-symbolic"));
     group = group_new(options, "Restore all managed protections", "This can reduce protection. If a step fails, earlier changes may remain in effect.");
@@ -5622,7 +5586,7 @@ static void result_clicked(GtkButton *button, gpointer data)
     gtk_window_set_destroy_with_parent(window, TRUE);
     gtk_window_set_modal(window, TRUE);
     gtk_window_set_title(window, app->result_title);
-    gtk_window_set_default_size(window, 570, app->result_failed ? 350 : 410);
+    gtk_window_set_default_size(window, 520, app->result_summary ? 250 : 410);
     gtk_widget_add_css_class(GTK_WIDGET(window), "shield-dialog");
     GtkWidget *layout = adw_toolbar_view_new();
     GtkWidget *bar = adw_header_bar_new();
@@ -5639,9 +5603,7 @@ static void result_clicked(GtkButton *button, gpointer data)
     gtk_text_buffer_get_bounds(app->log, &start, &end);
     g_autofree gchar *text = gtk_text_buffer_get_text(app->log, &start, &end, FALSE);
     GtkWidget *details = plain_text_scroller(text);
-    if (app->result_failed) {
-        GtkWidget *heading = text_label(app->result_heading, "title-3");
-        gtk_box_append(GTK_BOX(body), heading);
+    if (app->result_summary) {
         gtk_box_append(GTK_BOX(body), text_label(app->result_summary, NULL));
         GtkWidget *expander = gtk_expander_new("Technical details");
         gtk_expander_set_child(GTK_EXPANDER(expander), details);
@@ -5652,11 +5614,18 @@ static void result_clicked(GtkButton *button, gpointer data)
     }
     GtkWidget *copy = clicked_button("Copy diagnostic report", G_CALLBACK(copy_clicked), app);
     gtk_widget_set_tooltip_text(copy, "Only versions, operation category, outcome and exit code are copied");
+    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *close = gtk_button_new_with_label("Close");
+    g_signal_connect_swapped(close, "clicked", G_CALLBACK(close_result), app);
+    gtk_widget_set_hexpand(copy, TRUE);
     gtk_widget_set_halign(copy, GTK_ALIGN_START);
-    gtk_box_append(GTK_BOX(body), copy);
+    gtk_box_append(GTK_BOX(buttons), copy);
+    gtk_box_append(GTK_BOX(buttons), close);
+    gtk_box_append(GTK_BOX(body), buttons);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), body);
     adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(layout), scroll);
     adw_window_set_content(ADW_WINDOW(window), layout);
+    gtk_window_set_default_widget(window, close);
     gtk_window_present(window);
 }
 
@@ -5674,18 +5643,16 @@ static void clear_activity(App *app)
     close_result(app);
     if (app->activity_button != NULL) gtk_widget_set_visible(app->activity_button, FALSE);
     if (app->log != NULL) gtk_text_buffer_set_text(app->log, "", 0);
-    app->result_heading = NULL;
     g_clear_pointer(&app->result_title, g_free);
     g_clear_pointer(&app->result_summary, g_free);
     g_clear_pointer(&app->diagnostic, g_free);
-    app->result_failed = FALSE;
 }
 
 static gboolean show_progress(gpointer data)
 {
     App *app = data;
     Operation *op = app->operation;
-    if (!op || op->revoked || (op->automatic && !op->status_refresh) || op->waiting_confirmation || app->shutting_down) {
+    if (!op || op->revoked || op->automatic || op->waiting_confirmation || app->shutting_down) {
         app->progress_timer = 0;
         return G_SOURCE_REMOVE;
     }

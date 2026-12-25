@@ -124,8 +124,10 @@ static int refresh_session_fixture(gboolean privacy)
         gint64 id = json_object_get_int_member(request, "id");
         JsonArray *args = array_member(request, "args");
         if (args != NULL && json_array_get_length(args) == 1 && g_str_equal(json_array_get_string_element(args, 0), "inspect")) {
-            printf("{\"type\":\"done\",\"request\":%" G_GINT64_FORMAT ",\"success\":true,\"change_started\":false}\n", id);
-            printf("{\"type\":\"finished\",\"request\":%" G_GINT64_FORMAT ",\"exit_code\":0}\n", id);
+            gboolean success = id == 1;
+            if (!success) fixture_text_event("log", id, "Inspection failed on private-network");
+            printf("{\"type\":\"done\",\"request\":%" G_GINT64_FORMAT ",\"success\":%s,\"change_started\":false}\n", id, success ? "true" : "false");
+            printf("{\"type\":\"finished\",\"request\":%" G_GINT64_FORMAT ",\"exit_code\":%d}\n", id, success ? 0 : 1);
             fflush(stdout);
             continue;
         }
@@ -1061,7 +1063,8 @@ static void test_exit_mismatch(void)
     launch_fixture("bad-exit");
     drain_operation(FALSE);
     g_autofree gchar *text = log_text();
-    g_assert_nonnull(strstr(text, "Operation declined or failed."));
+    g_assert_nonnull(test_app.result_window);
+    g_assert_nonnull(strstr(test_app.result_summary, "could not be verified"));
     g_assert_null(strstr(text, "Operation completed successfully."));
 }
 
@@ -1095,8 +1098,7 @@ static void test_failure_change_state(void)
             g_assert_null(strstr(test_app.result_summary, "Recovery"));
             g_assert_nonnull(strstr(text, "No protection changes were started."));
             g_assert_null(strstr(text, "Earlier confirmed changes may still be in effect"));
-            g_assert_cmpstr(test_app.result_heading, ==,
-                            "Operation did not start — review the details");
+            g_assert_cmpstr(test_app.result_title, ==, "No changes applied");
         } else {
             g_assert_null(strstr(text, "No protection changes were started."));
             g_assert_nonnull(strstr(text, "Earlier confirmed changes may still be in effect"));
@@ -1107,15 +1109,16 @@ static void test_failure_change_state(void)
 static void test_operation_outcomes(void)
 {
     const struct { const gchar *fixture; const gchar *summary; } cases[] = {
-        {"failure-declined", "Review declined"},
+        {"failure-declined", NULL},
         {"failure-partial", "Operation incomplete"},
         {"failure-unverified", "Change unverified"},
-        {"failure-no-change", "Operation failed before changes"}
+        {"failure-no-change", "No changes applied"}
     };
     for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
         launch_fixture(cases[i].fixture);
         drain_operation(FALSE);
-        g_assert_cmpstr(test_app.result_heading, ==, cases[i].summary);
+        g_assert_cmpstr(test_app.result_title, ==, cases[i].summary);
+        g_assert_cmpint(test_app.result_window != NULL, ==, cases[i].summary != NULL);
         g_autofree gchar *text = log_text();
         g_assert_null(strstr(text, "Operation completed successfully."));
     }
@@ -2151,13 +2154,22 @@ static void test_overview_requests_new_evidence(void)
     Session *session = open_test_session("refresh-session");
     refresh_clicked(test_app.access_inspect, &test_app);
     g_assert_nonnull(test_app.operation);
-    g_assert_true(test_app.operation->automatic);
+    g_assert_false(test_app.operation->automatic);
     g_assert_true(test_app.operation->status_refresh);
     g_assert_cmpuint(test_app.progress_timer, >, 0);
     refresh_test_drain();
     g_assert_cmpuint(test_app.progress_timer, ==, 0);
     g_assert_cmpuint(session->next_request, ==, 1);
     g_assert_true(session->ready);
+    g_assert_null(test_app.result_window);
+    refresh_clicked(test_app.access_inspect, &test_app);
+    refresh_test_drain();
+    g_assert_nonnull(test_app.result_window);
+    g_assert_cmpstr(test_app.result_title, ==, "Unable to refresh protections");
+    g_assert_null(strstr(test_app.result_summary, "private-network"));
+    g_assert_null(strstr(test_app.diagnostic, "private-network"));
+    g_autofree gchar *details = log_text();
+    g_assert_nonnull(strstr(details, "private-network"));
     close_test_session();
 }
 
@@ -2330,20 +2342,31 @@ static void test_transient_progress_and_private_result(void)
     op.title = "Private synthetic target";
     op.change_started = op.changes = op.done_seen = TRUE;
     op.exit_code = 4;
-    op.failure_reason = "Test failure in /tmp/private-test-item";
+    op.privacy_save = op.connection_change = TRUE;
+    remember_result(&op, TRUE, 0);
+    g_assert_null(test_app.result_window);
+    clear_activity(&test_app);
     append_log(&test_app, "Private synthetic target /tmp/private-test-item 192.0.2.123");
-    test_app.result_heading = "Operation incomplete";
     remember_result(&op, FALSE, 4);
     g_assert_nonnull(test_app.result_window);
-    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.result_window), "Technical details"));
-    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.result_window), "Copy diagnostic report"));
-    g_assert_nonnull(strstr(test_app.result_summary, "Test failure"));
+    GtkWidget *window = GTK_WIDGET(test_app.result_window);
+    GtkWidget *label = widget_find_label(window, "Technical details");
+    g_assert_nonnull(label);
+    GtkWidget *expander = gtk_widget_get_ancestor(label, GTK_TYPE_EXPANDER);
+    g_assert_true(GTK_IS_EXPANDER(expander));
+    g_assert_false(gtk_expander_get_expanded(GTK_EXPANDER(expander)));
+    g_assert_cmpstr(test_app.result_title, ==, "Unable to update connection");
+    g_assert_nonnull(strstr(test_app.result_summary, "Refresh Connections"));
+    g_assert_null(strstr(test_app.result_summary, "Private synthetic target"));
+    GtkButton *copy = row_button(window, "Copy diagnostic report");
+    g_signal_emit_by_name(copy, "clicked");
+    g_assert_cmpstr(gtk_button_get_label(copy), ==, "Redacted report copied");
     g_assert_nonnull(strstr(test_app.diagnostic, "Partially applied"));
     g_assert_null(strstr(test_app.diagnostic, "Private synthetic target"));
     g_assert_null(strstr(test_app.diagnostic, "192.0.2.123"));
     g_assert_null(strstr(test_app.diagnostic, "/tmp"));
     for (guint i = 0; i < 3; i++) {
-        close_result(&test_app);
+        g_signal_emit_by_name(row_button(GTK_WIDGET(test_app.result_window), "Close"), "clicked");
         g_assert_null(test_app.result_window);
         result_clicked(NULL, &test_app);
         g_assert_nonnull(test_app.result_window);
@@ -2607,7 +2630,7 @@ static void test_refresh_navigation_and_failures(void)
     g_assert_cmpuint(session->next_request, ==, 5);
     g_assert_false(test_app.connections_loaded);
     g_assert_null(test_app.result_window);
-    g_assert_true(test_app.result_failed);
+    g_assert_nonnull(test_app.result_summary);
     g_assert_true(gtk_widget_get_visible(test_app.activity_button));
     g_autofree gchar *failure = log_text();
     g_assert_nonnull(strstr(failure, "could not be displayed safely"));
@@ -2741,7 +2764,6 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/session/local-unlocked-graphical-owner", test_login_requires_local_unlocked_graphical_owner);
     g_test_add_func("/ui/session/reuses-authenticated-transport", test_session_reuses_authenticated_transport);
     g_test_add_func("/ui/session/firewall-recovery-reuses-session-and-retains-failure", test_access_recovery_uses_session_and_retains_failure);
-    /* Keep mutation toasts out of the synthetic inspection screenshots. */
     g_test_add_func("/ui/refresh/alert-keeps-service", test_alert_rechecks_same_service);
     g_test_add_func("/ui/profiles/individual-fields", test_preference_fields);
     g_test_add_func("/ui/profiles/profile-copy-target", test_profile_copy_target);

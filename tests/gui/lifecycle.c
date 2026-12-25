@@ -60,7 +60,6 @@ static void fixture_teardown(Fixture *fixture, gconstpointer data)
     g_free(operation->title);
     octoshield_event_clear(&operation->deferred);
     g_free(operation->answer);
-    g_free(operation->failure_reason);
     clear_activity(app);
     gtk_window_destroy(app->window);
     g_ptr_array_unref(app->operation_widgets);
@@ -115,12 +114,11 @@ static void test_result_metadata(Fixture *fixture, gconstpointer data)
     receive(fixture, "{\"type\":\"log\",\"text\":\"OctoShield: Saved profile synthetic.\"}");
     receive(fixture, "{\"type\":\"log\",\"text\":\"ERROR: device label\"}");
     g_assert_false(op->preferences_saved);
-    g_assert_null(op->failure_reason);
     receive(fixture, "{\"type\":\"log\",\"text\":\"Recorded\",\"code\":\"profile_saved\"}");
     receive(fixture, "{\"type\":\"log\",\"text\":\"Apply failed\",\"code\":\"error\"}");
     receive(fixture, "{\"type\":\"done\",\"success\":false,\"change_started\":true}");
     g_assert_true(op->preferences_saved);
-    g_assert_cmpstr(op->failure_reason, ==, "Apply failed");
+    g_assert_nonnull(strstr(op->review->str, "Apply failed"));
     g_assert_true(op->done_seen);
     g_assert_false(op->reported_success);
 }
