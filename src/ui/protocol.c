@@ -8,6 +8,8 @@
 
 G_DEFINE_QUARK(octoshield-protocol-error-quark, octoshield_protocol_error)
 
+static const gchar *const profile_controls[] = {"firewall", "usb", "network", "services", "monitor", NULL};
+
 static gboolean invalid_event(GError **error, const gchar *message)
 {
     g_set_error_literal(error, OCTOSHIELD_PROTOCOL_ERROR,
@@ -169,7 +171,8 @@ gboolean octoshield_event_parse(const gchar *line, gssize length,
         gboolean prompt = g_str_equal(type, "confirm") &&
             (g_str_equal(code, "usb_include") || g_str_equal(code, "usb_identify"));
         gboolean result = g_str_equal(type, "log") &&
-            (g_str_equal(code, "error") || g_str_equal(code, "profile_saved") || g_str_equal(code, "usb_setup"));
+            (g_str_equal(code, "error") || g_str_equal(code, "profile_saved") || g_str_equal(code, "usb_setup") ||
+             (g_str_has_prefix(code, "failed_") && g_strv_contains(profile_controls, code + 7)));
         if (!prompt && !result) {
             g_object_unref(parser);
             return invalid_event(error, "Unsupported code for this helper event.");
@@ -237,16 +240,6 @@ void octoshield_event_clear(OctoshieldEvent *event)
 gboolean octoshield_token_valid(const gchar *value)
 {
     return value != NULL && strlen(value) == 64 && strspn(value, "0123456789abcdef") == 64;
-}
-
-static gboolean one_of(const gchar *value, const gchar *const *choices)
-{
-    for (gsize index = 0; choices[index] != NULL; index++) {
-        if (g_str_equal(value, choices[index])) {
-            return TRUE;
-        }
-    }
-    return FALSE;
 }
 
 static gboolean decimal(const gchar *value, guint64 maximum)
@@ -322,7 +315,7 @@ static gboolean profile_id(const gchar *value)
 gboolean octoshield_custom_profile_id(const gchar *value)
 {
     static const gchar *const reserved[] = {"conference", "public", "office", "home", "legacy", NULL};
-    return value != NULL && profile_id(value) && !one_of(value, reserved);
+    return value != NULL && profile_id(value) && !g_strv_contains(reserved, value);
 }
 
 static gboolean rule_scope(const gchar *protocol, const gchar *source,
@@ -339,12 +332,11 @@ static gboolean rule_scope(const gchar *protocol, const gchar *source,
 
 static gboolean profile_action(gsize argc, const gchar *const *args)
 {
-    static const gchar *const controls[] = {"firewall", "usb", "network", "services", "monitor", NULL};
     static const gchar *const keys[] = {"network.autoconnect", "network.discovery", "services.printing", "services.bluetooth", "services.ssh", "services.discovery", "services.samba", "services.remote_desktop", "monitor.enabled", NULL};
     if (argc == 2)
         return g_str_equal(args[1], "list") || g_str_equal(args[1], "restore");
     if (argc == 3 && g_str_equal(args[1], "restore"))
-        return one_of(args[2], controls);
+        return g_strv_contains(profile_controls, args[2]);
     if (argc < 3 || !profile_id(args[2]))
         return FALSE;
     if (g_str_equal(args[1], "show"))
@@ -361,13 +353,13 @@ static gboolean profile_action(gsize argc, const gchar *const *args)
                g_regex_match_simple(settings, args[3], 0, 0) && g_regex_match_simple(settings, args[4], 0, 0);
     }
     if (g_str_equal(args[1], "apply"))
-        return argc == 3 || (argc == 4 && one_of(args[3], controls));
+        return argc == 3 || (argc == 4 && g_strv_contains(profile_controls, args[3]));
     if (g_str_equal(args[1], "set")) {
         static const gchar *const services[] = {"enabled", "disabled", "baseline", NULL};
         static const gchar *const booleans[] = {"true", "false", NULL};
-        if ((argc != 5 && argc != 6) || !one_of(args[3], keys)) return FALSE;
+        if ((argc != 5 && argc != 6) || !g_strv_contains(keys, args[3])) return FALSE;
         const gchar *const *values = g_str_has_prefix(args[3], "services.") ? services : booleans;
-        return one_of(args[4], values) && (argc == 5 || one_of(args[5], values));
+        return g_strv_contains(values, args[4]) && (argc == 5 || g_strv_contains(values, args[5]));
     }
     if (g_str_equal(args[1], "rule-remove"))
         return argc == 4 && g_regex_match_simple("^r[0-9]{1,16}-[0-9]{1,10}-[0-9]{1,5}$", args[3], 0, 0);
@@ -418,8 +410,8 @@ static gboolean connections_action(gsize argc, const gchar *const *args)
         if (argc == 4) return g_str_equal(args[1], "connect") || g_str_equal(args[1], "reconnect");
         static const gchar *const flags[] = {"true", "false", "keep", "restore", "accept", NULL};
         static const gchar *const macs[] = {"stable", "permanent", "keep", "restore", "accept", NULL};
-        return argc == 7 && g_str_equal(args[1], "save") && one_of(args[4], flags) &&
-            one_of(args[5], flags) && one_of(args[6], macs) &&
+        return argc == 7 && g_str_equal(args[1], "save") && g_strv_contains(flags, args[4]) &&
+            g_strv_contains(flags, args[5]) && g_strv_contains(macs, args[6]) &&
             !(g_str_equal(args[4], "keep") && g_str_equal(args[5], "keep") && g_str_equal(args[6], "keep"));
     }
     if (argc != 5 || !g_str_equal(args[1], "set")) return FALSE;
@@ -446,7 +438,7 @@ static gboolean privileged_action(gsize argc, const gchar *const *args)
                g_str_equal(args[0], "backups") || g_str_equal(args[0], "repair");
     }
     if (g_str_equal(args[0], "apply")) {
-        return argc == 2 && one_of(args[1], controls);
+        return argc == 2 && g_strv_contains(controls, args[1]);
     }
     if (g_str_equal(args[0], "profile"))
         return profile_action(argc, args);
@@ -454,7 +446,7 @@ static gboolean privileged_action(gsize argc, const gchar *const *args)
     if (g_str_equal(args[0], "connections")) return connections_action(argc, args);
     if (g_str_equal(args[0], "diagnostics")) {
         static const gchar *const topics[] = {"disk_encryption", "containers", "forwarding", "network", "secure_boot", "thunderbolt", "services", NULL};
-        if (argc < 3 || argc > 5 || !g_str_equal(args[1], "show") || !one_of(args[2], topics)) return FALSE;
+        if (argc < 3 || argc > 5 || !g_str_equal(args[1], "show") || !g_strv_contains(topics, args[2])) return FALSE;
         if (argc == 3) return TRUE;
         if (argc == 4) return g_str_equal(args[3], "0") || decimal(args[3], 9999);
         return (g_str_equal(args[2], "containers") || g_str_equal(args[2], "services")) && g_str_equal(args[3], "0") &&
@@ -464,7 +456,7 @@ static gboolean privileged_action(gsize argc, const gchar *const *args)
         return argc == 2 && backup_id(args[1]);
     }
     if (g_str_equal(args[0], "monitor")) {
-        return argc == 2 && one_of(args[1], monitor);
+        return argc == 2 && g_strv_contains(monitor, args[1]);
     }
     if (g_str_equal(args[0], "usb")) {
         if (argc == 3 && g_str_equal(args[1], "enroll"))
@@ -498,7 +490,7 @@ static gboolean privileged_action(gsize argc, const gchar *const *args)
             return g_uuid_string_is_valid(args[2]);
         }
         return argc == 3 && g_str_equal(args[1], "service") &&
-               one_of(args[2], services);
+               g_strv_contains(services, args[2]);
     }
     return FALSE;
 }
@@ -521,8 +513,8 @@ static gboolean user_action(gsize argc, const gchar *const *args)
                octoshield_token_valid(args[3]);
     }
     return argc == 2 &&
-           ((g_str_equal(args[0], "desktop") && one_of(args[1], desktop)) ||
-            (g_str_equal(args[0], "monitor") && one_of(args[1], monitor)));
+           ((g_str_equal(args[0], "desktop") && g_strv_contains(desktop, args[1])) ||
+            (g_str_equal(args[0], "monitor") && g_strv_contains(monitor, args[1])));
 }
 
 GStrv octoshield_action_argv(gboolean privileged, gsize argc,

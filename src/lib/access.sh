@@ -245,18 +245,31 @@ access::_ready() {
     [[ $active != unmanaged ]] || profile_controls::preflight firewall "$profile"
 }
 
+access::_covers_source() {
+    local family=4 granted requested
+    [[ $1 == any || $1 == "$2" ]] && return 0
+    [[ $1 != *:* ]] || family=6
+    granted=$(profiles::network "$1" "$family") || return 1
+    requested=$(profiles::network "$2" "$family") || return 1
+    # Compare the requested address under the existing grant's mask.
+    ((${granted##*/} <= ${requested##*/})) &&
+        [[ $granted == "$(profiles::network "${2%/*}/${granted##*/}" "$family")" ]]
+}
+
 access::_candidate() {
-    local document=$1 profile=$2 identifier=$3 ports=$4 protocol=$5 source=$6 interface=$7 expires=$8 now=$9 remove_id=${10:-$3} activation=${11-} port id
+    local document=$1 profile=$2 identifier=$3 ports=$4 protocol=$5 source=$6 interface=$7 expires=$8 now=$9 remove_id=${10:-$3} activation=${11-} port id sources grant
     local -a values=()
     # Removing the selected group first makes an edit one saved transaction.
     document=$(jq -c --arg p "$profile" --arg id "$remove_id" '.profiles[$p].firewall.rules |= map(select((.group//.id)!=$id))' <<<"$document") || return 1
     IFS=, read -r -a values <<<"$ports"
     for port in "${values[@]}"; do
-        if jq -e --arg p "$profile" --argjson port "$port" --arg protocol "$protocol" --arg source "$source" --arg interface "$interface" --argjson now "$now" '
-          any(.profiles[$p].firewall.rules[];.port==$port and .protocol==$protocol and (.source=="any" or .source==$source) and (.interface=="any" or .interface==$interface) and (.expires_at==0 or .expires_at>$now))' <<<"$document" >/dev/null; then
+        sources=$(jq -r --arg p "$profile" --argjson port "$port" --arg protocol "$protocol" --arg interface "$interface" --argjson now "$now" '
+          .profiles[$p].firewall.rules[] | select(.port==$port and .protocol==$protocol and (.interface=="any" or .interface==$interface) and (.expires_at==0 or .expires_at>$now)) | .source' <<<"$document") || return 1
+        while IFS= read -r grant && [[ -n $grant ]]; do
+            access::_covers_source "$grant" "$source" || continue
             core::die "Port $port already has this permission or wider access. Edit that permission instead of adding a narrower duplicate."
             return 1
-        fi
+        done <<<"$sources"
         while :; do
             id="r$now-$$-$RANDOM"
             jq -e --arg p "$profile" --arg id "$id" 'all(.profiles[$p].firewall.rules[];.id!=$id)' <<<"$document" >/dev/null && break

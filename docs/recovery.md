@@ -19,7 +19,7 @@ Use `/usr/bin/octoshield` for the packaged CLI and `/usr/local/bin/octoshield` f
 
 An older standalone installation may have placed service overrides under `/etc/systemd/system` or `/etc/systemd/user`. Those override the package's vendor units and can still point at `/usr/local`. Keep the standalone files until you have deliberately reapplied monitoring with the packaged version and verified the effective unit paths. Do not blindly remove `/etc` service overrides.
 
-Package upgrades replace the existing `octoshield` package without resetting protection settings, profiles, preferences or snapshots. Download the matching newer `.deb` and open it with your desktop package installer, or run the matching APT command from the README; administrator authentication belongs to the package manager. No prior uninstall is needed. The status observer is automatically introduced on upgrade from 1.0.0 and pauses during later package replacement. Opening the upgraded app refreshes an already-active notifier in your own session without enabling disabled notifications. The collector reloads on an explicit restart or reboot. To refresh an active collector, or refresh notifications from the CLI:
+Install the matching newer `octoshield` package with the desktop package installer or APT. No prior uninstall is needed. Upgrades preserve profiles, settings and snapshots. Opening the upgraded app refreshes an active notifier in your session without enabling disabled notifications. The collector reloads on restart or reboot. Use these commands to refresh active services.
 
 ```bash
 sudo systemctl try-restart octoshield-monitor.service
@@ -70,9 +70,9 @@ If automatic repair reports a conflict, use the transaction instructions below a
 
 ## Profiles, overrides and restoration
 
-Upgrades keep existing policies until you adopt a profile. Check the effective profile and observed state for each protection. If a switch stopped, start with **Activity → Incomplete operations**. Read the affected control’s outcome before retrying.
+Upgrades preserve existing policies. Check the effective profile and observation for each protection. For an unfinished switch, open **Activity** and inspect the affected control before retrying.
 
-**Switch incomplete** records progress separately from individual overrides. For example, if networking fails after firewall and USB succeed, services and monitoring keep their previous assignments and are marked skipped. The switch remains visible after reopening the application.
+Switch progress is separate from individual overrides. For example, if networking fails after firewall and USB succeed, sharing services keep their previous assignment and are marked skipped. Reopening the application preserves this result. New switches leave optional monitoring unchanged.
 
 1. Inspect the affected control and resolve the reported conflict or missing evidence.
 2. To continue, apply the same profile again. OctoShield rechecks completed controls and reviews only unfinished steps. If a completed control no longer verifies, inspect that control first.
@@ -80,7 +80,7 @@ Upgrades keep existing policies until you adopt a profile. Check the effective p
 
 Use `octoshield profile show NAME` to inspect saved choices and `octoshield profile apply NAME CONTROL` to change only one area. The desktop editor applies only reviewed changes to assigned controls. If the preferences were saved but the live operation failed, inspect the affected control first. Retry just that assignment. Individual terminal edits with `profile set` stay pending until applied. `octoshield profile restore CONTROL` restores that area's captured pre-profile baseline; `octoshield profile restore` attempts available baselines for all managed areas after review. USB restoration returns to the retained pre-profile authorization policy, not to unrestricted USB. Existing active connections are not forcibly terminated by firewall switching.
 
-Profiles and original-control snapshots live privately beneath `/var/lib/octoshield/profiles`; USB profile policies live beneath `/var/lib/octoshield/usb`. They are root-owned data and are not shell scripts. Do not delete them as a first troubleshooting step. Package updates and removal retain them. Baselines capture the state before profile management; for an existing 1.0.0 user, that may already be the hardened conference configuration, not an older office configuration that was never saved.
+Profiles and recovery data live privately under `/var/lib/octoshield/profiles` and USB policies under `/var/lib/octoshield/usb`. Package upgrades and removal retain them. Keep these files intact. A baseline reflects the settings at first adoption, which may already have been hardened.
 
 After a native control is successfully restored, a later first adoption captures its then-current settings as the next baseline. Customized UFW before/after rule files require manual review before adoption; OctoShield does not claim that its standard profile owns arbitrary administrator-added filtering chains.
 
@@ -100,7 +100,7 @@ For **Stop sharing when this network disconnects**, the NetworkManager hook at `
 
 “The previous firewall change did not complete” records an earlier failure. Inspect the firewall before trying another grant. Leave the lock and profile records intact.
 
-With IP forwarding disabled, UFW may correctly show `disabled (routed)`. Versions before 1.3.3 could misreport failure here. Current verification also checks configured defaults and both IPv4 and IPv6 input paths. See [UFW’s policy reporting](https://sources.debian.org/src/ufw/0.36.2-9/src/backend.py).
+With IP forwarding disabled, UFW may show `disabled (routed)`. Verification also checks configured defaults and both IPv4 and IPv6 input paths. See [UFW’s policy reporting](https://sources.debian.org/src/ufw/0.36.2-9/src/backend.py).
 
 Open **Firewall → Firewall recovery** when available. Expand **Last change and current settings** to compare the saved outcome with current evidence. New grants and edits need a ready firewall. **Stop sharing** can still withdraw a verified live permission while a draft is pending or the observer is unavailable. Check new connections separately from established sessions, which may continue.
 
@@ -142,7 +142,7 @@ The CLI and desktop helper use the same private transaction record. Check the in
 
 Other nonzero results can indicate a failed command, an invalid request or missing evidence. A missing completion record alone cannot establish what changed.
 
-From 1.2.2, ordinary background observation no longer makes Apply immediately fail with “Another OctoShield operation is running.” A requested change closes admission to new readers, reports that it is waiting, and lets existing inspections finish before entering the normal review and confirmation flow. You do not need to keep retrying. No policy changes begin while the helper is waiting for the lock.
+An operation may wait for active inspections to finish. New readers wait behind the requested change. No policy changes begin while the helper waits for the lock.
 
 Full inspections have a 60-second deadline and a three-second termination grace; USB-only workers have an eight-second deadline and a one-second grace. These limits also cover manual inspection and the final observation after a change. The supervisor targets only the worker it started and its descendants. The background service retries subsequent observations automatically; a failed snapshot never becomes a fresh successful observation. A writer waits at most 70 seconds for inspection locks. Finishing a CLI or GUI operation releases its locks even if its parent application remains open.
 
@@ -203,7 +203,7 @@ cat "$snapshot/actions.log"
 find "$snapshot/saved" -type f -print
 ```
 
-The following system restore examples assume that root shell and selected `snapshot`. Choose a transaction containing the relevant original file. Keep the current file if you need to compare changes. NetworkManager backups contain connection secrets; keep them private and do not attach them to public issues.
+The following examples assume that root shell and selected `snapshot`. Choose a transaction containing the relevant original file. Keep network backups private. Earlier snapshots can include passwords and certificates.
 
 ## Firewall
 
@@ -228,15 +228,15 @@ If automatic recovery also fails, inspect the current rules and transaction. Fol
 
 ## Network profiles
 
-Use **Connections** or `octoshield connections`. Select a network, including an offline entry, then choose **Edit**. **Save changes** reviews only changed fields. **Cancel** discards the edit. If the connection changes or disappears, cancel and refresh before editing again. Untouched mixed discovery values remain intact.
+Use **Dashboard → Network privacy** or `octoshield connections` to review the affected setting, including on an offline network. Refresh if the network changed during review. Adding, removing or renaming a network alone requires no repair.
 
-For a selected difference, **Restore** applies the expected value and preserves inheritance or an existing exception. **Keep** saves the verified current value as an exception for that connection. Automatic connection needs no reconnect. Choose **Connect** for an offline entry or **Reconnect** to activate pending changes. DNS verification is separate from the saved value.
+Apply the profile setting to preserve inheritance or an existing exception. Keep the current value to save a supported exception for that connection. Saving never reconnects the link. Use Ubuntu to reconnect if an address change is pending. If saved settings already match, check the resolver before changing discovery again. Missing resolver evidence leaves discovery unverified.
 
-Choose **Review** or run `sudo octoshield connections reconcile` to inspect changes across **all** saved networks. Acceptance updates the comparison record and preserves the recovery baseline, native settings and active links. A change during review stops acceptance. If a setting already matches the profile, no exception is needed.
+Use `sudo octoshield connections reconcile` for a deliberate review of external settings across **all** saved networks. Acceptance updates the comparison record while retaining native settings, active links and the original recovery baseline. A change during review stops acceptance. Editing one connection never accepts unrelated changes.
 
-If shared privacy settings still differ, inspect `/etc/NetworkManager/conf.d/90-octoshield.conf`. Saving one connection leaves those defaults untouched. To restore the profile’s defaults and connection preferences, review **Apply network profile** or use `sudo octoshield profile apply NAME network`.
+For a missing or unsafe shared default, check `/etc/NetworkManager/conf.d/90-octoshield.conf`. Saving one connection leaves shared defaults untouched. Review `sudo octoshield profile apply NAME network` to apply the profile’s defaults and connection preferences together.
 
-**Activity → Restore original settings** also finds network baselines created by individual edits without an active profile. Network restoration previews its actual saved-setting changes and checks them after writing. Connections added outside the baseline remain intact; deleted profiles are not recreated. Active connections are not reconnected. A restore rejected before native changes leaves its expected state unchanged, including on repeated attempts. A partial native restore retains the baseline for a later retry. Accepting external settings and subsequently restoring the original baseline can undo those reviewed external settings; inspect the restore preview first.
+**Activity → Restore original settings** includes individual network edits made before profile adoption. Inspect the preview because restoration can undo subsequently accepted changes. OctoShield restores saved settings without recreating deleted connections, removing newer ones or reconnecting links. A partial restore retains the original baseline for retry.
 
 ## Docker and diagnostic findings
 
@@ -252,7 +252,7 @@ Disk-encryption details distinguish detected root backing encryption from separa
 
 ## Manual NetworkManager recovery
 
-Protect all saved network configuration. Saved directories can contain passwords and certificates. Some profiles originate in Netplan or another backend. Compare the saved `/etc/NetworkManager/system-connections` and `/run/NetworkManager/system-connections` directories with the current state, restore only the affected profile files with their original ownership/modes, then run:
+Current privacy edits save the settings required for recovery without copying NetworkManager keyfile directories. Use the following procedure only for older snapshots containing connection files. Some profiles originate in Netplan or another backend. Compare the saved `/etc/NetworkManager/system-connections` and `/run/NetworkManager/system-connections` with the current files. Restore only the affected files with original ownership and modes, then run
 
 ```bash
 nmcli connection reload
@@ -291,7 +291,7 @@ sudo ls -l /var/lib/octoshield/usb
 
 Repair the specific rule/configuration, or restore the relevant saved `/etc/usbguard/rules.conf` and `/etc/usbguard/usbguard-daemon.conf` with their original root ownership and private modes. Remove the temporary boot argument and reboot normally. Check `sudo systemctl is-active usbguard.service` and `octoshield usb list` before relying on protection. Merely stopping USBGuard can leave already-blocked devices unauthorized; reconnect/reboot through the trusted recovery path when necessary.
 
-Under **Devices**, unplugged approvals appear below live attachments. Check the effective USB profile and port before choosing **Forget** or using `octoshield usb`. For a connected device, **Block now** is temporary. `octoshield usb forget DEVICE_ID` removes its saved authorization from the effective profile and blocks the current attachment. Unmount affected storage first and protect access to keyboards, mice and hubs.
+Under **Devices**, check the effective profile and port before choosing **Forget** or using `octoshield usb`. Forgetting an unplugged device removes one approval without restarting USBGuard. If it reappears during review, check it under connected devices. **Block now** is temporary. `octoshield usb forget DEVICE_ID` removes the saved authorization and blocks the current attachment. Unmount affected storage first and protect access to keyboards, mice and hubs.
 
 For legacy/manual recovery outside profile management, first inspect both current devices and persisted policy:
 
@@ -304,7 +304,7 @@ Record a private copy of `/etc/usbguard/rules.conf`, then remove only the review
 
 ## Services
 
-Choose **Dashboard → Listening services → Inspect** or run `sudo octoshield diagnostics show services`. Compare expected and observed unit states. After resolving the difference, select **Recheck this service**. Review the list again if the unit or policy changed.
+Choose **Dashboard → Sharing services** or run `sudo octoshield diagnostics show services`. Compare expected and observed unit states. After resolving the difference, select **Recheck this service**. Review the list again if the unit or policy changed.
 
 To change Bluetooth for the whole machine, open **Settings → Profiles → Edit → Services → Bluetooth service**. Choose the profile assigned to services. Keep another input method available before disabling Bluetooth. Manage pairing in Ubuntu’s Bluetooth settings.
 
@@ -331,7 +331,7 @@ octoshield monitor disable-desktop
 
 Use **Settings → GNOME session** to inspect and restore the user’s original preferences. The desktop baseline is a private, validated data file at `${XDG_STATE_HOME:-$HOME/.local/state}/octoshield/desktop.tsv`. Restore returns the seven core GNOME settings and any recorded, still-available RDP/VNC controls to their original values and retains the baseline. First-seen optional controls are backed up before they change. It does not change USBGuard or UFW.
 
-If the collector changed externally, use **Monitoring → Inspect**. Review and confirm **Enable** or **Disable** only if you intend to replace the current state. For managed monitoring, this updates the assigned profile’s collector preference and preserves the original baseline. An unreadable recovery record or a further change during review blocks the operation. Inspect the system and user journals before retrying.
+If the optional collector changed externally, check `octoshield monitor status`. Enable or disable it in **Settings** only if you intend to replace the current state. Managed changes retain the original baseline. Unreadable recovery data or a further change during review blocks the operation. Inspect the system and user journals before retrying.
 
 ```bash
 sudo journalctl -u octoshield-monitor.service -n 50 --no-pager

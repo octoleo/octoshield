@@ -7,7 +7,10 @@ HARDENING := -fstack-protector-strong -fPIE -pie -Wl,-z,relro,-z,now
 SHELL_FILES := src/octoshield src/octoshield-helper src/status-daemon $(wildcard debian/octoshield.postinst debian/octoshield.prerm debian/octoshield.postrm scripts/*.sh) $(shell find src tests -type f \( -name '*.sh' -o -name '*.bats' \) | sort)
 UI_PACKAGES := gtk4 libadwaita-1 json-glib-1.0 gio-2.0
 SESSION_PACKAGES := gio-2.0 json-glib-1.0
-CLI_FILES := $(shell bash -c 'source src/lib/install.sh; install::files')
+# Source installation compiles the monitor. Debian ships it built, installs
+# the dispatcher, status unit and README in their standard locations, and
+# keeps only the two private unit templates read by monitor::migrate_units.
+CLI_FILES := $(filter-out README.md src/monitor.c src/nm-dispatcher.sh systemd/octoshield-status.service,$(shell bash -c 'source src/lib/install.sh; install::files'))
 DESTDIR ?=
 NM_DISPATCHER = $(DESTDIR)/usr/lib/NetworkManager/dispatcher.d
 
@@ -95,14 +98,12 @@ install: all gui
 	install -D -m 0644 data/io.vdm.OctoShield.UsbAgent.desktop "$(DESTDIR)/etc/xdg/autostart/io.vdm.OctoShield.UsbAgent.desktop"
 	printf '%s\n' '#!/bin/bash' 'exec /usr/bin/bash /usr/lib/octoshield/src/octoshield "$$@"' >"$(DESTDIR)/usr/bin/octoshield"
 	chmod 0755 "$(DESTDIR)/usr/bin/octoshield"
-	@for unit in octoshield-monitor.service octoshield-notify.service octoshield-status.service; do sed 's@/usr/local/@/usr/@g' "systemd/$$unit" >"$(DESTDIR)/usr/lib/octoshield/systemd/$$unit"; done
+	install -D -m 0644 systemd/octoshield-status.service "$(DESTDIR)/usr/lib/systemd/system/octoshield-status.service"
+	sed -i 's@/usr/local/@/usr/@g' "$(DESTDIR)/usr/lib/systemd/system/octoshield-status.service" "$(DESTDIR)"/usr/lib/octoshield/systemd/octoshield-{monitor,notify}.service
 	install -D -m 0644 "$(DESTDIR)/usr/lib/octoshield/systemd/octoshield-monitor.service" "$(DESTDIR)/usr/lib/systemd/system/octoshield-monitor.service"
-	install -D -m 0644 "$(DESTDIR)/usr/lib/octoshield/systemd/octoshield-status.service" "$(DESTDIR)/usr/lib/systemd/system/octoshield-status.service"
 	install -D -m 0644 "$(DESTDIR)/usr/lib/octoshield/systemd/octoshield-notify.service" "$(DESTDIR)/usr/lib/systemd/user/octoshield-notify.service"
 	install -D -m 0644 data/io.vdm.OctoShield.desktop "$(DESTDIR)/usr/share/applications/io.vdm.OctoShield.desktop"
 	install -D -m 0644 data/branding/OctoShield-light.png "$(DESTDIR)/usr/share/icons/hicolor/512x512/apps/io.vdm.OctoShield.png"
-	install -D -m 0644 data/branding/OctoShield-light.png "$(DESTDIR)/usr/share/octoshield/branding/OctoShield-light.png"
-	install -D -m 0644 data/branding/OctoShield-dark.png "$(DESTDIR)/usr/share/octoshield/branding/OctoShield-dark.png"
 	install -D -m 0644 data/io.vdm.OctoShield.metainfo.xml "$(DESTDIR)/usr/share/metainfo/io.vdm.OctoShield.metainfo.xml"
 	install -D -m 0644 data/io.vdm.OctoShield.policy "$(DESTDIR)/usr/share/polkit-1/actions/io.vdm.OctoShield.policy"
 

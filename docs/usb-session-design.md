@@ -43,11 +43,11 @@ output streams have drained.
 
 ## Guided USB decisions
 
-For a fresh profile, inspect the initial set before enabling USBGuard. Make
-one Include or Skip decision for each eligible device, then confirm the
-profile’s final membership. Standalone setup retains the individual
-recognition step. Keep essential input and hubs available. The helper rechecks the complete device set before
-enabling protection. Enrollment for an inactive profile leaves the current
+Initial enrollment starts in **Devices → Set up** or `octoshield apply usb`.
+A switch preview alone cannot enable USBGuard. Physically identify each
+device, including essential input and hubs. The helper rechecks the device set
+before activation. A new profile can then include or skip eligible devices.
+Confirm the resulting set. Preparing an inactive profile leaves the current
 profile in effect.
 
 The helper marks membership and recognition prompts with `usb_include` and
@@ -71,14 +71,17 @@ change invalidates an old decision. Existing input/storage disruption safeguards
 remain in place. Dismissed attachments do not repeatedly reopen the same dialog.
 
 The helper verifies a remembered grant against both saved rules and the
-observed device. **Block** stops current access while retaining a saved
-approval. **Forget** removes the approval from the effective profile. An
-unplugged device can be forgotten through **Remembered devices**. Saved
-approval details require an authenticated read and clear when the app locks.
+observed device. **Block now** keeps its saved approval. **Allow now** resumes
+that device without a duplicate rule. **Forget** removes one approval in the
+effective profile and stops access if connected. An unplugged device needs
+only the reviewed USBGuard rule removed. Other temporary grants remain valid.
+A reconnect during review requires a new decision. Saved approvals require an
+authenticated read and clear when the app locks.
 
-The `octoshield usb` menu keeps explicit terminal authorization and review.
-The desktop prompt preference is independent of general notification
-settings and USBGuard enforcement.
+The `octoshield usb` menu retains terminal review and authorization.
+Automatic prompts are independent of desktop notifications and USBGuard
+enforcement. When no prompt agent handles a pending device, the notifier can
+offer a link to **Devices**. USB event counts do not issue a second alert.
 
 The observer refreshes a separate `/run/octoshield/usb.json` snapshot every two
 seconds after collection, with a ten-second freshness limit. Slow system-wide

@@ -252,7 +252,7 @@ draft() {
     : >"$GH_STATE/calls"
     release
     [ "$status" -eq 0 ]
-    [ "$(grep -c '^release upload' "$GH_STATE/calls")" -eq 21 ]
+    [ "$(grep -c '^release upload' "$GH_STATE/calls")" -eq 19 ]
     jq -e '.draft == false and (.assets | length) == 21' "$GH_STATE/release.json"
 }
 

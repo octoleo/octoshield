@@ -300,13 +300,19 @@ setup() {
     jq -e '.profile=="conference" and .managed==false' <<<"$output"
 }
 
-@test 'repeated allow cannot create a second identical permission' {
+@test 'repeated allow cannot create an identical or narrower permission' {
     access::dispatch allow home 80,443 tcp 192.168.1.0/24 wlan0 0
+    access::dispatch allow home 443 tcp 2001:db8::/64 any 0
     before=$(profiles::state)
-    run access::dispatch allow home 80,443 tcp 192.168.1.0/24 wlan0 60
-    [ "$status" -ne 0 ]
-    [[ $output == *'Edit that permission instead'* ]]
+    : >"$CALLS"
+    for address in 192.168.1.0/24 192.168.1.64/26 192.168.1.8 2001:0DB8::5; do
+        run access::dispatch allow home 443 tcp "$address" wlan0 60
+        [ "$status" -ne 0 ]
+        [[ $output == *'Edit that permission instead'* ]]
+    done
     [ "$(profiles::state)" = "$before" ]
+    [ ! -s "$CALLS" ]
+    access::dispatch allow home 443 tcp 192.168.2.8 wlan0 60
 }
 
 @test 'a saved failure remains blocked while actual healthy findings and recovery are visible' {

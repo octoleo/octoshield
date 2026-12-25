@@ -60,6 +60,7 @@ api::mutates() {
 api::event() {
     local type=$1 text=${2-} prompt=${3:-0} code=${4-}
     case "$type:$code" in
+        log:failed_*) profiles::valid_control "${code#failed_}" || return 1 ;;
         log: | done: | confirm: | log:error | log:profile_saved | log:usb_setup | confirm:usb_include | confirm:usb_identify) ;;
         *) return 1 ;;
     esac

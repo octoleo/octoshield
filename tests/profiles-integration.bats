@@ -101,7 +101,7 @@ setup() {
     run api::main profile apply conference <<<'1 yes'
     [ "$status" -eq 4 ]
     grep -q ' PARTIAL exit=' "$CORE_STATE"/backups/*/actions.log
-    jq -e -s '.[-1] == {type:"done",success:false,change_started:true}' <<<"$output"
+    jq -e -s 'any(.[];.code=="failed_usb") and .[-1] == {type:"done",success:false,change_started:true}' <<<"$output"
     jq -e '.global == "conference" and .active.firewall == "conference" and .active.usb == "unmanaged" and .results.usb.status == "failed"' "$CORE_STATE/profiles/state.json"
     run status::read
     [ "$status" -eq 0 ]
@@ -253,7 +253,7 @@ setup() {
     [ "$status" -eq 4 ]
     jq -se '([.[]|select(.type=="confirm")]|length)==1 and
         any(.[];.type=="log" and (.text|contains("Saved profile office."))) and
-        any(.[];.type=="log" and (.text|contains("services"))) and .[-1].success==false' <<<"$output"
+        any(.[];.code=="failed_services" and (.text|contains("services"))) and .[-1].success==false' <<<"$output"
     [ "$(grep '^apply ' "$TEST_CALLS")" = $'apply network office\napply services office' ]
     profiles::state | jq -e '.profiles.office.monitor.enabled==false and .results.services.status=="failed" and .results.monitor==null and .results.network.status=="applied"'
 }
