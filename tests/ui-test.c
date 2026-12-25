@@ -73,7 +73,7 @@ static void parse_valid(void)
 
 static void parse_codes(void)
 {
-    static const gchar *const codes[] = {"usb_include", "usb_identify", "error", "profile_saved"};
+    static const gchar *const codes[] = {"usb_include", "usb_identify", "error", "profile_saved", "usb_setup"};
     OctoshieldEvent event = {0};
     for (guint i = 0; i < G_N_ELEMENTS(codes); i++) {
         g_autofree gchar *line = g_strdup_printf(

@@ -252,7 +252,7 @@ cli::setup() {
 cli::devices() {
     local inventory choices device action profile token id
     core::require_local || return 1
-    printf '\n1) Connected devices\n2) Remembered approvals, including unplugged devices\n3) Set up or resume USB protection\nChoice (empty returns): '
+    printf '\n1) Connected devices\n2) Remembered approvals for unplugged devices\n3) Set up or resume USB protection\nChoice (empty returns): '
     IFS= read -r action || return 1
     case "$action" in
         '') return 0 ;;
@@ -262,12 +262,14 @@ cli::devices() {
                 return 1
             }
             choices=$(jq -c 'map(.label += " · \(.functions) · port \(.port) · \(.state) · \(.profile)" +
-                (if .remembered then " (remembered)" elif .state=="allowed" then " (temporary)" else "" end))' <<<"$inventory") || return 1
+                (if .remembered then " (remembered)" elif .state=="allowed" then " (not remembered)" else "" end))' <<<"$inventory") || return 1
             device=$(cli::select_item 'Connected device' "$choices") || return 0
             id=$(jq -er .id <<<"$device") || return 1
             token=$(jq -er .token <<<"$device") || return 1
             profile=$(jq -er .profile <<<"$device") || return 1
-            printf '1) Allow until unplug, restart or profile switch\n2) Remember in %s\n3) Block now, retain saved approval\n4) Forget and block\nEnter leaves the device unchanged. Choice: ' "$profile"
+            jq -r 'if .state!="allowed" then (if .remembered then "1) Allow now" else "1) Allow once" end) else "3) Block now" end,
+                if .remembered then "4) Forget and block" else "2) Remember in "+.profile end' <<<"$device" || return 1
+            printf 'Enter leaves the device unchanged. Choice: '
             IFS= read -r action || return 1
             case "$action" in
                 '') return 0 ;;
@@ -281,8 +283,8 @@ cli::devices() {
         2)
             inventory=$(cli::system usb saved) || return 1
             profile=$(jq -er .profile <<<"$inventory") || return 1
-            choices=$(jq -c '.saved|map(.label=(if .label=="" then .vendor_product else .label end)
-                +" · "+.functions+" · port "+.port+(if .connected then " · connected" else " · unplugged" end))' <<<"$inventory") || return 1
+            choices=$(jq -c '.saved|map(select(.connected==false) | .label=(if .label=="" then .vendor_product else .label end)
+                +" · "+.functions+" · port "+.port)' <<<"$inventory") || return 1
             device=$(cli::select_item "Forget approval in $profile" "$choices") || return 0
             token=$(jq -er .token <<<"$device") || return 1
             cli::system usb forget-saved "$token" "$profile"

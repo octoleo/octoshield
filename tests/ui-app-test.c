@@ -1253,7 +1253,7 @@ static void test_usb_profile_and_remembered_decisions(void)
     g_assert_nonnull(test_app.usb_prompt);
     g_assert_nonnull(strstr(adw_message_dialog_get_body(test_app.usb_prompt), "USB device"));
     g_assert_cmpstr(adw_message_dialog_get_response_label(test_app.usb_prompt, "once"), ==, "Allow now");
-    g_assert_false(adw_message_dialog_get_response_enabled(test_app.usb_prompt, "profile"));
+    g_assert_false(adw_message_dialog_has_response(test_app.usb_prompt, "profile"));
     gtk_window_close(GTK_WINDOW(test_app.usb_prompt));
     json_object_set_string_member(usb, "profile", "home");
     json_object_set_string_member(device, "profile", "home");
@@ -1281,7 +1281,7 @@ static void test_usb_setup_and_inventory(void)
 {
     g_autofree gchar *token = g_strnfill(64, 'a');
     g_autoptr(JsonObject) usb = usb_fixture(token, "office", "allowed");
-    const char *const actions[][2] = {{"setup", "Set up"}, {"resume", "Resume"}, {"start", "Start"},
+    const char *const actions[][2] = {{"setup", "Set up USB protection"}, {"resume", "Resume"}, {"start", "Start"},
                                       {"review", "Review changes"}, {"retry", "Retry"}};
     for (gsize i = 0; i < G_N_ELEMENTS(actions); i++) {
         json_object_set_string_member(usb, "action", actions[i][0]);

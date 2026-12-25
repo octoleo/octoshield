@@ -2787,7 +2787,7 @@ static void usb_prompt_response(AdwMessageDialog *dialog, const char *response, 
     App *app = device->app;
     if (app->usb_prompt != dialog) return;
     app->usb_prompt = NULL;
-    gboolean allow = g_str_equal(response, "once") || g_str_equal(response, "profile");
+    gboolean allow = g_str_equal(response, "once") || (!device->remembered && g_str_equal(response, "profile"));
     if (allow && adw_message_dialog_get_response_enabled(dialog, response) && usb_device_current(app, device)) {
         const char *args[] = {"usb", "approve", device->id, device->token, device->profile, response};
         start_action(app, "Authorize USB device", NULL, TRUE, TRUE, G_N_ELEMENTS(args), args);
@@ -2807,26 +2807,20 @@ static void show_usb_prompt(UsbDevice *device)
     g_hash_table_remove(app->usb_requested, key);
     gboolean already_allowed = g_str_equal(device->state, "allowed");
     GtkWidget *dialog = adw_message_dialog_new(app->window, already_allowed ? "Remember this USB device?" : "Allow this USB device?", NULL);
-    g_autofree gchar *body = g_strdup_printf("%s\n%s\n\nUSB profile: %s\n\n%s Device names are supplied by the hardware and do not prove its identity.", device->name, device->identity, device->profile,
-        already_allowed ? "This device is currently allowed. Remember it only if you trust it in this profile." : "Keep it blocked unless you expected this device.");
+    g_autofree gchar *body = g_strdup_printf("%s\n%s\nUSB profile: %s\n\n%s", device->name, device->identity, device->profile,
+        device->remembered ? "Allow now resumes access for this attachment." :
+        "Only remember a device you recognize on this port.");
     adw_message_dialog_set_body(ADW_MESSAGE_DIALOG(dialog), body);
-    GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_box_append(GTK_BOX(content), text_label(device->remembered ?
-        "Allow now resumes access. Forget removes the saved permission." : already_allowed ?
-        "Remember only if you trust this device on this port." :
-        "One-time access ends on unplug, a profile change or a USBGuard restart. Saved approvals apply only on this port and in this profile.", "dim-label"));
     GtkWidget *details = gtk_expander_new("Details");
     gtk_expander_set_child(GTK_EXPANDER(details), text_label(device->details, NULL));
-    gtk_box_append(GTK_BOX(content), details);
-    adw_message_dialog_set_extra_child(ADW_MESSAGE_DIALOG(dialog), content);
+    adw_message_dialog_set_extra_child(ADW_MESSAGE_DIALOG(dialog), details);
     g_autofree gchar *remember = g_strdup_printf("Remember in %c%s", g_ascii_toupper(device->profile[0]), device->profile + 1);
     adw_message_dialog_add_response(ADW_MESSAGE_DIALOG(dialog), "block", already_allowed ? "Cancel" : "Keep blocked");
     if (!already_allowed) {
         adw_message_dialog_add_response(ADW_MESSAGE_DIALOG(dialog), "once", device->remembered ? "Allow now" : "Allow once");
         adw_message_dialog_set_response_appearance(ADW_MESSAGE_DIALOG(dialog), "block", ADW_RESPONSE_SUGGESTED);
     }
-    adw_message_dialog_add_response(ADW_MESSAGE_DIALOG(dialog), "profile", remember);
-    adw_message_dialog_set_response_enabled(ADW_MESSAGE_DIALOG(dialog), "profile", !device->remembered);
+    if (!device->remembered) adw_message_dialog_add_response(ADW_MESSAGE_DIALOG(dialog), "profile", remember);
     adw_message_dialog_set_default_response(ADW_MESSAGE_DIALOG(dialog), "block");
     adw_message_dialog_set_close_response(ADW_MESSAGE_DIALOG(dialog), "block");
     app->usb_prompt = ADW_MESSAGE_DIALOG(dialog);
@@ -2992,7 +2986,7 @@ static void show_usb_devices(App *app, JsonArray *devices)
         gint position = blocked ? (gint)pending++ : -1;
         if (blocked && octoshield_token_valid(device->token)) g_hash_table_add(attached, usb_decision_key(device));
         const char *state = blocked ? "Blocked" : allowed ? "Allowed" : "Authorization unknown";
-        const char *scope = device->remembered ? "Remembered" : allowed ? "Current connection" : "Not remembered";
+        const char *scope = device->remembered ? "Remembered" : allowed ? "Current access only" : "Not remembered";
         g_autofree gchar *subtitle = g_strdup_printf("%s · %s · %s\n%s", state, scope, device->profile, device->identity);
         GtkWidget *row = usb_device_row(device->name, subtitle, device->details);
         g_object_set_data_full(G_OBJECT(row), "usb-device", device, usb_device_unref);
@@ -3047,7 +3041,7 @@ static void render_usb_status(App *app, JsonObject *usb)
     gtk_widget_set_visible(app->usb_records, app->usb_cache_valid);
     const char *action = string_member(usb, "action", "retry");
     app->usb_activation = g_str_equal(action, "setup") || g_str_equal(action, "resume") || g_str_equal(action, "start");
-    gtk_button_set_label(app->usb_action, g_str_equal(action, "setup") ? "Set up" :
+    gtk_button_set_label(app->usb_action, g_str_equal(action, "setup") ? "Set up USB protection" :
         g_str_equal(action, "resume") ? "Resume" : g_str_equal(action, "start") ? "Start" :
         g_str_equal(action, "review") ? "Review changes" : "Retry");
     gtk_widget_set_visible(GTK_WIDGET(app->usb_action), !g_str_equal(action, "none") || !app->usb_cache_valid);
@@ -3890,7 +3884,6 @@ static void build_usb(App *app)
     gtk_box_append(GTK_BOX(page), app->usb_records);
     app->usb_devices = boxed_list();
     gtk_box_append(GTK_BOX(app->usb_records), GTK_WIDGET(app->usb_devices));
-    gtk_box_append(GTK_BOX(app->usb_records), text_label("Block now is temporary. Forget removes approval. Unmount storage before blocking it.", "dim-label"));
     app->usb_saved_summary = GTK_LABEL(text_label("", "heading"));
     gtk_box_append(GTK_BOX(app->usb_records), GTK_WIDGET(app->usb_saved_summary));
     app->usb_saved = boxed_list();

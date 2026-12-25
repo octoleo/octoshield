@@ -215,6 +215,7 @@ setup() {
 }
 
 @test "allow is temporary by default and requires physical review" {
+    TEST_DEVICE="7: block ${TEST_POLICY#allow }"
     run usb::allow 7
     [ "$status" -eq 0 ]
     grep -Fx 'usbguard allow-device 7' "$TEST_CALLS"
@@ -225,13 +226,14 @@ setup() {
 @test "permanent authorization explicitly requested and backed up" {
     usb::apply
     : >"$TEST_CALLS"
+    TEST_DEVICE='7: block id 1234:abcd hash "new" via-port "1-1"'
     run usb::allow 7 --permanent
     [ "$status" -eq 0 ]
     grep -Fx 'usbguard allow-device 7' "$TEST_CALLS"
-    grep -Fx 'usbguard append-rule allow id 1234:abcd hash "abcd" via-port "1-1"' "$TEST_CALLS"
+    grep -Fx 'usbguard append-rule allow id 1234:abcd hash "new" via-port "1-1"' "$TEST_CALLS"
     grep -Fx "backup $USB_CONFIG_DIR/rules.conf" "$TEST_CALLS"
     [ "$(cat "$USB_STATE_DIR/active-profile")" = legacy ]
-    grep -Fx 'allow id 1234:abcd hash "abcd" via-port "1-1"' "$USB_STATE_DIR/legacy.rules"
+    grep -Fx 'allow id 1234:abcd hash "new" via-port "1-1"' "$USB_STATE_DIR/legacy.rules"
 }
 
 @test "unrecognized allow options and extra block arguments are refused" {
@@ -260,6 +262,7 @@ setup() {
     run ! grep -q 'usbguard allow-device' "$TEST_CALLS"
     TEST_DECLINE=no
     TEST_DEVICE_FAIL=yes
+    TEST_DEVICE="7: block ${TEST_POLICY#allow }"
     run usb::allow 7
     [ "$status" -ne 0 ]
     run ! grep -q '^record' "$TEST_CALLS"
@@ -351,34 +354,27 @@ setup() {
     run ! grep -q 'allow-device' "$TEST_CALLS"
 }
 
-@test "first profile setup asks once per allowed attachment, separately from enabling USBGuard" {
-    TEST_DEVICE="7: $TEST_POLICY"$'\n8: block id 5678:abcd hash "blocked" via-port "1-2"'
-    core::confirm() { printf 'decision %s %s\n' "${CORE_PROMPT:-review}" "$1" >>"$TEST_CALLS"; }
-    usb::profile_preflight office
-    [ "$(grep -c '^decision ' "$TEST_CALLS")" -eq 4 ]
-    [ "$(grep -c '^decision usb_include .*profile office' "$TEST_CALLS")" -eq 1 ]
-    grep -q '^decision review .*Enable USBGuard.*office' "$TEST_CALLS"
-    grep -q '^decision review .*Remember this exact set .*profile office' "$TEST_CALLS"
-    [ "$USB_PROFILE_PREVIEW_POLICY" = "$(usb::_canonical "$TEST_POLICY")" ]
-    [ ! -f "$USB_STATE_DIR/profiles/office.rules" ]
-    [ "$(usb::active_profile)" = legacy ]
-}
-
-@test "recognition and activation alone never grant named membership" {
-    core::confirm() { [[ ${CORE_PROMPT:-} != usb_include ]]; }
+@test "profile preview never installs or enrolls USB protection" {
     run usb::profile_preflight office
-    [ "$status" -eq 3 ]
-    [ -f "$USB_STATE_DIR/enrolled" ]
-    [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$TEST_POLICY" ]
-    [ ! -f "$USB_STATE_DIR/profiles/office.rules" ]
-    [ "$(usb::active_profile)" = legacy ]
-}
-
-@test "refusing initial activation keeps installation masked and skips membership" {
-    core::confirm() { [[ $1 == 'USB enrollment:'* ]]; }
-    run usb::profile_preflight office
-    [ "$status" -eq 3 ]
+    [ "$status" -eq 1 ]
+    [[ $output == *'Set up USB protection'* ]]
     [ ! -e "$USB_STATE_DIR/enrolled" ]
-    [ -L "$USB_UNIT_DIR/usbguard.service" ]
-    run ! grep -q 'systemctl enable\|usbguard list-devices' "$TEST_CALLS"
+    [ ! -s "$TEST_CALLS" ]
+    usb::apply
+    [ "$(usb::active_profile)" = legacy ]
+    [ ! -f "$USB_STATE_DIR/profiles/office.rules" ]
+    : >"$TEST_CALLS"
+    usb::profile_preflight office
+    grep -q '^confirm' "$TEST_CALLS"
+    run ! grep -Eq 'systemctl (enable|restart)|^packages' "$TEST_CALLS"
+    [ ! -f "$USB_STATE_DIR/profiles/office.rules" ]
+    [ "$(usb::active_profile)" = legacy ]
+}
+
+@test "remembering an already allowed matching legacy device is a no-op" {
+    usb::apply
+    : >"$TEST_CALLS"
+    usb::allow 7 --permanent
+    run ! grep -Eq '^backup|append-rule|allow-device|restart' "$TEST_CALLS"
+    [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$TEST_POLICY" ]
 }
