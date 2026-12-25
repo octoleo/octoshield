@@ -311,7 +311,7 @@ containers::localize() (
         core::die 'A local override already exists. Review it in your Compose project instead of overwriting it.'
         return 1
     }
-    core::confirm "Restrict $(jq -r .project <<<"$context") / $service to this computer? Remote clients lose access through these ports. Only this service restarts, retaining mounted volumes and its current image. Unmounted changes are lost. Include $destination in future deployments. Applied configuration at $snapshot may contain secrets and cannot restore the original state." || return 1
+    core::confirm "Restrict $(jq -r .project <<<"$context") / $service to this computer? Remote clients lose access through these ports. Only this service restarts, retaining mounted volumes and its current image. Unmounted changes are lost. Include $destination in future deployments. Applied configuration at $snapshot may contain secrets and cannot restore the original state." || return
     current=$(containers::_context "$id") || return 1
     [[ $(containers::_token "$current") == "$token" ]] || {
         core::die 'The service changed while confirmation was open. Refresh the plan before retrying.'
