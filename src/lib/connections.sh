@@ -313,7 +313,7 @@ connections::list() {
         findings=$(profile_controls::_network_differences "$previous" "$current" "$policy") || return 1
         result=$(jq -c --argjson previous "$previous" --argjson policy "$policy" '
             ($previous.connections|INDEX(.uuid)) as $old |
-            map(.expected=(($old[.uuid]//{})+$policy[.uuid]))' <<<"$result") || return 1
+            map(.expected=(($old[.uuid]//{})+$policy.connections[.uuid]))' <<<"$result") || return 1
     fi
     # Keep all findings for one UUID together with its authenticated record.
     jq -cn --arg profile "$profile" --argjson connections "$result" --argjson incomplete "$incomplete" \
@@ -328,7 +328,7 @@ connections::list() {
             | .next_cursor=$last | .connections |= map(select(.uuid!=$last)) | .findings |= map(select(.uuid!=$last)))
         | if .next_cursor!="" then
             if .next_cursor <= $cursor then error("Connection inspection timed out")
-            else .incomplete=true | .findings |= map(select(.field!="shared")) end
+            else .incomplete=true end
           else . end
         | .connections |= sort_by(.active|not)
         | .findings |= sort_by(.field|IN("autoconnect","discovery","mac")|not)'
@@ -380,6 +380,18 @@ connections::_record_setting() {
     profile_controls::_write network "$updated"
 }
 
+# Updating the comparison record is not evidence that the profile matches.
+connections::_verify_profile() {
+    [[ $1 != unmanaged ]] || return 0
+    if profile_controls::verify_and_record network "$1" "$2"; then
+        profiles::_result network applied 'Saved settings verified. Active settings are inspected separately.'
+    elif [[ $? == 5 ]]; then
+        profiles::_result network pending 'Some saved settings still differ from the network profile.'
+    else
+        return 1
+    fi
+}
+
 connections::reconcile() {
     local saved current reviewed updated profile
     core::require_root || return 1
@@ -407,7 +419,7 @@ connections::reconcile() {
     updated=$(jq -c --argjson observed "$current" --arg expected "$(profile_controls::_hash <<<"$current")" '.observed=$observed|.expected=$expected' <<<"$saved") || return 1
     profile_controls::_write network "$updated" || return 1
     profile=$(profiles::active network) || return 1
-    if [[ $profile != unmanaged ]]; then profiles::_result network pending 'External saved settings accepted after review; inspect profile differences before applying.' || return 1; fi
+    connections::_verify_profile "$profile" "$current" || return 1
     core::record 'CONNECTION reconcile reviewed native settings' || return 1
     core::log 'Current saved network settings accepted. Original recovery baseline retained; no connection was changed.'
 }
@@ -482,7 +494,7 @@ connections::_save() {
     policy=$(profile_controls::_network_expected "$before" "$config" "$baseline") || return 1
     # Ethernet autoconnect can be tracked without a profile default.
     patch=$(jq -ce --arg id "$uuid" --arg a "$auto" --arg d "$discovery" --arg m "$mac" --argjson policy "$policy" '
-        ((first((.observed//.before).connections[]?|select(.uuid==$id))//{}) + $policy[$id]) |
+        ((first((.observed//.before).connections[]?|select(.uuid==$id))//{}) + $policy.connections[$id]) |
         {autoconnect,llmnr,mdns,mac} |
         if $a=="keep" then del(.autoconnect) else . end |
         if $d=="keep" then del(.llmnr,.mdns) else . end |
@@ -545,16 +557,7 @@ connections::_save() {
         core::die 'The connection change did not verify. No reconnect was attempted. Check its settings and saved recovery baseline.'
         return 1
     fi
-    if [[ $profile != unmanaged ]]; then
-        # Other pending profile edits remain pending. Never absorb unrelated work.
-        if profile_controls::verify_and_record network "$profile" "$after"; then
-            profiles::_result network applied 'Saved connection verified. Active settings are inspected separately.' || return 1
-        elif [[ $? == 5 ]]; then
-            profiles::_result network pending 'Saved connection verified. Other profile settings still need Apply.' || return 1
-        else
-            return 1
-        fi
-    fi
+    connections::_verify_profile "$profile" "$after" || return 1
     core::record "CONNECTION $uuid $profile $auto $discovery $mac" || return 1
     core::log 'Saved connection choices verified. No reconnect was requested.'
 }
