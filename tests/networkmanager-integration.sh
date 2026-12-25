@@ -22,13 +22,13 @@ root=$2 temporary=$3 original_namespace=$4
     exit 1
 }
 mount --make-rprivate /
-for directory in /etc/NetworkManager /run/NetworkManager /var/lib/NetworkManager /run/dbus; do
+# Ubuntu's vendor keyfile rules can mark dummy interfaces strictly unmanaged,
+# even with device.managed=1. Use only this namespace's settings and profiles.
+for directory in /etc/NetworkManager /run/NetworkManager /var/lib/NetworkManager /run/dbus \
+    /usr/lib/NetworkManager/conf.d /usr/lib/NetworkManager/system-connections; do
     mkdir -p "$directory"
     mount -t tmpfs tmpfs "$directory"
 done
-# Hide vendor connection profiles as well, including any runner configuration.
-mkdir -p /usr/lib/NetworkManager/system-connections
-mount -t tmpfs tmpfs /usr/lib/NetworkManager/system-connections
 mkdir -p /etc/NetworkManager/system-connections /etc/NetworkManager/conf.d
 cat >/etc/NetworkManager/NetworkManager.conf <<'CONFIG'
 [main]
