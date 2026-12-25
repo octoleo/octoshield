@@ -59,11 +59,11 @@ notify_fixture::status_changes() {
     [ "$(cat "$NOTIFY_LOG")" = 'USB approval required' ]
 }
 
-@test 'network change is announced without exposing identifiers' {
+@test 'ordinary network changes without affected sharing remain quiet' {
     local next
     next=$(jq '.network.fingerprint = "other"' <<<"$CURRENT")
     notify_fixture::status_changes "$CURRENT" "$next"
-    [ "$(cat "$NOTIFY_LOG")" = 'Network connection changed' ]
+    [ ! -e "$NOTIFY_LOG" ]
 }
 
 @test 'effective protection change produces a review notice' {
@@ -190,13 +190,11 @@ notify_fixture::recover() {
     stopped=$(notify::settle "$old" "$(jq '.checked_at=2 | .exposures.containers.publications={}' <<<"$old")")
     snapshot=$(jq '.containers[0] |= (.id="two" | .name="replacement" | .ports["80/tcp"]|=reverse)' <<<"$snapshot")
     [ "$(status::_publications "$snapshot")" = "$publications" ]
-    # A missing service can return before or after the grace period without
-    # an intermediate poll. The deadline runs from its last verified presence.
+    # A slow recreation with identical scope is still the same Compose service.
     notify_fixture::status_changes "$stopped" "$(jq '.checked_at=180' <<<"$old")"
     [ ! -e "$NOTIFY_LOG" ]
-    notify_fixture::status_changes "$stopped" "$(jq '.checked_at=181' <<<"$old")"
-    [ "$(cat "$NOTIFY_LOG")" = "containers $token" ]
-    rm "$NOTIFY_LOG"
+    notify_fixture::status_changes "$stopped" "$(jq '.checked_at=480' <<<"$old")"
+    [ ! -e "$NOTIFY_LOG" ]
     new=$(notify::settle "$stopped" "$(jq '.checked_at=3' <<<"$old")")
     notify_fixture::status_changes "$old" "$stopped"
     notify_fixture::status_changes "$stopped" "$new"
@@ -210,7 +208,9 @@ notify_fixture::recover() {
     : >"$NOTIFY_LOG"
     stopped=$(notify::settle "$new" "$(jq '.checked_at=200 | .exposures.containers.publications={}' <<<"$new")")
     notify_fixture::status_changes "$stopped" "$(jq '.checked_at=201' <<<"$new")"
-    [ "$(cat "$NOTIFY_LOG")" = "containers $token" ]
+    [ ! -s "$NOTIFY_LOG" ]
+    notify_fixture::status_changes "$stopped" "$(jq '.checked_at=202 | .exposures.containers.publications={fresh:["new/*"]}' <<<"$new")"
+    [ "$(cat "$NOTIFY_LOG")" = 'containers fresh' ]
 }
 
 @test 'deliberately disabled monitoring is quiet and a failed protection opens the right control' {

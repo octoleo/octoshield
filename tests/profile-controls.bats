@@ -13,7 +13,6 @@ setup() {
     connections::_run() { [[ $1 == nmcli ]] && declare -F nmcli >/dev/null && "$@"; }
     CORE_STATE="$BATS_TEST_TMPDIR/state"
     PROFILE_ETC="$BATS_TEST_TMPDIR/etc"
-    PROFILE_RUN="$BATS_TEST_TMPDIR/run"
     mkdir -m700 "$CORE_STATE"
     mkdir -p "$PROFILE_ETC/ufw" "$PROFILE_ETC/default"
     printf 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\nDEFAULT_OUTPUT_POLICY="ACCEPT"\nDEFAULT_FORWARD_POLICY="DROP"\n' >"$PROFILE_ETC/default/ufw"
@@ -415,7 +414,8 @@ drift_monitor() {
     jq -e '.autoconnect=="no" and .llmnr=="0" and .mdns=="0" and .mac=="stable"' "$NET"
     grep -qx 'wifi.scan-rand-mac-address=yes' "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf"
     grep -qx 'wifi.iwd.autoconnect=false' "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf"
-    grep -qx "backup $PROFILE_RUN/NetworkManager/system-connections" "$CALLS"
+    run grep -q 'NetworkManager/system-connections' "$CALLS"
+    [ "$status" -eq 1 ]
     profile_controls::apply network office
     [ "$(jq -r .autoconnect "$NET")" = yes ]
     profile_controls::restore network
