@@ -276,11 +276,11 @@ profile_controls::_network_changes() {
     while IFS= read -r line; do [[ -z $line ]] || core::log "$line" || return 1; done <<<"$changes"
 }
 profile_controls::conflict() {
-    local control=$1 saved current expected file snapshot policy=null differences
+    local control=$1 saved current expected file snapshot=${4-} policy=null differences
     file="$(profile_controls::_directory)/$control.json"
     [[ -e $file || -L $file || -n ${2-} ]] || return 0
     saved=$(profile_controls::_read "$control") || return 1
-    snapshot=$(profile_controls::snapshot "$control") || return 1
+    [[ -n $snapshot ]] || snapshot=$(profile_controls::snapshot "$control") || return 1
     if [[ $control == monitor && -n ${2-} ]]; then
         [[ "$saved $snapshot" == "$2" ]] && return 0
         core::die 'Monitoring or its recovery record changed during review. Check the collector in Settings.'
@@ -394,8 +394,9 @@ profile_controls::_same_firewall() {
 }
 
 profile_controls::preflight() {
-    local control=$1 profile=$2 config=${3-} command value
+    local control=$1 profile=$2 config=${3-} command value snapshot=${5-}
     [[ -n $config ]] || config=$(profiles::get "$profile" "$control") || return 1
+    [[ -n $snapshot ]] || snapshot=$(profile_controls::snapshot "$control") || return 1
     case "$control" in
         firewall)
             if ! command -v ufw >/dev/null 2>&1 || ! command -v iptables-save >/dev/null 2>&1 || ! command -v ip6tables-save >/dev/null 2>&1; then
@@ -407,7 +408,7 @@ profile_controls::preflight() {
             profile_controls::_standard_ufw_hooks || return 1
             if profile_controls::_same_firewall "$config"; then
                 core::log 'Existing firewall permissions verified. No replacement needed.'
-                profile_controls::conflict firewall
+                profile_controls::conflict firewall "" "" "$snapshot"
                 return
             fi
             profile_controls::_firewall_replacement review || return 1
@@ -427,10 +428,9 @@ profile_controls::preflight() {
             ;;
         services)
             core::log 'Disabled services stop and are masked. SSH or remote desktop sessions may disconnect. Keep a wired or built-in keyboard available before disabling Bluetooth.'
-            value=$(profile_controls::_services_snapshot services) || return 1
             local baseline
-            baseline=$(profile_controls::_read services 2>/dev/null) || baseline=$(jq -c '{before:.}' <<<"$value") || return 1
-            value=$(profile_controls::_service_checks "$value" "$config" "$baseline") || return 1
+            baseline=$(profile_controls::_read services 2>/dev/null) || baseline=$(jq -c '{before:.}' <<<"$snapshot") || return 1
+            value=$(profile_controls::_service_checks "$snapshot" "$config" "$baseline") || return 1
             jq -r '[.[]|select(.verified|not)] | unique_by(.group)[] | "  " + (.group | gsub("_"; " ") | (.[0:1]|ascii_upcase) + .[1:]) + " " + .policy' <<<"$value" >&2 || return 1
             profile_controls::_required_services "$value" || return 1
             ;;
@@ -444,8 +444,7 @@ profile_controls::preflight() {
             ;;
         *) return 1 ;;
     esac
-    [[ -n ${4-} ]] || profile_controls::snapshot "$control" >/dev/null || return 1
-    profile_controls::conflict "$control" "${4-}" "$config"
+    profile_controls::conflict "$control" "${4-}" "$config" "$snapshot"
 }
 profile_controls::_permanent_rules() {
     local profile=$1 config=$2 identifier port protocol source interface expiry

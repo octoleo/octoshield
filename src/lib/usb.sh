@@ -340,7 +340,11 @@ usb::profile_preflight() {
     local name=${1-} policy devices current after current_policy
     core::require_root && usb::_profile_name "$name" && usb::_paths || return 1
     if [[ ! -f "$USB_STATE_DIR/enrolled" ]]; then
-        CORE_RESULT=usb_setup core::log 'Set up USB protection in Devices before switching profiles.'
+        if [[ -f "$USB_STATE_DIR/pending" ]] || usb::_unmanaged; then
+            CORE_RESULT=failed_usb core::log "$(usb::profile_snapshot | jq -r .status.summary)"
+        else
+            CORE_RESULT=usb_setup core::log 'Set up USB protection in Devices before switching profiles.'
+        fi
         return 1
     fi
     usb::_managed || return

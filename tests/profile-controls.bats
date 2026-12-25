@@ -1053,3 +1053,14 @@ RULES
     run grep -E '^ufw (reload|default|--force|logging|allow)' "$CALLS"
     [ "$status" -eq 1 ]
 }
+
+@test 'service preview reuses the reviewed observation and changes nothing' {
+    local reads="$BATS_TEST_TMPDIR/preview-reads"
+    profile_controls::_services_snapshot() {
+        echo "$1" >>"$reads"
+        echo '{"units":[]}'
+    }
+    profile_controls::preflight services conference
+    [ "$(cat "$reads")" = services ]
+    [ ! -s "$CALLS" ]
+}
