@@ -32,7 +32,7 @@ The packaged prompt agent can ask while the window is closed. Disabling **Ask wh
 
 Select a saved network, then **Edit**. Set automatic connection, local discovery or the Wi-Fi MAC address. Choose **Save changes** to review the selected edits or **Cancel** to discard them. Unedited mixed settings stay intact. The terminal menu is `octoshield connections`.
 
-For a difference on that network, **Restore** reapplies the effective preference and preserves inheritance. **Keep** saves the current value as an exception for this profile. [Review all saved networks](recovery.md#network-profiles) separately to update the comparison record.
+The Dashboard opens a flagged connection without connecting to it or discarding an edit. Look for **Review** in the list for other affected networks. **Restore** keeps the profile preference. **Keep** creates an exception. [Review external changes](recovery.md#network-profiles) separately when the saved value already matches.
 
 Automatic connection needs no reconnect. Use **Connect** for an offline network or **Reconnect** to activate a pending change. DNS discovery may remain unverified even when NetworkManager has applied the settings.
 

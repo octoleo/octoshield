@@ -47,6 +47,7 @@ typedef enum {
     RELEASE_INSPECTION = 64U,
     CONTAINER_PLAN_INSPECTION = 128U
 } Inspection;
+typedef enum { PRIVACY_NO_NOTICE, PRIVACY_EXTERNAL, PRIVACY_SHARED } PrivacyNotice;
 #define OCTOSHIELD_APPLICATION_ID "io.vdm.OctoShield"
 #define BRAND_RESOURCE_DARK "/io/vdm/OctoShield/branding/OctoShield-dark.png"
 #define BRAND_RESOURCE_LIGHT "/io/vdm/OctoShield/branding/OctoShield-light.png"
@@ -328,7 +329,6 @@ struct App {
     GtkWidget *privacy_edit;
     GtkWidget *privacy_save;
     GtkExpander *privacy_details;
-    GtkWidget *privacy_review;
     GtkWidget *privacy_connect;
     GtkWidget *privacy_discard;
     GtkWidget *privacy_first;
@@ -425,7 +425,7 @@ static gboolean show_connections(App *app, JsonObject *root);
 static void privacy_actions(App *app, gboolean enabled);
 static void privacy_clear_draft(App *app);
 static GtkDropDown *privacy_field(App *app, guint i);
-static gboolean privacy_findings(App *app, JsonObject *root, GHashTable *affected);
+static PrivacyNotice privacy_findings(App *app, JsonObject *root);
 static void inspect_diagnostics(App *app, const char *topic, guint offset, const char *target);
 static gboolean show_diagnostics(App *app, JsonObject *root);
 static gboolean show_container_plan(App *app, JsonObject *root);
@@ -1383,9 +1383,6 @@ static void clear_private_state(App *app)
     gtk_widget_set_visible(app->privacy_next, FALSE);
     clear_list(app->privacy_findings);
     gtk_expander_set_expanded(app->privacy_details, FALSE);
-    gtk_expander_set_label(app->privacy_details, "Advanced");
-    g_object_set_data(G_OBJECT(app->privacy_review), "profile", NULL);
-    gtk_button_set_label(GTK_BUTTON(app->privacy_review), "Review…");
     clear_list(app->history);
     gtk_label_set_text(app->history_note, "Refresh to inspect recent changes.");
     gtk_drop_down_set_model(app->privacy_connection, NULL);
@@ -4172,7 +4169,7 @@ static void focus_reviewed_row(App *app)
             GtkWidget *first = gtk_widget_get_first_child(GTK_WIDGET(app->privacy_findings));
             while (first && !gtk_widget_get_visible(first)) first = gtk_widget_get_next_sibling(first);
             if (first) target = first;
-        } else if (gtk_expander_get_expanded(app->privacy_details)) target = app->privacy_review;
+        }
     } else if (g_str_equal(topic, "monitor") && g_strcmp0(page, "monitoring") == 0) {
         target = app->monitor_inspect;
     } else if (g_str_equal(topic, "diagnostics") && g_strcmp0(page, "diagnostics") == 0) {
@@ -4190,6 +4187,7 @@ static void review_connections(App *app, gboolean warning)
 {
     select_page(app, "privacy");
     if (warning && !app->privacy_target) {
+        gtk_expander_set_expanded(app->privacy_details, FALSE);
         app->review_focus = "network";
         *app->privacy_cursor = 0;
     }
@@ -4648,7 +4646,6 @@ static void privacy_actions(App *app, gboolean enabled)
     gtk_widget_set_sensitive(app->privacy_discard, enabled);
     gtk_widget_set_sensitive(app->privacy_connect, ready && !editing);
     gtk_widget_set_sensitive(GTK_WIDGET(app->privacy_findings), enabled && app->connections_loaded && !editing);
-    gtk_widget_set_sensitive(app->privacy_review, enabled && app->connections_loaded && !editing);
     gtk_widget_set_visible(GTK_WIDGET(app->privacy_details), !editing);
 }
 
@@ -4696,7 +4693,8 @@ static void privacy_selected(GObject *object, GParamSpec *property, gpointer dat
     gboolean visible = FALSE;
     const char *uuid = string_member(item, "uuid", NULL);
     for (GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(app->privacy_findings)); row; row = gtk_widget_get_next_sibling(row)) {
-        gboolean match = uuid && g_strcmp0(uuid, g_object_get_data(G_OBJECT(row), "uuid")) == 0;
+        const char *owner = g_object_get_data(G_OBJECT(row), "uuid");
+        gboolean match = !owner || g_strcmp0(uuid, owner) == 0;
         gtk_widget_set_visible(row, match);
         visible |= match;
     }
@@ -4707,8 +4705,8 @@ static void privacy_selected(GObject *object, GParamSpec *property, gpointer dat
         g_str_equal(state, "verified") ? "Active settings verified." :
         g_str_equal(state, "inactive") ? "Saved · Not connected" :
         g_str_equal(state, "pending") ? (boolean_member(runtime, "reconnect") ?
-            "Reconnect to use the saved settings." : "DNS discovery differs from the saved settings.") :
-        "Active settings could not be verified.";
+            "Reconnect to use the saved settings." : "Active settings differ from the saved settings.") :
+        "Unable to verify active settings.";
     g_autofree gchar *message = g_strdup_printf("%s%s", summary,
         *app->privacy_next_cursor ? "\nMore saved connections are available." :
         app->connections_incomplete ? "\nSome connections could not be inspected. Refresh to retry." : "");
@@ -4737,8 +4735,7 @@ static gboolean show_connections(App *app, JsonObject *root)
         (*next && (!g_uuid_string_is_valid(next) || strcmp(next, app->privacy_cursor) <= 0))) return FALSE;
     gboolean reviewing = !app->privacy_target && g_strcmp0(app->review_focus, "network") == 0 &&
         g_strcmp0(gtk_stack_get_visible_child_name(app->pages), "privacy") == 0;
-    g_autoptr(GHashTable) affected = g_hash_table_new(g_str_hash, g_str_equal);
-    gboolean shared = privacy_findings(app, root, affected);
+    PrivacyNotice notice = privacy_findings(app, root);
     g_strlcpy(app->privacy_next_cursor, next, sizeof(app->privacy_next_cursor));
     gtk_widget_set_visible(app->privacy_first, *app->privacy_cursor != 0);
     gtk_widget_set_visible(app->privacy_next, *next != 0);
@@ -4768,13 +4765,13 @@ static gboolean show_connections(App *app, JsonObject *root)
         const char *uuid = string_member(connection, "uuid", "");
         if (!g_uuid_string_is_valid(uuid)) continue;
         gboolean active = boolean_member(connection, "active");
-        gboolean changed = g_hash_table_contains(affected, uuid);
+        gboolean changed = boolean_member(connection, "review");
         const char *state = string_member(object_member(connection, "runtime"), "state", "");
         gboolean reconnect = active && g_str_equal(state, "pending");
-        g_autofree gchar *raw = g_strdup_printf("%.100s%s%s", string_member(connection, "name", "Saved connection"),
-            active ? " · connected" : "", changed || reconnect ? " · Review" : "");
+        g_autofree gchar *raw = g_strdup_printf("%.100s%s", string_member(connection, "name", "Saved connection"), active ? " · connected" : "");
         g_autofree gchar *name = octoshield_text_sanitize(raw, -1);
-        gtk_string_list_append(names, name);
+        g_autofree gchar *marked = changed || reconnect ? g_strconcat("Review · ", name, NULL) : NULL;
+        gtk_string_list_append(names, marked ? marked : name);
         guint index = json_array_get_length(app->connection_data);
         if (changed && mismatch == GTK_INVALID_LIST_POSITION) mismatch = index;
         if (reconnect && pending == GTK_INVALID_LIST_POSITION) pending = index;
@@ -4803,11 +4800,11 @@ static gboolean show_connections(App *app, JsonObject *root)
     if (reviewing) {
         if (mismatch != GTK_INVALID_LIST_POSITION) selected_index = mismatch;
         else if (pending != GTK_INVALID_LIST_POSITION) selected_index = pending;
-        else if (!shared) {
+        else if (notice != PRIVACY_SHARED) {
             if (unknown != GTK_INVALID_LIST_POSITION) selected_index = unknown;
             if (g_strcmp0(app->privacy_cursor, app->privacy_fallback)) {
                 if (*next && !app->privacy_fallback &&
-                    (unknown != GTK_INVALID_LIST_POSITION || gtk_expander_get_expanded(app->privacy_details)))
+                    (unknown != GTK_INVALID_LIST_POSITION || notice == PRIVACY_EXTERNAL))
                     app->privacy_fallback = g_strdup(app->privacy_cursor);
                 more = *next ? next : app->privacy_fallback;
             }
@@ -4912,7 +4909,20 @@ static GtkWidget *privacy_resolution(App *app, const char *uuid, int field, cons
     return button;
 }
 
-static gboolean privacy_findings(App *app, JsonObject *root, GHashTable *affected)
+static void privacy_reconcile_clicked(GtkButton *button, gpointer data)
+{
+    App *app = data;
+    if (!app->connections_loaded || app->privacy_target || app->operation) return;
+    const char *profile = g_object_get_data(G_OBJECT(button), "profile");
+    if (profile) {
+        change_profile(app, "apply", profile, "network");
+        return;
+    }
+    const char *args[] = {"connections", "reconcile"};
+    start_action(app, "Review external network changes", "Compare current saved NetworkManager settings with OctoShield's record. Accepting changes updates tracking only and retains the original recovery baseline.", TRUE, TRUE, G_N_ELEMENTS(args), args);
+}
+
+static PrivacyNotice privacy_findings(App *app, JsonObject *root)
 {
     clear_list(app->privacy_findings);
     JsonArray *connections = array_member(root, "connections");
@@ -4952,7 +4962,6 @@ static gboolean privacy_findings(App *app, JsonObject *root, GHashTable *affecte
             if (g_strcmp0(uuid, string_member(candidate, "uuid", NULL)) == 0) { item = candidate; break; }
         }
         if (!item || !g_uuid_string_is_valid(uuid)) continue;
-        g_hash_table_add(affected, (gpointer)uuid);
         g_autofree gchar *summary = g_strdup_printf("Saved %s · Expected %s", saved, expected);
         GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
         if (string_member(item, "token", NULL)) {
@@ -4969,27 +4978,15 @@ static gboolean privacy_findings(App *app, JsonObject *root, GHashTable *affecte
         g_object_set_data_full(G_OBJECT(row), "uuid", g_strdup(uuid), g_free);
         gtk_list_box_append(app->privacy_findings, row);
     }
-    gboolean apply = shared && !external && !g_str_equal(id, "unmanaged");
-    g_object_set_data_full(G_OBJECT(app->privacy_review), "profile", apply ? g_strdup(id) : NULL, g_free);
-    gtk_button_set_label(GTK_BUTTON(app->privacy_review), apply ? "Apply network profile…" : "Review…");
-    gtk_expander_set_label(app->privacy_details, shared ? "Shared privacy settings differ from the profile" :
-        external ? "Review changes to saved networks" : matched ? "Changed settings already match the profile" : "Advanced");
-    if (!app->privacy_target && g_strcmp0(app->review_focus, "network") == 0)
-        gtk_expander_set_expanded(app->privacy_details, shared || ((external || matched) && !g_hash_table_size(affected)));
-    return shared;
-}
-
-static void privacy_reconcile_clicked(GtkButton *button, gpointer data)
-{
-    App *app = data;
-    if (!app->connections_loaded || app->privacy_target || app->operation) return;
-    const char *profile = g_object_get_data(G_OBJECT(button), "profile");
-    if (profile) {
-        change_profile(app, "apply", profile, "network");
-        return;
-    }
-    const char *args[] = {"connections", "reconcile"};
-    start_action(app, "Review external network changes", "Compare current saved NetworkManager settings with OctoShield's record. Accepting changes updates tracking only and retains the original recovery baseline.", TRUE, TRUE, G_N_ELEMENTS(args), args);
+    if (!shared && !external && !matched) return PRIVACY_NO_NOTICE;
+    /* A row without a UUID concerns all saved networks, even on an empty page. */
+    gboolean apply = shared && !external && !matched && !g_str_equal(id, "unmanaged");
+    GtkWidget *review = clicked_button(apply ? "Apply network profile…" : "Review…", G_CALLBACK(privacy_reconcile_clicked), app);
+    if (apply) g_object_set_data_full(G_OBJECT(review), "profile", g_strdup(id), g_free);
+    const char *notice = shared ? "Shared privacy settings differ from the profile" :
+        external ? "Changes to saved networks" : "Changed settings already match the profile";
+    gtk_list_box_append(app->privacy_findings, control_row(notice, NULL, review));
+    return shared ? PRIVACY_SHARED : PRIVACY_EXTERNAL;
 }
 
 static void privacy_reconnect_clicked(GtkButton *button, gpointer data)
@@ -5055,14 +5052,10 @@ static void build_privacy(App *app)
     gtk_box_append(GTK_BOX(page), buttons);
     GtkWidget *details = gtk_expander_new("Advanced");
     app->privacy_details = GTK_EXPANDER(details);
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_expander_set_child(GTK_EXPANDER(details), box);
     gtk_box_append(GTK_BOX(page), details);
-    group = group_new(box, "", NULL);
-    app->privacy_review = clicked_button("Review…", G_CALLBACK(privacy_reconcile_clicked), app);
-    group_add(group, control_row("All saved networks", NULL, app->privacy_review));
     app->privacy_source = GTK_LABEL(text_label("Configuration sources appear after inspection.", "dim-label"));
-    gtk_label_set_selectable(app->privacy_source, TRUE); gtk_box_append(GTK_BOX(box), GTK_WIDGET(app->privacy_source));
+    gtk_label_set_selectable(app->privacy_source, TRUE);
+    gtk_expander_set_child(app->privacy_details, GTK_WIDGET(app->privacy_source));
     g_signal_connect(app->privacy_connection, "notify::selected", G_CALLBACK(privacy_selected), app);
 }
 

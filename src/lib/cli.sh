@@ -499,9 +499,7 @@ cli::connections_menu() {
               (if $f.uuid=="" then "Shared NetworkManager settings" else (first($rows[]|select(.uuid==$f.uuid)|.name)//$f.uuid) end)
               +" · "+$f.field+" · "+(if $f.expected==$f.saved then "changed outside OctoShield, now matches profile"
                 else "expected "+$f.expected+", saved "+$f.saved end))' <<<"$document" | cli::safe_text || return 1
-        choices=$(jq -c '[select(.profile!="unmanaged") | .findings[]? |
-                select(.expected!=.saved and (.field|IN("autoconnect","discovery","mac")))|.uuid] as $affected |
-            (.connections|map(.review=(.uuid as $id|($affected|index($id))!=null))|sort_by(.review|not)|map(.label=(.name+" · "+.type+" · "+
+        choices=$(jq -c '(.connections|sort_by(.review|not)|map(.label=(.name+" · "+.type+" · "+
                 (if .active then .interface elif .active_known then "offline" else "active status unknown" end)))) +
             [{label:"Review external changes to tracking only"}] +
             (if (.next_cursor//"")!="" then [{label:"Next connections",cursor:.next_cursor}] else [] end) +

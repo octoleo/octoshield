@@ -311,9 +311,10 @@ connections::list() {
             policy=$(profile_controls::_network_expected "$current" "$config" "$baseline") || return 1
         fi
         findings=$(profile_controls::_network_differences "$previous" "$current" "$policy") || return 1
-        result=$(jq -c --argjson previous "$previous" --argjson policy "$policy" '
+        result=$(jq -c --argjson previous "$previous" --argjson policy "$policy" --argjson findings "$findings" '
             ($previous.connections|INDEX(.uuid)) as $old |
-            map(.expected=(($old[.uuid]//{})+$policy.connections[.uuid]))' <<<"$result") || return 1
+            INDEX($findings[] | select($policy!=null and .expected!=.saved and (.field|IN("autoconnect","discovery","mac"))); .uuid) as $review |
+            map(.expected=(($old[.uuid]//{})+$policy.connections[.uuid]) | .review=($review[.uuid]!=null))' <<<"$result") || return 1
     fi
     # Keep all findings for one UUID together with its authenticated record.
     jq -cn --arg profile "$profile" --argjson connections "$result" --argjson incomplete "$incomplete" \
@@ -375,9 +376,8 @@ connections::_record_setting() {
         .observed=(.observed//.before) |
         if all(.observed.connections[]; .uuid!=$uuid) then .observed.connections+=[$original] else . end |
         .observed.connections|= (map(if .uuid==$uuid then .+$patch else . end)|sort_by(.uuid)) end' <<<"$saved") || return 1
-    expected=$(jq -c .observed <<<"$updated" | profile_controls::_hash) || return 1
-    updated=$(jq -c --arg expected "$expected" '.expected=$expected' <<<"$updated") || return 1
-    profile_controls::_write network "$updated"
+    expected=$(jq -ce .observed <<<"$updated") || return 1
+    profile_controls::_record_actual network "$expected" "$updated"
 }
 
 # Updating the comparison record is not evidence that the profile matches.
@@ -393,7 +393,7 @@ connections::_verify_profile() {
 }
 
 connections::reconcile() {
-    local saved current reviewed updated profile
+    local saved current reviewed profile
     core::require_root || return 1
     controls::local_console || return 1
     local CONNECTIONS_DEADLINE=$((SECONDS + 30))
@@ -416,8 +416,7 @@ connections::reconcile() {
         return 1
     }
     core::backup "$(profile_controls::_directory)/network.json" || return 1
-    updated=$(jq -c --argjson observed "$current" --arg expected "$(profile_controls::_hash <<<"$current")" '.observed=$observed|.expected=$expected' <<<"$saved") || return 1
-    profile_controls::_write network "$updated" || return 1
+    profile_controls::_record_actual network "$current" "$saved" || return 1
     profile=$(profiles::active network) || return 1
     connections::_verify_profile "$profile" "$current" || return 1
     core::record 'CONNECTION reconcile reviewed native settings' || return 1

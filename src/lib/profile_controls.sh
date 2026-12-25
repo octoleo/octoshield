@@ -319,10 +319,11 @@ profile_controls::verify_and_record() {
     profile_controls::_write "$control" "$saved"
 }
 profile_controls::_record_actual() {
-    local control=$1 saved current=${2-}
-    saved=$(profile_controls::_read "$control") || return 1
+    local control=$1 current=${2-} saved=${3-} expected
+    [[ -n $saved ]] || saved=$(profile_controls::_read "$control") || return 1
     [[ -n $current ]] || current=$(profile_controls::snapshot "$control") || return 1
-    saved=$(jq -c --arg expected "$(profile_controls::_hash <<<"$current")" --argjson observed "$current" '.expected=$expected|.observed=$observed' <<<"$saved") || return 1
+    expected=$(profile_controls::_hash <<<"$current") || return 1
+    saved=$(jq -c --arg expected "$expected" --argjson observed "$current" '.expected=$expected|.observed=$observed' <<<"$saved") || return 1
     profile_controls::_write "$control" "$saved"
 }
 # Inactive UFW hides saved rules. Inspect its files and both live families

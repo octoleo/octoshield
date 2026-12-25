@@ -155,9 +155,9 @@ UFW matches the subnet and interface. Another network can reuse both before clea
 
 For a failed change, open **Firewall → Firewall recovery**. Review the available actions before applying a saved profile, accepting external changes or restoring the original firewall. The pending permission requires separate approval. See [firewall recovery](docs/recovery.md#recover-a-failed-firewall-change).
 
-In **Connections**, select a saved network and choose **Edit**. Change automatic connection, local discovery or the Wi-Fi MAC address. **Save changes** opens a confirmation for that connection. **Cancel** discards the edit. Mixed settings remain unchanged unless edited. Use **Next connections** for more entries or `octoshield connections` in a terminal.
+Open **Connections** to edit the selected or connected network. Choose **Edit** to change automatic connection, local discovery or the Wi-Fi MAC address. **Save changes** reviews your edits. **Cancel** discards them. Untouched mixed settings stay intact.
 
-For a difference on the selected connection, **Restore** reapplies the effective preference and preserves inheritance. **Keep** saves the reviewed value as an exception in the effective network profile. In `connections save`, these choices are `restore` and `accept`. The `keep` argument leaves the field untouched. [Review all saved networks](docs/recovery.md#network-profiles) separately to update the comparison record.
+A Dashboard warning opens the affected setting, even on an offline network. An open edit stays in place. **Restore** uses the profile preference. **Keep** saves an exception for that network. In `connections save`, these are `restore` and `accept`. The `keep` argument leaves the field untouched. See [reviewing external changes](docs/recovery.md#network-profiles).
 
 Automatic connection needs no reconnect. Choose **Connect** for an offline network or **Reconnect** for a pending change. DNS discovery can remain unverified even when NetworkManager has applied the saved settings.
 
@@ -189,7 +189,7 @@ The sidebar has seven destinations.
 
 **Inspection** opens from a system check or the Dashboard’s **Listening services** action. Review the target and consequences before confirming any change.
 
-Use **View latest result** to reopen operation details. On failure, expand **Technical details** to inspect private output locally. **Copy diagnostic report** includes only version information, the operation category, outcome and exit code.
+Successful changes update the page quietly. Use **View latest result** to reopen details. On failure, expand **Technical details** to inspect private output locally. **Copy diagnostic report** includes only versions, operation category, outcome and any exit code.
 
 ## Individual baseline controls
 
