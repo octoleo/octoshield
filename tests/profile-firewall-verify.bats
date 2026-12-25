@@ -445,3 +445,49 @@ fixture_config() {
     [ "$status" -eq 0 ]
     [ "$(cat "$TEST_MUTATIONS")" = "iptables -w 5 -D ufw-user-input -s 192.0.2.0/24 -i eth0 -p tcp --dport 443 -m time --datestop 1970-01-01T00:00:00 -j ACCEPT" ]
 }
+
+@test 'live packets cannot certify a missing or stale persisted allowance' {
+    local file
+    core::safe_file() { [[ -f $1 && ! -L $1 ]]; }
+    TEST_IPV4_RULES='-A ufw-user-input -p tcp --dport 443 -j ACCEPT'
+    TEST_IPV6_RULES='-A ufw6-user-input -p tcp --dport 443 -j ACCEPT'
+    file="$BATS_TEST_TMPDIR/user6.rules"
+    printf '*filter\n:ufw-user-input - [0:0]\n%s\nCOMMIT\n' "$TEST_IPV4_RULES" >"$BATS_TEST_TMPDIR/user.rules"
+    printf '*filter\n:ufw6-user-input - [0:0]\nCOMMIT\n' >"$file"
+    run ! profile_firewall::verify "$(fixture_config)" "$BATS_TEST_TMPDIR"
+    [[ $output == *'saved'* ]]
+    printf '*filter\n:ufw6-user-input - [0:0]\n%s\nCOMMIT\n' "$TEST_IPV6_RULES" >"$file"
+    profile_firewall::verify "$(fixture_config)" "$BATS_TEST_TMPDIR"
+    TEST_IPV4_RULES=''
+    TEST_IPV6_RULES=''
+    run ! profile_firewall::verify '{"rules":[]}' "$BATS_TEST_TMPDIR"
+    [[ $output == *'saved'* ]]
+}
+
+@test 'successive expired grants cannot fill the 256-rule chain' {
+    local clock=1700000000 cycle grant installed=''
+    date() {
+        if [[ $1 == +%s ]]; then echo "$clock"; else command date "$@"; fi
+    }
+    iptables() {
+        case $3 in
+            -A)
+                [[ -z $installed ]] || return 1
+                installed=${*:4}
+                ;;
+            -D)
+                [[ $installed == "${*:4}" ]] || return 1
+                installed=''
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    for ((cycle = 0; cycle < 257; cycle++)); do
+        grant=$(fixture_config 192.0.2.4 any tcp 443 "$((clock + 60))")
+        profile_firewall::temporary_apply "$grant"
+        [[ -n $installed ]]
+        clock=$((clock + 60))
+        profile_firewall::temporary_apply "$grant" delete
+        [[ -z $installed ]]
+    done
+}

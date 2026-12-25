@@ -289,11 +289,11 @@ fixture() {
 
 @test 'collector publishes atomically and preserves cache on failed validation' {
     ((EUID == 0)) || skip 'atomic root-owned publishing is exercised as root in package tests'
-    status::refresh
+    status::refresh full
     local original
     original=$(cat "$STATUS_DIRECTORY/status.json")
     status::collect() { printf '{}\n'; }
-    run status::refresh
+    run status::refresh full
     [ "$status" -ne 0 ]
     [ "$(cat "$STATUS_DIRECTORY/status.json")" = "$original" ]
     [ "$(command stat -c %a "$STATUS_DIRECTORY/status.json")" = 644 ]
@@ -694,10 +694,22 @@ usb_fixture() {
     old=$(date -d '10 seconds ago' +%s)
     jq --argjson old "$old" '.checked_at=$old|.system_checked_at=$old' "$STATUS_DIRECTORY/status.json" >"$STATUS_DIRECTORY/temp"
     mv "$STATUS_DIRECTORY/temp" "$STATUS_DIRECTORY/status.json"
-    status::control() { echo "$1" >>"$calls"; status::result active "Verified $1"; }
-    usb::profile_snapshot() { echo usb >>"$calls"; printf '%s\n' "$USB_SNAPSHOT"; }
-    status::disk_encryption() { echo disk >>"$calls"; status::result unknown 'Test'; }
-    repair::status() { echo repair >>"$calls"; status::result unknown 'Test'; }
+    status::control() {
+        echo "$1" >>"$calls"
+        status::result active "Verified $1"
+    }
+    usb::profile_snapshot() {
+        echo usb >>"$calls"
+        printf '%s\n' "$USB_SNAPSHOT"
+    }
+    status::disk_encryption() {
+        echo disk >>"$calls"
+        status::result unknown 'Test'
+    }
+    repair::status() {
+        echo repair >>"$calls"
+        status::result unknown 'Test'
+    }
     current=$(status::collect network)
     [ "$(cat "$calls")" = network ]
     jq -e --argjson old "$old" '.checked_at==$old and .controls.network.summary=="Verified network"' <<<"$current"

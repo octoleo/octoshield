@@ -23,7 +23,7 @@ setup() {
     core::supported_os() { return 0; }
     # Keep native probes inside this isolated shell fixture. The separate real
     # process/timeout boundary is exercised by tests/locking.bats.
-    core::refresh_status() { status::refresh; }
+    core::refresh_status() { status::refresh full; }
     controls::local_console() { return 0; }
     # Only redirect the transport's /run temporary directory. Private profile
     # and cache atomic writes still exercise the production mktemp behavior.
@@ -118,7 +118,7 @@ setup() {
     TEST_FAIL_CONTROL=network
     run api::main profile apply conference <<<'1 yes'
     [ "$status" -eq 4 ]
-    status::refresh
+    status::refresh full
     status::read | jq -e '.profiles.state=="switch_incomplete" and .profiles.active!="conference" and
         .profiles.assignments.services=="office" and .profiles.overrides=={} and
         .profiles.switch=={firewall:"verified",usb:"verified",network:"failed",services:"skipped"}'
