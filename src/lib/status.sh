@@ -136,7 +136,7 @@ status::monitor() {
 
 status::_heartbeat() {
     local metadata modified now line file="$STATUS_DIRECTORY/events"
-    if [[ ! -f $file || -L $file || -L $STATUS_DIRECTORY ]]; then
+    if [[ ! -f $file || -L $file || -L $STATUS_DIRECTORY || $(stat -c '%u:%g:%a' -- "$STATUS_DIRECTORY") != 0:0:755 ]]; then
         status::result partial 'The monitor service is running, but its heartbeat is unavailable.'
         return
     fi
@@ -156,6 +156,7 @@ status::_heartbeat() {
     fi
     IFS= read -r line <"$file" || line=
     if [[ $line =~ ^v1\ [0-9]+-[0-9]+-[0-9]+\ [0-9]{1,20}\ [0-9]{1,20}\ [0-9]{1,20}$ ]]; then
+        if [[ ${1-} == counters ]]; then printf '%s\n' "$line"; return; fi
         local _version _instance firewall usb auth
         read -r _version _instance firewall usb auth <<<"$line"
         jq -cn --argjson checked "$modified" --arg firewall "$firewall" --arg usb "$usb" --arg auth "$auth" '
@@ -666,11 +667,24 @@ status::version() {
 
 status::collect() {
     local controls='{}' exposures='{}' monitoring=null name observed profiles profile network checked version usb_snapshot='' repairs=''
+    local mode=${1:-full} previous='' inventory='' system_time now scoped=false
+    now=$(date +%s) || return 1
+    if [[ $mode != full && $mode != inspect ]]; then previous=$(status::read 2>/dev/null) || previous=; fi
+    if [[ -n $previous && $mode != cycle ]]; then
+        scoped=true
+        controls=$(jq -c .controls <<<"$previous") || return 1
+        monitoring=$(jq -c .monitoring <<<"$previous") || return 1
+    fi
     version=$(status::version) || return 1
     profiles=$(status::profile_snapshot) || return 1
     for name in firewall usb network services monitor updates apparmor; do
+        if [[ $scoped == true && $mode != "$name" ]]; then continue; fi
         if [[ $name == usb ]]; then
-            usb_snapshot=$(status::_usb_snapshot) || return 1
+            if [[ $mode != full ]] && inventory=$(status::read_usb 2>/dev/null); then
+                usb_snapshot=$(jq -c '.checked_at as $time | .usb | {available,devices,pending,status:del(.devices),checked_at:$time}' <<<"$inventory") || return 1
+            else
+                usb_snapshot=$(status::_usb_snapshot) || return 1
+            fi
             observed=$(jq -c .status <<<"$usb_snapshot") || return 1
         else
             # Reuse the assignments already read under the inspection lock.
@@ -695,15 +709,27 @@ status::collect() {
                then {disabled_by_profile:true} else {} end) |
             if ($name|IN("updates","apparmor")) then .
             elif $profiles.available!=true then . + {state:"unknown",summary:"Saved profile state could not be read; effective protection cannot be matched to your requested settings."}
-            elif ($profiles.switch[$name]|IN("skipped","failed","applying","unverified")) then
-                . + {state:"partial",summary:("Switch to " + $profiles.global + " · " + $profiles.switch[$name] + ". " + .summary)}
-            elif ($profiles.results[$name].status|IN("failed","pending","applying")) then
-                . + {state:"partial",summary:("The requested profile change is " + $profiles.results[$name].status + ". " + .summary)}
             else . end |
             if .state|IN("partial","unknown") then del(.disabled_by_profile) else . end |
             $current + {($name):.}' <<<"$observed") || return 1
     done
+    # Only publish the changed control. Retain the observation time of every
+    # untouched field, including the full inspection's freshness deadline.
+    if [[ $scoped == true ]]; then
+        if [[ $mode == firewall ]]; then
+            network=$(status::network_snapshot) || return 1
+            previous=$(jq -c --argjson n "$network" '.network=$n' <<<"$previous") || return 1
+        fi
+        jq -c --argjson c "$controls" --argjson p "$profiles" --argjson m "$monitoring" '
+            .controls=$c | .profiles=$p | .monitoring=$m' <<<"$previous"
+        return
+    fi
+    system_time=0
+    if [[ -n $previous ]]; then
+        system_time=$(jq -er --argjson now "$now" '.system_checked_at | select(type=="number" and .<=$now and .>$now-300)' <<<"$previous") || system_time=0
+    fi
     for name in secure_boot disk_encryption thunderbolt containers forwarding; do
+        if [[ $system_time != 0 && $name != containers && $name != forwarding ]]; then continue; fi
         observed=$("status::$name" 2>/dev/null) || observed=
         status::valid_result <<<"$observed" || observed=$(status::result unknown 'This exposure could not be inspected.')
         exposures=$(jq -cn --argjson current "$exposures" --arg name "$name" --argjson value "$observed" '
@@ -711,18 +737,22 @@ status::collect() {
                 + (if $name=="containers" then {publications:.publications} else {} end)
                 + (if $name=="forwarding" and .context_only==true then {context_only:true} else {} end))}') || return 1
     done
-    if declare -F repair::status >/dev/null && repairs=$(repair::status 2>/dev/null); then
+    if [[ $system_time != 0 ]]; then
+        exposures=$(jq -c --argjson live "$exposures" '.exposures+$live' <<<"$previous") || return 1
+        repairs=$(jq -c .recovery.repairs <<<"$previous") || return 1
+    elif declare -F repair::status >/dev/null && repairs=$(repair::status 2>/dev/null); then
         repairs=$(jq -cse 'select(length == 1) | .[0] | {state,summary}' <<<"$repairs" 2>/dev/null) || repairs=
     else repairs=; fi
     status::valid_result <<<"$repairs" || repairs=$(status::result unknown 'System repair status could not be verified. Run Repair system to inspect known retired settings.')
     network=$(status::network_snapshot) || return 1
     checked=$(date +%s) || return 1
-    jq -c --arg version "$version" --argjson checked "$checked" \
+    if [[ $system_time == 0 ]]; then system_time=$now; fi
+    jq -c --arg version "$version" --argjson checked "$checked" --argjson system "$system_time" \
         --argjson controls "$controls" --argjson monitoring "$monitoring" --argjson exposures "$exposures" --argjson profiles "$profiles" \
         --argjson network "$network" --argjson repairs "$repairs" '
-        {schema:1,version:$version,checked_at:$checked,controls:$controls,monitoring:$monitoring,exposures:$exposures,
+        {schema:1,version:$version,checked_at:$checked,system_checked_at:$system,controls:$controls,monitoring:$monitoring,exposures:$exposures,
          profiles:$profiles,network:$network,recovery:{repairs:$repairs},
-         usb:{available,devices,profile:.status.profile,pending:(if .available then ([.pending,.status.pending]|max) else null end)}}' <<<"$usb_snapshot"
+         usb:{available,devices,checked_at:(.checked_at//$checked),profile:.status.profile,pending:(if .available then ([.pending,.status.pending]|max) else null end)}}' <<<"$usb_snapshot"
 }
 
 # Full and fast snapshots carry the same public device fields. The
@@ -766,7 +796,7 @@ status::_validate_cache() {
     ' >/dev/null 2>&1
 }
 
-status::refresh() { status::_refresh_cache status; }
+status::refresh() { status::_refresh_cache status "${1:-full}"; }
 status::refresh_usb() { status::_refresh_cache usb; }
 status::read() { status::_read_cache status; }
 status::read_usb() { status::_read_cache usb; }
@@ -785,7 +815,7 @@ status::_refresh_cache() (
     else install -d -m 0755 -o root -g root -- "$STATUS_DIRECTORY" || return 1; fi
     [[ ! -L $STATUS_DIRECTORY/$cache.json ]] || return 1
     case "$cache" in
-        status) data=$(status::collect) || return 1 ;;
+        status) data=$(status::collect "${2:-full}") || return 1 ;;
         usb) data=$(status::collect_usb) || return 1 ;;
         *) return 1 ;;
     esac

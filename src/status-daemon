@@ -44,7 +44,7 @@ status_daemon::after_change() {
         # cannot block or unlock the parent. Unrelated descriptors fail closed.
         flock --exclusive --nonblock "$descriptor" || return 1
     done
-    if [[ $mode == usb ]]; then status::refresh_usb; else status::refresh; fi
+    if [[ $mode == usb ]]; then status::refresh_usb; else status::refresh "${mode/full/inspect}"; fi
 }
 
 status_daemon::once() (
@@ -84,8 +84,8 @@ status_daemon::once() (
         usb) status::refresh_usb ;;
         # The desktop uses a separate short-lived inventory for USB actions.
         # Rebuild both observations before reporting a manual refresh complete.
-        inspect) status::refresh && status::refresh_usb ;;
-        *) status::refresh ;;
+        inspect) status::refresh_usb && status::refresh inspect ;;
+        *) status::refresh cycle ;;
     esac
 )
 
@@ -124,7 +124,7 @@ case "${1:-}" in
         status_daemon::once inspect
         ;;
     --after-change)
-        [[ $# -eq 2 && ($2 == full || $2 == usb) ]] || exit 2
+        [[ $# -eq 2 && ($2 == full || $2 == usb || $2 == firewall || $2 == network || $2 == services || $2 == monitor) ]] || exit 2
         trap 'status_daemon::interrupted' TERM
         status_daemon::after_change "$2"
         ;;
@@ -150,7 +150,7 @@ case "${1:-}" in
         done
         ;;
     *)
-        printf 'Usage: status-daemon [--once|--usb-once|--network-change|--inspect|--after-change full|usb]\n' >&2
+        printf 'Usage: status-daemon [--once|--usb-once|--network-change|--inspect|--after-change full|usb|firewall|network|services|monitor]\n' >&2
         exit 2
         ;;
 esac

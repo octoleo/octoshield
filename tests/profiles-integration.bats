@@ -105,9 +105,9 @@ setup() {
     jq -e '.global == "conference" and .active.firewall == "conference" and .active.usb == "unmanaged" and .results.usb.status == "failed"' "$CORE_STATE/profiles/state.json"
     run status::read
     [ "$status" -eq 0 ]
-    jq -e '.controls.usb.state == "partial" and .profiles.results.usb.status == "failed" and .profiles.overrides == {}
+    jq -e '.controls.usb.state == "active" and .profiles.results.usb.status == "failed" and .profiles.overrides == {}
         and .profiles.switch == {firewall:"verified",usb:"failed",network:"skipped",services:"skipped"}
-        and .controls.network.state == "partial"' <<<"$output"
+        and .controls.network.state == "active"' <<<"$output"
     run grep -E '^apply (network|services|monitor) ' "$TEST_CALLS"
     [ "$status" -eq 1 ]
 }

@@ -586,7 +586,7 @@ status::refresh_usb() {
 STATUS
     run /bin/bash -p "$OCTOSHIELD_ROOT/src/status-daemon" --inspect
     [[ $status -eq 0 ]]
-    [[ $(cat "$CORE_STATE/observations") == $'full\nusb' ]]
+    [[ $(cat "$CORE_STATE/observations") == $'usb\nfull' ]]
     command flock -n "$CORE_STATE/lock" true
 }
 
