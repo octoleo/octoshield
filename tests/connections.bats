@@ -27,6 +27,7 @@ setup() {
     printf '[connection]\nid=Office Wi-Fi\nuuid=%s\n[wifi-security]\npsk=DO-NOT-EXPOSE\n' "$UUID" >"$PROFILE_ETC/NetworkManager/system-connections/office.nmconnection"
     : >"$CALLS"
     FAIL='' APPLIED_LLMNR=0 RESOLVED_LLMNR=no APPROVE=yes
+    RESOLVED_LINK=/org/freedesktop/resolve1/link/_33
     core::require_root() { :; }
     controls::local_console() { :; }
     core::confirm() { [[ $APPROVE == yes ]]; }
@@ -99,8 +100,13 @@ setup() {
         case "$*" in
             *'GetDeviceByIpIface s '*) printf '{"type":"o","data":["/org/freedesktop/NetworkManager/Devices/3"]}\n' ;;
             *'GetAppliedConnection u 0') printf '{"type":"a{sa{sv}}t","data":[{"connection":{"uuid":{"type":"s","data":"%s"},"llmnr":{"type":"i","data":%s},"mdns":{"type":"i","data":0}},"802-11-wireless":{"assigned-mac-address":{"type":"s","data":"stable"}}},1]}\n' "$UUID" "$APPLIED_LLMNR" ;;
-            *' LLMNR') printf '{"type":"s","data":"%s"}\n' "$RESOLVED_LLMNR" ;;
-            *' MulticastDNS') printf '{"type":"s","data":"no"}\n' ;;
+            *'call org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.resolve1.Manager GetLink i '*)
+                printf '%s\n' "${*: -1}" >>"$BATS_TEST_TMPDIR/lookups"
+                [[ $FAIL != resolver ]] || return 1
+                printf '{"type":"o","data":["%s"]}\n' "$RESOLVED_LINK"
+                ;;
+            *"get-property org.freedesktop.resolve1 $RESOLVED_LINK org.freedesktop.resolve1.Link LLMNR") printf '{"type":"s","data":"%s"}\n' "$RESOLVED_LLMNR" ;;
+            *"get-property org.freedesktop.resolve1 $RESOLVED_LINK org.freedesktop.resolve1.Link MulticastDNS") printf '{"type":"s","data":"no"}\n' ;;
             *) return 1 ;;
         esac
     }
@@ -145,6 +151,35 @@ setup() {
     APPLIED_LLMNR=2
     run connections::_connection "$UUID" "$UUID:wlan0"
     jq -e '.runtime.state=="pending" and (.runtime.summary|contains("Reconnect"))' <<<"$output"
+}
+
+@test 'resolver checks use GetLink once per interface and never confuse index 32 with link 2' {
+    local record
+    record=$(jq -c '.[0]' "$NET")
+    printf '2\n' >"$CONNECTIONS_SYS/class/net/wlan0/ifindex"
+    RESOLVED_LINK=/org/freedesktop/resolve1/link/_32
+    connections::_runtime "$UUID" wlan0 "$record" | jq -e '.state=="verified"'
+    printf '32\n' >"$CONNECTIONS_SYS/class/net/wlan0/ifindex"
+    RESOLVED_LINK=/org/freedesktop/resolve1/link/_332 RESOLVED_LLMNR=yes
+    connections::_runtime "$UUID" wlan0 "$record" | jq -e '.state=="pending" and (.reconnect|not)'
+    [[ $(cat "$BATS_TEST_TMPDIR/lookups") == $'2\n32' ]]
+}
+
+@test 'failed or invalid resolver lookup stays unknown without reconnecting' {
+    FAIL=resolver
+    connections::_connection "$UUID" "$UUID:wlan0" | jq -e '.runtime.state=="unknown" and (.runtime.reconnect|not)'
+    FAIL='' RESOLVED_LINK=/org/freedesktop/resolve1
+    connections::_connection "$UUID" "$UUID:wlan0" | jq -e '.runtime.state=="unknown" and (.runtime.reconnect|not)'
+}
+
+@test 'missing active Wi-Fi address policy is identified before querying the resolver' {
+    connections::_run() {
+        if [[ $* == *GetAppliedConnection* ]]; then
+            "$@" | jq 'del(.data[0]["802-11-wireless"]["assigned-mac-address"])'
+        else "$@"; fi
+    }
+    connections::_connection "$UUID" "$UUID:wlan0" | jq -e '.runtime.state=="unknown" and (.runtime.summary|contains("Wi-Fi address"))'
+    [ ! -e "$BATS_TEST_TMPDIR/lookups" ]
 }
 
 @test 'missing resolver evidence stays unknown and stale applied connection is not verified' {
