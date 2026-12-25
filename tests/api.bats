@@ -365,6 +365,15 @@ setup() {
 }
 
 @test 'office CUPS restoration retains socket and path handling' {
+    source "$BATS_TEST_DIRNAME/../src/lib/profile_controls.sh"
+    profiles::active() { printf 'unmanaged\n'; }
+    profile_controls::snapshot() {
+        if grep -q 'enable --now' "$TEST_CALLS"; then
+            printf '{"units":[{"unit":"cups.service","enabled":"enabled","active":"active"},{"unit":"cups.socket","enabled":"disabled","active":"inactive"},{"unit":"cups.path","enabled":"disabled","active":"inactive"}]}'
+        else
+            jq -cn '{units:["cups.service","cups.socket","cups.path"]|map({unit:.,enabled:"masked",active:"inactive"})}'
+        fi
+    }
     run api::main office service cups.service <<<'1 yes'
     [ "$status" -eq 0 ]
     grep -Fx 'systemctl unmask cups.socket' "$TEST_CALLS"

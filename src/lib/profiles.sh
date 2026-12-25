@@ -252,7 +252,7 @@ profiles::_show() {
         devices=$(profiles::_device_labels <<<"$policy") || return 1
         devices=$(jq -Rsc 'split("\n")|map(select(length>0))' <<<"$devices") || return 1
     fi
-    jq -ce --arg p "$profile" --argjson units "$units" --argjson usb "$devices" --args '
+    jq -ce --arg p "$profile" --argjson units "$units" --argjson groups "${PROFILE_SERVICE_GROUPS:-null}" --argjson usb "$devices" --args '
         .active as $a | .profiles[$p] // error("Unknown profile") |
         def review($control; $items):
           "Saved for \($p) · Assigned profile: \($a[$control])\n" +
@@ -263,8 +263,7 @@ profiles::_show() {
              reviews:{usb:review("usb";$usb),network:review("network";
                [.network.connections//{}|to_entries[]|.key+" · "+(.value|to_entries|map(.key+"="+(.value|tostring))|join(", "))])},
              original:{services:([ $units[] |
-               ({ "cups.service":"printing", "bluetooth.service":"bluetooth", "ssh.service":"ssh",
-                  "avahi-daemon.service":"discovery", "smbd.service":"samba", "gnome-remote-desktop.service":"remote_desktop" }[.unit]) as $key
+               .unit as $unit | (first($groups|to_entries[]|select(.value[0]==$unit)|.key)//null) as $key
                | select($key!=null) | {key:$key,value:(.enabled+", "+.active)} ] | from_entries)}}' "${PROFILE_SETTINGS[@]}" <<<"$document"
 }
 profiles::public_status() {
@@ -273,7 +272,7 @@ profiles::public_status() {
     jq -c '{schema,global,active,switch,results:(.results|map_values({status,message})),catalog:(.profiles|to_entries|map({
           id:.key,name:.value.name,autoconnect:.value.network.autoconnect,monitor:.value.monitor.enabled,
           disabled:(.value.services|map(select(.=="disabled"))|length)})),
-        overrides:(. as $root|.active|with_entries(select(.value!=$root.global and $root.switch[.key]==null)))}' <<<"$document"
+        overrides:(. as $root|.active|with_entries(select(.key!="monitor" and .value!=$root.global and $root.switch[.key]==null)))}' <<<"$document"
 }
 # For a new global switch the first applying record also saves the requested
 # destination and marks future steps skipped. Their older results stay intact.
@@ -282,7 +281,7 @@ profiles::_result() {
     profiles::valid_transaction "$transaction" || transaction=
     document=$(profiles::_read) || return 1
     document=$(jq -c --arg c "$control" --arg s "$status" --arg m "$message" --arg a "$active" --arg t "$transaction" --arg step "${5-}" --arg start "${6-}" '
-        if $start!="" then .global=$start|.switch=(.active|map_values("skipped")) else . end |
+        if $start!="" then .global=$start|.switch=(.active|del(.monitor)|map_values("skipped")) else . end |
         .results[$c]=({status:$s,message:$m} + (if $t!="" then {transaction:$t} else {} end)) |
         if $a!="" then .active[$c]=$a else . end |
         if .switch then
@@ -370,6 +369,14 @@ profiles::apply() {
             fi
         done
         target=$(jq -ce --arg p "$profile" '.profiles[$p]' <<<"$candidate") || return 1
+    elif [[ $control == services && $# == 3 ]]; then
+        candidate=$(jq -ce --arg p "$profile" --arg g "$3" '
+          select(.active.services==$p and (.profiles[$p].services|has($g))) |
+          .profiles[$p].services[$g]="enabled"' <<<"$reviewed") || return 1
+        target=$(jq -ce --arg p "$profile" '.profiles[$p]' <<<"$candidate") || return 1
+        controls=(services)
+        control=save
+        verb="Enable $3 in"
     elif [[ $control == monitor && $# == 3 ]]; then
         # A collector toggle belongs to the current monitoring assignment.
         [[ $3 == true || $3 == false ]] || return 2
@@ -400,7 +407,7 @@ profiles::apply() {
         done
         core::log "Switch incomplete. Recheck completed controls and retry only the remaining steps in $profile."
     else
-        controls=(firewall usb network services monitor)
+        controls=(firewall usb network services)
         start=$profile
     fi
     for item in "${recheck[@]}"; do
@@ -414,18 +421,16 @@ profiles::apply() {
         profiles::_hook preflight "$item" "$profile" "$config" ${monitor_review:+"$monitor_review"} || return
         if [[ $item != usb && -z $monitor_review ]]; then snapshots[$item]=$(profile_controls::snapshot "$item") || return 1; fi
     done
-    # A prerequisite may have had its own prompt. Show the complete scope
-    # again in the final decision, after setup and before any profile write.
     if ((${#controls[@]})); then
         if [[ -n $start ]]; then
             jq -r '.global as $g | .active|to_entries[] |
-               select(.value!=$g) |
+               select(.key!="monitor" and .value!=$g) |
                "Replace \(.key) override from \(.value)."' <<<"$reviewed" >&2 || return 1
         fi
         for item in "${controls[@]}"; do
             case "$item" in
                 firewall)
-                    core::log 'Replace incoming rules. Previous temporary firewall permissions end on reload.'
+                    core::log 'A firewall reload ends previous temporary permissions.'
                     profiles::_review_rules "$(jq -c .firewall <<<"$target")" || return 1
                     ;;
                 network)

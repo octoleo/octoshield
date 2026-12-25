@@ -74,7 +74,7 @@ setup() {
     run api::main profile apply conference <<<'1 yes'
     [ "$status" -eq 0 ]
     jq -e -s '.[-1] == {type:"done",success:true,change_started:true}' <<<"$output"
-    jq -e '.global == "conference" and all(.active[]; . == "conference")' "$CORE_STATE/profiles/state.json"
+    jq -e '.global == "conference" and all(.active|del(.monitor)[]; . == "conference") and .active.monitor=="unmanaged"' "$CORE_STATE/profiles/state.json"
     run api::main profile apply office usb <<<'1 yes'
     [ "$status" -eq 0 ]
     [ "$(stat -c '%u:%a' "$CORE_STATE/profiles/state.json")" = '0:600' ]
@@ -106,7 +106,7 @@ setup() {
     run status::read
     [ "$status" -eq 0 ]
     jq -e '.controls.usb.state == "partial" and .profiles.results.usb.status == "failed" and .profiles.overrides == {}
-        and .profiles.switch == {firewall:"verified",usb:"failed",network:"skipped",services:"skipped",monitor:"skipped"}
+        and .profiles.switch == {firewall:"verified",usb:"failed",network:"skipped",services:"skipped"}
         and .controls.network.state == "partial"' <<<"$output"
     run grep -E '^apply (network|services|monitor) ' "$TEST_CALLS"
     [ "$status" -eq 1 ]
@@ -121,15 +121,15 @@ setup() {
     status::refresh
     status::read | jq -e '.profiles.state=="switch_incomplete" and .profiles.active!="conference" and
         .profiles.assignments.services=="office" and .profiles.overrides=={} and
-        .profiles.switch=={firewall:"verified",usb:"verified",network:"failed",services:"skipped",monitor:"skipped"}'
+        .profiles.switch=={firewall:"verified",usb:"verified",network:"failed",services:"skipped"}'
     run status::text
-    [[ $output == *'Switch incomplete for conference'*'firewall verified'*'usb verified'*'network failed'*'services skipped'*'monitor skipped'* ]]
+    [[ $output == *'Switch incomplete for conference'*'firewall verified'*'usb verified'*'network failed'*'services skipped'* ]]
     : >"$TEST_CALLS"
     TEST_FAIL_CONTROL=
     usb::profile_status() { printf '%s\n' '{"verified":true,"profile":"conference"}'; }
     run api::main profile apply conference <<<'1 yes'
     [ "$status" -eq 0 ]
-    [ "$(grep '^apply ' "$TEST_CALLS")" = $'apply network conference\napply services conference\napply monitor conference' ]
+    [ "$(grep '^apply ' "$TEST_CALLS")" = $'apply network conference\napply services conference' ]
     status::read | jq -e '.profiles.state=="active" and .profiles.active=="conference" and .profiles.switch=={}'
     run status::text
     [[ $output == *'Profile: conference'* && $output != *'incomplete'* ]]
@@ -255,5 +255,5 @@ setup() {
         any(.[];.type=="log" and (.text|contains("Saved profile office."))) and
         any(.[];.type=="log" and (.text|contains("services"))) and .[-1].success==false' <<<"$output"
     [ "$(grep '^apply ' "$TEST_CALLS")" = $'apply network office\napply services office' ]
-    profiles::state | jq -e '.profiles.office.monitor.enabled==false and .results.services.status=="failed" and .results.monitor.status=="pending" and .results.network.status=="applied"'
+    profiles::state | jq -e '.profiles.office.monitor.enabled==false and .results.services.status=="failed" and .results.monitor==null and .results.network.status=="applied"'
 }

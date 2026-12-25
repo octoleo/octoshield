@@ -32,23 +32,26 @@ office::network() {
 }
 
 office::service() {
-    local unit load_state
-    local -a units=()
+    local group profile before config checks
     core::require_root || return 1
     [[ $# -eq 1 ]] && office::valid_service "$1" || return 1
-    core::confirm "Unmask $1 and its related units, then enable and start $1? Firewall exceptions must be configured separately." || return 1
-    case "$1" in
-        ssh.service) units=(ssh.service ssh.socket) ;;
-        avahi-daemon.service) units=(avahi-daemon.service avahi-daemon.socket) ;;
-        bluetooth.service) units=(bluetooth.service) ;;
-        cups.service) units=(cups.service cups.socket cups.path) ;;
-    esac
-    for unit in "${units[@]}"; do
-        load_state=$(systemctl show --property=LoadState --value "$unit") || return 1
-        [[ $load_state != not-found ]] || continue
-        core::backup "/etc/systemd/system/$unit" || return 1
-        systemctl unmask "$unit" || return 1
-    done
-    systemctl enable --now "$1" || return 1
+    group=$(jq -er --arg unit "$1" 'to_entries[] | select(.value[0]==$unit) | .key' <<<"$PROFILE_SERVICE_GROUPS") || return 1
+    profile=$(profiles::active services) || return 1
+    if [[ $profile != unmanaged ]]; then
+        profiles::apply "$profile" services "$group"
+        return
+    fi
+    # Standalone CLI use must not adopt the other service groups.
+    local PROFILE_SERVICE_GROUPS="${PROFILE_SERVICE_GROUPS}"
+    PROFILE_SERVICE_GROUPS=$(jq -c --arg g "$group" '{($g):.[$g]}' <<<"$PROFILE_SERVICE_GROUPS") || return 1
+    config=$(jq -cn --arg g "$group" '{($g):"enabled"}') || return 1
+    before=$(profile_controls::snapshot services) || return 1
+    checks=$(profile_controls::_service_checks "$before" "$config" '{}') || return 1
+    profile_controls::_required_services "$checks" || return 1
+    jq -e 'all(.[]; .verified)' <<<"$checks" >/dev/null && return 0
+    core::confirm "Enable $1 and unmask its activation units? Firewall permissions stay unchanged." || return 3
+    [[ $(profile_controls::snapshot services) == "$before" ]] || return 1
+    profile_controls::_write_services "$checks" || return 1
+    before=$(profile_controls::snapshot services) && profile_controls::_satisfies services "$config" "$before" '{}' || return 5
     core::record "OFFICE service $1"
 }

@@ -107,7 +107,7 @@ setup() {
 }
 @test 'all selected preflights finish before confirmation or first mutation' {
     profiles::dispatch apply conference
-    [ "$(head -n6 "$CALLS")" = $'preflight firewall\npreflight usb\npreflight network\npreflight services\npreflight monitor\nconfirm' ]
+    [ "$(head -n5 "$CALLS")" = $'preflight firewall\npreflight usb\npreflight network\npreflight services\nconfirm' ]
     [ "$(profiles::active firewall)" = conference ]
     [ "$(profiles::state | jq -r .global)" = conference ]
 }
@@ -134,7 +134,7 @@ setup() {
     jq -e '.global=="conference" and .active.firewall=="conference" and .active.usb=="conference" and .active.network=="office" and .active.services=="office" and .results.network.status=="failed"' <<<"$result"
     # Read the persisted results again, as a new observer would after restart.
     profiles::public_status | jq -e '.overrides=={} and .switch=={
-        firewall:"verified",usb:"verified",network:"failed",services:"skipped",monitor:"skipped"}'
+        firewall:"verified",usb:"verified",network:"failed",services:"skipped"}'
     : >"$CALLS"
     FAIL='verify firewall'
     run profiles::dispatch apply conference
@@ -154,8 +154,8 @@ setup() {
     profiles::dispatch apply conference
     grep -qx 'verify firewall' "$CALLS"
     grep -qx 'verify usb' "$CALLS"
-    [ "$(grep '^apply ' "$CALLS")" = $'apply network\napply services\napply monitor' ]
-    profiles::state | jq -e 'has("switch") == false and all(.active[];.=="conference")'
+    [ "$(grep '^apply ' "$CALLS")" = $'apply network\napply services' ]
+    profiles::state | jq -e 'has("switch") == false and all(.active|del(.monitor)[];.=="conference") and .active.monitor=="unmanaged"'
 }
 @test 'unverified application leaves skipped results intact and deliberate later overrides survive retry' {
     profiles::_result services failed 'An earlier operation still needs recovery.'
@@ -169,7 +169,7 @@ setup() {
     profiles::public_status | jq -e '.overrides=={services:"home"} and .switch.services==null'
     : >"$CALLS"
     profiles::dispatch apply office
-    [ "$(grep '^apply ' "$CALLS")" = $'apply usb\napply network\napply monitor' ]
+    [ "$(grep '^apply ' "$CALLS")" = $'apply usb\napply network' ]
     profiles::public_status | jq -e '.switch==null and .overrides=={services:"home"}'
 }
 @test 'rechecks the reviewed native state before each mutation in a global switch' {
@@ -189,19 +189,19 @@ setup() {
     [ "$status" -ne 0 ]
 }
 @test 'a failed scoped restore cannot be overlooked when retrying later switch steps' {
-    FAIL='apply monitor'
+    FAIL='apply services'
     run profiles::dispatch apply conference
     [ "$status" -ne 0 ]
-    FAIL='restore services'
-    run profiles::dispatch restore services
+    FAIL='restore network'
+    run profiles::dispatch restore network
     [ "$status" -ne 0 ]
     FAIL=''
     : >"$CALLS"
     run profiles::dispatch apply conference
     [ "$status" -ne 0 ]
-    profiles::state | jq -e '.results.services.status=="failed" and .switch.monitor=="failed"'
+    profiles::state | jq -e '.results.network.status=="failed" and .switch.services=="failed"'
     source "$BATS_TEST_DIRNAME/../src/lib/status.sh"
-    status::profile_snapshot | jq -e '.state=="switch_incomplete" and .switch.services=="unverified" and .switch.monitor=="failed"'
+    status::profile_snapshot | jq -e '.state=="switch_incomplete" and .switch.network=="unverified" and .switch.services=="failed"'
     run grep -q '^apply ' "$CALLS"
     [ "$status" -eq 1 ]
 }
@@ -316,6 +316,7 @@ office_editor() {
 @test 'one batch review applies changed assignments only and never replaces an override' {
     office_editor
     profiles::dispatch apply office
+    profiles::dispatch apply office monitor
     profiles::dispatch apply home services
     : >"$CALLS"
     CONFIRM=no
@@ -351,7 +352,7 @@ office_editor() {
     [ "$status" -ne 0 ]
     FAIL=
     profiles::dispatch save office "$BEFORE" "$AFTER"
-    profiles::public_status | jq -e '.switch.services=="skipped" and .switch.monitor=="skipped" and .overrides=={}'
+    profiles::public_status | jq -e '.switch.services=="skipped" and .switch.monitor==null and .overrides=={}'
 }
 
 @test 'collector toggles review only the effective monitoring assignment and leave unrelated drafts intact' {
@@ -395,5 +396,15 @@ office_editor() {
     [ "$status" -ne 0 ]
     [[ $output == *'No original network baseline'* ]]
     run grep -q '^restore' "$CALLS"
+    [ "$status" -eq 1 ]
+}
+
+@test 'a normal profile switch never changes or depends on optional event collection' {
+    profiles::dispatch apply home monitor
+    : >"$CALLS"
+    FAIL='preflight monitor'
+    profiles::dispatch apply public
+    profiles::state | jq -e '.global=="public" and .active.monitor=="home" and .active.services=="public"'
+    run grep monitor "$CALLS"
     [ "$status" -eq 1 ]
 }
