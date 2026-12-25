@@ -440,6 +440,17 @@ SCRIPT
     [[ $output == *'unplugged'* && $output == *"SYSTEM usb forget-saved $identity travel"* ]]
 }
 
+@test 'the connection menu offers review without correction for matching settings' {
+    cli::system() {
+        printf '%s\n' '{"profile":"office","connections":[{"name":"Lab","uuid":"id","type":"ethernet","token":"fixture",
+            "autoconnect":"yes","llmnr":"0","mdns":"0","runtime":{"summary":"Offline"}}],
+          "findings":[{"uuid":"id","field":"autoconnect","recorded":"Off","expected":"On","saved":"On"}]}'
+    }
+    run cli::connections_menu <<<$'1\n1\nq'
+    [ "$status" -eq 0 ]
+    [[ $output == *'now matches profile'* && $output != *'expected On, saved On'* && $output != *'restore the profile preference'* ]]
+}
+
 @test 'connection menu selects offline drift first and commits one focused review, without reconnecting' {
     local identity saved_uuid=12345678-abcd-1234-5678-123456789abc
     identity=$(printf '%064d' 3)
