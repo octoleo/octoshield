@@ -418,8 +418,8 @@ profiles::apply() {
     done
     for item in "${controls[@]}"; do
         config=$(jq -ce --arg c "$item" '.[$c]' <<<"$target") || return 1
-        profiles::_hook preflight "$item" "$profile" "$config" ${monitor_review:+"$monitor_review"} || return
         if [[ $item != usb && -z $monitor_review ]]; then snapshots[$item]=$(profile_controls::snapshot "$item") || return 1; fi
+        profiles::_hook preflight "$item" "$profile" "$config" "$monitor_review" "${snapshots[$item]-}" || return
     done
     if ((${#controls[@]})); then
         if [[ -n $start ]]; then
@@ -434,9 +434,8 @@ profiles::apply() {
                     profiles::_review_rules "$(jq -c .firewall <<<"$target")" || return 1
                     ;;
                 network)
-                    jq -r --argjson settings "$(jq -c .network <<<"$target")" '
-                        .connections[]? | "  \(.type) \(.uuid) " +
-                        (($settings.connections[.uuid]//{})|to_entries|map(.key+"="+(.value|tostring))|join(", "))' <<<"${snapshots[$item]}" >&2 || return 1
+                    jq -r '.network.connections//{} | to_entries[] |
+                        "  Exception for \(.key): " + (.value|to_entries|map(.key+"="+(.value|tostring))|join(", "))' <<<"$target" >&2 || return 1
                     ;;
             esac
         done

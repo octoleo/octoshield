@@ -309,6 +309,9 @@ setup() {
     usb::profile_snapshot | jq -e '.status.action == "setup" and .status.pending == null'
     TEST_UNMANAGED=yes
     usb::profile_snapshot | jq -e '.status.action == "review"'
+    run usb::profile_preflight office
+    [ "$status" -ne 0 ]
+    [[ $output == *"managed independently"* ]]
     mkdir -p "$USB_STATE_DIR"
     touch "$USB_STATE_DIR/pending"
     usb::profile_snapshot | jq -e '.status.action == "resume"'

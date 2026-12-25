@@ -2,10 +2,9 @@
 
 ## Purpose
 
-Removing a control from OctoShield does not undo the native configuration that
-older releases installed. **Recovery → Retired settings** offers **Repair system**
-when inspection finds an applicable cleanup. Use `octoshield repair` from a
-local terminal to inspect the same settings.
+Earlier versions may have installed settings that remain after a control is
+removed. When inspection finds a supported cleanup, use
+**Activity → Retired settings → Review** or run `octoshield repair` in a terminal.
 
 Repair is a fixed registry of individually reviewed migrations. Each migration
 has a stable identifier, a native-state check, an exact proposed change, and

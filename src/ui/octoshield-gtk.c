@@ -1002,7 +1002,7 @@ static void remember_result(Operation *op, gboolean success, int outcome)
         if (op->usb_setup) {
             title = "USB protection hasn’t been set up";
             app->result_topic = "usb_setup";
-        } else if (op->profile_switch && area) {
+        } else if (op->profile_switch && area && !untouched) {
             title = "Profile switch incomplete";
             app->result_topic = "switch";
             app->result_summary = g_strdup_printf("Stopped at %s. Earlier verified steps remain in effect.", area);
@@ -5508,7 +5508,7 @@ static void build_recovery(App *app)
 
     group = group_new(page, "Alerts since the collector started", "Event counts alone do not show a breach.");
     app->monitor_counts = GTK_LABEL(text_label("", NULL));
-    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->monitor_counts));
+    group_add(group, GTK_WIDGET(app->monitor_counts));
     group_add(group, action_row(app, "monitor-logs", "View", "text-x-generic-symbolic"));
 
     GtkWidget *restore_options = gtk_expander_new("Restore original settings");
