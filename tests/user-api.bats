@@ -72,6 +72,35 @@ setup() {
     [ "$(jq -sr 'last.success' <<<"$output")" = false ]
 }
 
+@test 'desktop decline survives review, but EOF and verification failure are not cancellations' {
+    ((EUID != 0)) || skip 'Requires the dedicated unprivileged CI test job.'
+    unset SSH_CONNECTION SSH_CLIENT SSH_TTY
+    export XDG_RUNTIME_DIR="$BATS_TEST_TMPDIR"
+    source "$BATS_TEST_DIRNAME/../src/lib/desktop.sh"
+    desktop::require_session() { :; }
+    desktop::state_path() { :; }
+    desktop::lock() { :; }
+    desktop::preflight() { :; }
+    desktop::read_baseline() { :; }
+    desktop::save_baseline() { :; }
+    desktop::write_values() {
+        printf 'write attempted\n'
+        return 3
+    }
+    for action in apply restore; do
+        run user_api::main desktop "$action" <<<'1 no'
+        [ "$status" -eq 3 ]
+        jq -es 'last == {type:"done",success:false,change_started:false}' <<<"$output"
+        [[ $output != *'write attempted'* ]]
+        run user_api::main desktop "$action" </dev/null
+        [ "$status" -eq 1 ]
+        [[ $output != *'write attempted'* ]]
+        run user_api::main desktop "$action" <<<'1 yes'
+        [ "$status" -eq 1 ]
+        [[ $output == *'write attempted'* ]]
+    done
+}
+
 @test 'disabling collection requires confirmation before touching systemd' {
     core::require_root() { :; }
     core::confirm() { return 1; }

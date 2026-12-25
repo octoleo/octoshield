@@ -21,6 +21,7 @@ user_api::validate() {
 }
 
 user_api::dispatch() {
+    local result=0
     case "$1 ${2-}" in
         'containers '*) containers::dispatch "${@:2}" ;;
         'desktop apply') desktop::apply ;;
@@ -33,7 +34,13 @@ user_api::dispatch() {
         'status ') status::read ;;
         'updates check') updates::check ;;
         *) return 2 ;;
-    esac
+    esac || result=$?
+    # Only the pre-write review in these subshells can propagate a decline.
+    if ((result == 3)); then
+        # shellcheck disable=SC2034 # Sent with the completion by api::serve.
+        case "$1 ${2-}" in 'desktop apply' | 'desktop restore' | 'containers localize') API_CHANGE_STARTED=false ;; esac
+    fi
+    return "$result"
 }
 
 user_api::main() (

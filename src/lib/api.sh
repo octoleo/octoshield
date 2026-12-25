@@ -124,7 +124,10 @@ api::confirm() {
     IFS= read -r -n 32 answer <&4 || return 1
     # Read by core::finish_change in the shared transaction handler.
     # shellcheck disable=SC2034
-    if [[ $answer == "$API_CONFIRM_ID no" ]]; then CORE_DECLINED=true; fi
+    if [[ $answer == "$API_CONFIRM_ID no" ]]; then
+        CORE_DECLINED=true
+        return 3
+    fi
     [[ $answer == "$API_CONFIRM_ID yes" ]]
 }
 

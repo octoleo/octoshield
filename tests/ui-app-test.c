@@ -332,7 +332,8 @@ static int fixture(const char *name)
     fputs("{\"type\":\"log\",\"text\":\"fixture inspection output\"}\n", stdout);
     fputs("fixture stderr diagnostic\n", stderr);
     if (g_str_has_prefix(name, "failure-")) {
-        const gchar *state = g_str_equal(name, "failure-before-change") ? ",\"change_started\":false" :
+        if (g_str_equal(name, "failure-lost-decline")) return 3;
+        const gchar *state = g_str_equal(name, "failure-before-change") || g_str_equal(name, "failure-local-declined") ? ",\"change_started\":false" :
                              g_str_equal(name, "failure-after-change") ? ",\"change_started\":true" :
                              g_str_equal(name, "failure-invalid-state") ? ",\"change_started\":\"false\"" :
                              g_str_equal(name, "failure-invalid-after-done") ? ",\"change_started\":false" :
@@ -340,7 +341,7 @@ static int fixture(const char *name)
         printf("{\"type\":\"done\",\"success\":false%s}\n", state);
         if (g_str_equal(name, "failure-invalid-after-done"))
             fputs("{\"type\":\"log\",\"text\":\"unexpected event after completion\"}\n", stdout);
-        if (g_str_equal(name, "failure-declined")) return 3;
+        if (g_str_has_suffix(name, "-declined")) return 3;
         if (g_str_equal(name, "failure-partial")) return 4;
         if (g_str_equal(name, "failure-unverified")) return 5;
         if (g_str_equal(name, "failure-no-change")) return 6;
@@ -1110,12 +1111,15 @@ static void test_operation_outcomes(void)
 {
     const struct { const gchar *fixture; const gchar *summary; } cases[] = {
         {"failure-declined", NULL},
+        {"failure-local-declined", NULL},
+        {"failure-lost-decline", "Unable to apply change"},
         {"failure-partial", "Operation incomplete"},
         {"failure-unverified", "Change unverified"},
         {"failure-no-change", "No changes applied"}
     };
     for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
         launch_fixture(cases[i].fixture);
+        test_app.operation->changes = TRUE;
         drain_operation(FALSE);
         g_assert_cmpstr(test_app.result_title, ==, cases[i].summary);
         g_assert_cmpint(test_app.result_window != NULL, ==, cases[i].summary != NULL);

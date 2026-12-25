@@ -144,6 +144,7 @@ struct Operation {
     int exit_code;
     gboolean done_seen;
     gboolean reported_success;
+    gint64 previous_status, previous_usb_status;
     gboolean change_started_known;
     gboolean change_started;
     gboolean protocol_failed;
@@ -963,7 +964,7 @@ static void remember_result(Operation *op, gboolean success, int outcome)
 {
     App *app = op->app;
     /* A page already displays the outcome of a structured inspection or refresh. */
-    if (op->automatic || outcome == 3 || (success && (op->data_output || op->status_refresh))) return;
+    if (op->automatic || (success && (op->data_output || op->status_refresh))) return;
     const char *title = op->title;
     if (!success) {
         gboolean untouched = outcome == 6 || (!op->protocol_failed && op->done_seen &&
@@ -1024,9 +1025,18 @@ static void operation_maybe_finish(Operation *operation)
                        operation->reported_success && !operation->protocol_failed;
     /* Only a complete, unsuccessful mutation may report a specific outcome.
      * A broken pipe or a failed inspection must never look like cancellation. */
-    int outcome = operation->done_seen && !operation->reported_success &&
-                  !operation->protocol_failed && operation->change_started ?
-                  operation->exit_code : 0;
+    int outcome = operation->changes && operation->done_seen && !operation->reported_success &&
+                  !operation->protocol_failed && operation->change_started_known &&
+                  (operation->change_started || operation->exit_code == 3) ? operation->exit_code : 0;
+    if (outcome == 3) {
+        app->status_not_before = operation->previous_status;
+        app->usb_status_not_before = operation->previous_usb_status;
+        close_answers(operation);
+        release_operation(operation);
+        if (app->shutting_down) gtk_window_close(app->window);
+        else schedule_private_refresh(app);
+        return;
+    }
     gboolean changed_access = operation->access_change;
     gboolean changed_firewall = operation->firewall_change;
     gboolean changed_connection = operation->connection_change;
@@ -1072,7 +1082,6 @@ static void operation_maybe_finish(Operation *operation)
     if (!operation->done_seen)
         append_log(app, "No valid completion result was received. Authentication may have been cancelled, or the helper may have failed. Review the details before retrying.");
     if (success && !operation->automatic) append_log(app, "Operation completed successfully.");
-    if (outcome == 3) toast(app, "Review declined");
     g_autofree gchar *created = NULL;
     const char *leave = NULL;
     if (operation->profile_target != NULL && operation->editor_revision == app->editor_revision) {
@@ -1089,7 +1098,7 @@ static void operation_maybe_finish(Operation *operation)
     }
     gboolean reload_usb = operation->changes || operation->status_refresh;
     remember_result(operation, success, outcome);
-    if (!success && outcome != 3 && changed_firewall) access_retain_failure(app);
+    if (!success && changed_firewall) access_retain_failure(app);
     release_operation(operation);
     refresh_status(app);
     if (reload_usb) request_usb_saved(app);
@@ -1111,7 +1120,7 @@ static void operation_maybe_finish(Operation *operation)
         app->connections_loaded = FALSE;
         app->connections_checked_at = 0;
         app->private_refresh |= CONNECTIONS_INSPECTION;
-        if (!success && outcome != 3)
+        if (!success)
             gtk_label_set_text(app->privacy_summary, "Change incomplete. Refreshing connections…");
     }
     if (changed_container && success) {
@@ -1221,10 +1230,6 @@ static void launch_request(Request *request)
             operation->access_change = count >= 2 && g_str_equal(args[0], "access") &&
                 (g_str_equal(args[1], "allow") || g_str_equal(args[1], "update") ||
                  (operation->access_withdrawal && access_revokes_edit(app, args[2], args[3])));
-            if (operation->connection_change) {
-                app->connections_loaded = FALSE;
-                app->connections_checked_at = 0;
-            }
         } else if (count >= 2 && g_str_equal(args[1], "list")) {
             if (g_str_equal(args[0], "access")) operation->inspection = ACCESS_INSPECTION;
             if (g_str_equal(args[0], "connections")) operation->inspection = CONNECTIONS_INSPECTION;
@@ -1262,6 +1267,8 @@ static void launch_request(Request *request)
     operation->out = (Reader){operation, session_operation ? NULL : g_subprocess_get_stdout_pipe(process), g_byte_array_new(), TRUE, FALSE, FALSE};
     operation->err = (Reader){operation, session_operation ? NULL : g_subprocess_get_stderr_pipe(process), g_byte_array_new(), FALSE, FALSE, FALSE};
     app->operation = operation;
+    operation->previous_status = app->status_not_before;
+    operation->previous_usb_status = app->usb_status_not_before;
     if (request->changes && privileged) {
         gint64 now = g_get_real_time() / G_USEC_PER_SEC;
         if (g_str_equal(request->argv[2], "usb")) app->usb_status_not_before = now;
@@ -5637,7 +5644,7 @@ static gchar *diagnostic_report(Operation *operation, int outcome)
                        operation->session_operation ? "System" : "Desktop";
     const char *state = operation->protocol_failed ? "Invalid helper response" :
                         !operation->done_seen ? "No completion record" :
-                        outcome == 3 ? "Declined" : outcome == 4 ? "Partially applied" :
+                        outcome == 4 ? "Partially applied" :
                         outcome == 5 ? "Verification incomplete" : outcome == 6 ? "Stopped before changes" :
                         operation->reported_success && operation->exit_success && operation->data_output != NULL &&
                         !operation->data_seen ? "Invalid inspection result" :
