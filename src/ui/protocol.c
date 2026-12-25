@@ -169,7 +169,7 @@ gboolean octoshield_event_parse(const gchar *line, gssize length,
         gboolean prompt = g_str_equal(type, "confirm") &&
             (g_str_equal(code, "usb_include") || g_str_equal(code, "usb_identify"));
         gboolean result = g_str_equal(type, "log") &&
-            (g_str_equal(code, "error") || g_str_equal(code, "profile_saved"));
+            (g_str_equal(code, "error") || g_str_equal(code, "profile_saved") || g_str_equal(code, "usb_setup"));
         if (!prompt && !result) {
             g_object_unref(parser);
             return invalid_event(error, "Unsupported code for this helper event.");

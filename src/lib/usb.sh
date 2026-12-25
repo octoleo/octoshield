@@ -192,17 +192,24 @@ usb::_policy_lines() {
     sed -E '/^[[:space:]]*(#|$)/d; s/^[0-9]+: //'
 }
 
+# USBGuard can leave a zero-byte file after removing the last rule.
+usb::_installed_policy() {
+    local file="$USB_CONFIG_DIR/rules.conf"
+    [[ -z $1 && -f $file && ! -s $file ]] || cmp -s "$file" <(printf '%s\n' "$1")
+}
+
 usb::_verified_policy() {
-    local policy=$1 runtime
+    local policy=$1 runtime=${2-}
+    usb::_installed_policy "$policy" || return 1
     systemctl is-active --quiet usbguard.service || return 1
     [[ $(usbguard get-parameter ImplicitPolicyTarget) == block &&
     $(usbguard get-parameter InsertedDevicePolicy) == apply-policy ]] || return 1
-    runtime=$(usbguard list-rules) || return 1
+    [[ $# == 2 ]] || runtime=$(usbguard list-rules) || return 1
     [[ $(usb::_policy_lines <<<"$runtime") == "$(usb::_policy_lines <<<"$policy")" ]]
 }
 
 usb::_device_deviations() {
-    local policy=$1 devices line canonical allowed_rules='' count=0 matches
+    local policy=$1 devices="${2-}" line canonical allowed_rules='' count=0 matches
     while IFS= read -r line; do
         [[ -n $line && $line != '#'* ]] || continue
         [[ $line == 'allow '* ]] || return 1
@@ -212,14 +219,14 @@ usb::_device_deviations() {
     # The status collector already has an attachment-checked inventory for
     # this policy. Reuse its parsed identities instead of inspecting USBGuard
     # and tokenizing every descriptor a second time.
-    if [[ $# == 2 ]]; then
+    if [[ ${3-} == inventory ]]; then
         jq -er 'if type == "array" and all(.[];
             (.state | IN("allowed","blocked","rejected")) and (.remembered | type == "boolean"))
             then [.[] | select((.state == "allowed") != .remembered)] | length
             else error("Invalid USB inventory") end' <<<"$2"
         return
     fi
-    devices=$(usbguard list-devices) || return
+    [[ $# == 2 ]] || devices=$(usbguard list-devices) || return
     while IFS= read -r line; do
         [[ -n $line ]] || continue
         usb::_identity "$line" || return
@@ -333,9 +340,8 @@ usb::profile_preflight() {
     local name=${1-} policy devices current after current_policy
     core::require_root && usb::_profile_name "$name" && usb::_paths || return 1
     if [[ ! -f "$USB_STATE_DIR/enrolled" ]]; then
-        core::log 'USB protection needs initial enrollment. Its installation masks remain in place until you physically review connected devices.'
-        usb::apply "$name" || return
-        core::log 'Initial USB protection is now active with your physically reviewed policy. Canceling the upcoming profile switch keeps that protection active; no additional devices will be trusted.'
+        CORE_RESULT=usb_setup core::log 'Set up USB protection in Devices before switching profiles.'
+        return 1
     fi
     usb::_managed || return
     systemctl is-active --quiet usbguard.service || {
@@ -343,23 +349,30 @@ usb::profile_preflight() {
         return 1
     }
     USB_PROFILE_PREVIEW_CONTEXT=$(usb::_attachment_context) || return
+    USB_PROFILE_PREVIEW_RUNTIME=$(usbguard list-rules) || return
     current=$(usb::active_profile) && policy=$(usb::_profile_policy "$name") && devices=$(usbguard list-devices) || return
     if [[ -f "$USB_STATE_DIR/active-profile" && ! -e "$USB_STATE_DIR/profile-pending" ]]; then
         current_policy=$(usb::_profile_policy "$current") || return
-        if ! cmp -s "$USB_CONFIG_DIR/rules.conf" <(printf '%s\n' "$current_policy") || ! usb::_verified_policy "$current_policy"; then
+        if ! usb::_verified_policy "$current_policy" "$USB_PROFILE_PREVIEW_RUNTIME"; then
             core::die 'USB rules changed outside the active profile. Inspect the changed native policy before replacing it.'
             return 1
         fi
     fi
     USB_PROFILE_PREVIEW_SOURCE=$(sha256sum "$USB_CONFIG_DIR/rules.conf") || return
-    USB_PROFILE_PREVIEW_RUNTIME=$(usbguard list-rules) || return
     USB_PROFILE_PREVIEW_DESTINATION=$policy
     if [[ ! -e "$USB_STATE_DIR/profiles/$name.rules" && $name != legacy ]]; then
         core::log "USB profile $name has no enrolled devices. Review the currently allowed devices below; blocked devices will stay blocked."
         usb::_select_devices "$name" "$devices" "" || return
         policy=$USB_SELECTED_POLICY
     fi
-    usb::_affected "$devices" "$policy" || return
+    USB_PROFILE_PREVIEW_RESTART=yes
+    if [[ ! -e $USB_STATE_DIR/profile-pending ]] && usb::_verified_policy "$policy" "$USB_PROFILE_PREVIEW_RUNTIME" &&
+        [[ $(usb::_device_deviations "$policy" "$devices") == 0 ]]; then
+        USB_PROFILE_PREVIEW_RESTART=no
+    else
+        usb::_affected "$devices" "$policy" || return
+        core::log "USB profile $name: existing devices will be reevaluated and temporary approvals will expire."
+    fi
     after=$(usbguard list-devices) || return
     [[ $devices == "$after" ]] || {
         core::die 'USB devices changed during profile review. Review the destination profile again.'
@@ -369,7 +382,6 @@ usb::profile_preflight() {
     USB_PROFILE_PREVIEW_POLICY=$policy
     USB_PROFILE_PREVIEW_DEVICES=$devices
     USB_PROFILE_PREVIEW_CURRENT=$current
-    core::log "USB profile $name: existing devices will be reevaluated, permissions from $current will not carry over, and temporary approvals will expire."
 }
 
 usb::profile_apply() {
@@ -390,31 +402,34 @@ usb::profile_apply() {
         return 1
     }
     policy=$USB_PROFILE_PREVIEW_POLICY
-    # Check mounts again immediately before deauthorization; they may have been
-    # mounted while the administrator reviewed another control's changes.
-    usb::_affected "$devices" "$policy" || return
-    # A standalone restore can write policy before the daemon restart fails.
+    # Recheck mounts just before a genuine policy change.
+    if [[ $USB_PROFILE_PREVIEW_RESTART == yes ]]; then
+        usb::_affected "$devices" "$policy" || return
+    else
+        usb::_verified_policy "$policy" "$USB_PROFILE_PREVIEW_RUNTIME" || return 1
+        if [[ $name == "$USB_PROFILE_PREVIEW_CURRENT" ]]; then
+            USB_PROFILE_PREVIEW_NAME=
+            return 0
+        fi
+    fi
     CORE_PARTIAL=true
     usb::_adopt || return
     printf '%s\n' "$name" | core::write_file "$USB_STATE_DIR/profile-pending" 0600 || return
-    if [[ $name != legacy ]]; then
+    if [[ $name != legacy && ! -e "$USB_STATE_DIR/profiles/$name.rules" ]]; then
         printf '%s\n' "$policy" | core::write_file "$USB_STATE_DIR/profiles/$name.rules" 0600 || return
-    elif [[ $policy != "$USB_PROFILE_PREVIEW_DESTINATION" ]]; then
-        # Only explicit revocation can modify the original enrollment.
-        printf '%s\n' "$policy" | core::write_file "$USB_STATE_DIR/legacy.rules" 0600 || return
     fi
-    printf '%s\n' "$policy" | core::write_file "$USB_CONFIG_DIR/rules.conf" 0600 || return
-    # USBGuard reapplies policy to all present devices on restart, including
-    # previously allowed devices. Unknown insertion remains kernel-default deny.
-    systemctl restart usbguard.service || return 1
-    if ! usb::_verified_policy "$policy" || [[ $(usb::_device_deviations "$policy") != 0 ]]; then
-        core::die 'USB profile application could not be verified. The profile is incomplete; inspect USBGuard before relying on protection.'
-        return 5
+    if [[ $USB_PROFILE_PREVIEW_RESTART == yes ]]; then
+        printf '%s\n' "$policy" | core::write_file "$USB_CONFIG_DIR/rules.conf" 0600 || return
+        systemctl restart usbguard.service || return 1
+        if ! usb::_verified_policy "$policy" || [[ $(usb::_device_deviations "$policy") != 0 ]]; then
+            core::die 'USB profile application could not be verified. Inspect USBGuard before relying on protection.'
+            return 5
+        fi
     fi
     printf '%s\n' "$name" | core::write_file "$USB_STATE_DIR/active-profile" 0600 || return
     rm -f -- "$USB_STATE_DIR/profile-pending" || return
     USB_PROFILE_PREVIEW_NAME=
-    core::record "USB profile $name applied and runtime policy verified; temporary approvals expired."
+    core::record "USB profile $name applied and runtime policy verified."
 }
 
 usb::profile_restore() {
@@ -661,7 +676,7 @@ usb::profile_snapshot() {
         action=start
         summary='USBGuard is not running. Start it with the previously enrolled rules.'
     elif profile=$(usb::active_profile) && policy=$(usb::_profile_policy "$profile"); then
-        if [[ -e "$USB_STATE_DIR/profile-pending" ]] || ! cmp -s "$USB_CONFIG_DIR/rules.conf" <(printf '%s\n' "$policy") || ! usb::_verified_policy "$policy"; then
+        if [[ -e "$USB_STATE_DIR/profile-pending" ]] || ! usb::_verified_policy "$policy"; then
             state=partial
             action=review
             summary='USB profile differs from the running policy or a profile change is incomplete.'
@@ -672,7 +687,7 @@ usb::profile_snapshot() {
             pending=$(jq '[.[] | select(.state == "blocked" or .state == "rejected")] | length' <<<"$devices") || return
             if [[ $policy_verified == true ]]; then
                 action=none
-                deviations=$(usb::_device_deviations "$policy" "$devices") || deviations=unknown
+                deviations=$(usb::_device_deviations "$policy" "$devices" inventory) || deviations=unknown
                 if [[ $deviations == 0 ]]; then
                     state=active
                     verified=true
@@ -785,7 +800,7 @@ usb::apply() {
     local result profile policy
     core::require_root && usb::_paths || return 1
     if [[ -f "$USB_STATE_DIR/enrolled" ]]; then
-        if [[ ! -s "$USB_CONFIG_DIR/rules.conf" ]] ||
+        if [[ ! -f "$USB_CONFIG_DIR/rules.conf" ]] ||
             ! cmp -s "$USB_CONFIG_DIR/usbguard-daemon.conf" <(usb::_config); then
             core::die 'Managed USBGuard configuration is missing or changed. Inspect it manually; Octoshield will not overwrite policy or enroll current devices again.'
             return 1
@@ -795,15 +810,14 @@ usb::apply() {
             return 1
         }
         profile=$(usb::active_profile) && policy=$(usb::_profile_policy "$profile") || return
-        if [[ -e "$USB_STATE_DIR/profile-pending" ]] || ! cmp -s "$USB_CONFIG_DIR/rules.conf" <(printf '%s\n' "$policy"); then
+        if [[ -e "$USB_STATE_DIR/profile-pending" ]] || ! usb::_installed_policy "$policy"; then
             core::die 'The saved and installed USB policies differ or a change is incomplete. Review USBGuard before starting it.'
             return 1
         fi
         if ! systemctl is-active --quiet usbguard.service; then
             core::confirm "Start USBGuard with the saved $profile rules? Unrecognized keyboards, docks, storage and networking may be blocked. Keep a recovery login available." || return 3
-            cmp -s "$USB_CONFIG_DIR/rules.conf" <(printf '%s\n' "$policy") && usb::_managed || return 1
+            usb::_installed_policy "$policy" && usb::_managed && usb::_start || return 1
         fi
-        usb::_start || return
         usb::_verified_policy "$policy" || {
             core::die 'USBGuard started, but its running rules do not match the saved policy.'
             return 5
@@ -833,7 +847,7 @@ usb::apply() {
         usb::_pending_message
         return 1
     }
-    usb::_enroll "${1-}" || {
+    usb::_enroll || {
         result=$?
         [[ -f "$USB_STATE_DIR/enrolled" ]] || usb::_pending_message
         return "$result"
@@ -841,14 +855,7 @@ usb::apply() {
 }
 
 usb::_enroll() {
-    local policy current line profile=${1-} prompt='Enable USBGuard with only the devices just reviewed?'
-    # A new profile asks about each attachment immediately after startup.
-    # Confirm the initial set together here. This authorizes no profile copy.
-    if [[ -n $profile && $profile != legacy && ! -e "$USB_STATE_DIR/profiles/$profile.rules" ]]; then
-        prompt="I physically recognize every device listed. Enable USBGuard with this initial set? Choose devices for USB profile $profile separately next."
-    else
-        profile=''
-    fi
+    local policy current line
     policy=$(usbguard generate-policy --with-ports) || return
     if ! usb::_valid_policy <<<"$policy"; then
         core::die 'USBGuard did not produce a nonempty, device-specific policy. Enrollment stopped.'
@@ -859,13 +866,11 @@ usb::_enroll() {
         [[ -n $line && $line != '#'* ]] || continue
         usb::_identity "$line" || return 1
         printf '%s\n' "$line" | LC_ALL=C sed -n l || return
-        if [[ -z $profile ]]; then
-            CORE_PROMPT=usb_identify core::confirm "Do you physically recognize this device on port $USB_DEVICE_PORT? Cancel setup if unsure." || return 3
-        fi
+        CORE_PROMPT=usb_identify core::confirm "Do you physically recognize this device on port $USB_DEVICE_PORT? Cancel setup if unsure." || return 3
     done <<<"$policy"
     core::log 'These are the exact initial trusted rules. Input devices, storage and networking can be affected.'
-    if [[ -z $profile ]]; then printf '%s\n' "$policy" | LC_ALL=C sed -n l || return; fi
-    core::confirm "$prompt" || return 3
+    printf '%s\n' "$policy" | LC_ALL=C sed -n l || return
+    core::confirm 'Enable USBGuard with only the devices just reviewed?' || return 3
     current=$(usbguard generate-policy --with-ports) || return
     if [[ $current != "$policy" ]]; then
         core::die 'The USB device set changed during review. No policy was enrolled. Rerun setup and review again.'
@@ -907,11 +912,90 @@ usb::_device() {
     return 1
 }
 
+# Match one reviewed approval to its complete live rule, never to a device
+# number. USBGuard owns the installed file. Only mirror a verified change.
+usb::_edit_rule() {
+    local operation=$1 profile=$2 token=$3 device=${4-} path="$USB_STATE_DIR/profiles/$2.rules"
+    local policy runtime canonical='' line rule number='' identity devices target updated='' context
+    [[ $profile != legacy ]] || path="$USB_STATE_DIR/legacy.rules"
+    usb::_managed && [[ ! -e $USB_STATE_DIR/profile-pending && $(usb::active_profile) == "$profile" ]] || return 1
+    policy=$(usb::_profile_policy "$profile") && context=$(usb::_attachment_context) && runtime=$(usbguard list-rules) || return 1
+    usb::_verified_policy "$policy" "$runtime" || {
+        core::die 'The installed USB rules and profile must agree. Refresh devices before editing an approval.'
+        return 1
+    }
+    if [[ -n $device ]]; then canonical=$(usb::_canonical "$device") || return; fi
+    if [[ $operation == allow ]]; then
+        while IFS= read -r rule; do
+            [[ $rule == 'allow '* ]] || continue
+            [[ $(usb::_canonical "$rule") != "$canonical" ]] || return 0
+        done <<<"$policy"
+        updated="${policy:+$policy$'\n'}$canonical"
+        set -- append-rule "$canonical"
+    else
+        local -A seen=() numbers=()
+        while IFS= read -r line; do
+            [[ $line =~ ^([1-9][0-9]{0,9}):\ (allow\ .+)$ ]] || return 1
+            target=${BASH_REMATCH[1]} rule=${BASH_REMATCH[2]}
+            ((10#$target <= 4294967294)) && [[ -z ${numbers[$target]-} ]] || return 1
+            numbers[$target]=1
+            identity=$(usb::_canonical "$rule") || return
+            ((++seen["$identity"]))
+            if [[ -z $device && $(usb::_token "$profile" "$rule") == "$token" ]]; then canonical=$identity; fi
+            if [[ $identity == "$canonical" ]]; then
+                number=$target
+            else updated+="$rule"$'\n'; fi
+        done <<<"$runtime"
+        [[ -n $number && ${seen[$canonical]} == 1 ]] || {
+            core::die 'The saved USB approval is missing or ambiguous. Refresh devices.'
+            return 1
+        }
+        updated=${updated%$'\n'}
+        set -- remove-rule "$number"
+        if [[ -z $device ]]; then
+            core::log "Remove: $canonical"
+            core::confirm "Forget this approval in USB profile $profile?" || return 3
+            devices=$(usbguard list-devices) || return
+            while IFS= read -r line; do
+                [[ -n $line ]] || continue
+                identity=$(usb::_canonical "$line") || return
+                [[ $identity != "$canonical" ]] || {
+                    core::die 'The saved device has reconnected. Review it in the connected list before forgetting it.'
+                    return 1
+                }
+            done <<<"$devices"
+        fi
+    fi
+    [[ $(usb::active_profile) == "$profile" && $(usb::_profile_policy "$profile") == "$policy" &&
+    $(usbguard list-rules) == "$runtime" && $(usb::_attachment_context) == "$context" ]] &&
+        usb::_installed_policy "$policy" || return 1
+    if [[ -n $device ]]; then
+        [[ $(usb::_device "${device%%:*}") == "$device" ]] &&
+            usb::_approval_matches "${device%%:*}" "$device" "$token" "$profile" || return 1
+    fi
+    [[ -f $USB_STATE_DIR/active-profile ]] || usb::_adopt || return
+    core::backup "$USB_CONFIG_DIR/rules.conf" || return
+    printf '%s\n' "$profile" | core::write_file "$USB_STATE_DIR/profile-pending" 0600 || return
+    # Read by core::finish_change even when a later device block fails.
+    # shellcheck disable=SC2034
+    CORE_PARTIAL=true
+    if ! usbguard "$@"; then
+        if usb::_verified_policy "$policy"; then rm -f -- "$USB_STATE_DIR/profile-pending"; fi
+        return 1
+    fi
+    if ! usb::_verified_policy "$updated" || [[ $(usb::active_profile) != "$profile" ]] ||
+        ! printf '%s\n' "$updated" | core::write_file "$path" 0600 || [[ $(usb::_profile_policy "$profile") != "$updated" ]]; then
+        core::die 'The saved USB rule could not be verified. Inspect the profile before retrying.'
+        return 5
+    fi
+    rm -f -- "$USB_STATE_DIR/profile-pending" || return
+    core::record "USB profile $profile: $1 verified."
+}
+
 usb::_change() {
-    local operation=$1 id=$2 permanent=$3 token=${4-} expected_profile=${5-} before after profile canonical policy path
+    local operation=$1 id=$2 permanent=$3 token=${4-} expected_profile=${5-} before after
     local reviewed=false
-    core::require_root || return
-    usb::_validate_id "$id" || return
+    core::require_root && usb::_validate_id "$id" || return 1
     systemctl is-active --quiet usbguard.service || {
         core::die 'USBGuard is not active. Run octoshield apply usb first.'
         return 1
@@ -921,23 +1005,20 @@ usb::_change() {
         usb::_managed && usb::_approval_matches "$id" "$before" "$token" "$expected_profile" || return 1
         reviewed=true
     else
-        # Bind terminal confirmation to the same attachment as a GUI review.
         token=$(usb::_attachment_token "$id" "$before") && expected_profile=$(usb::active_profile) || return
     fi
     printf '%s\n' "$before" | LC_ALL=C sed -n l || return
     if [[ $operation == block ]]; then
-        core::confirm 'Block this device until it is reconnected or policy is reapplied? Blocking your keyboard, input hub or network adapter may interrupt access.' || return 1
+        if [[ $permanent == yes ]]; then
+            core::confirm "Forget this approval in $expected_profile and block this device now? Input or network access may be interrupted." || return 3
+        else
+            core::confirm 'Block this device until it is reconnected or policy is reapplied? Blocking your keyboard, input hub or network adapter may interrupt access.' || return 3
+        fi
         usb::_identity "$before" && usb::_safe_to_block "$USB_DEVICE_PORT" || return 1
     elif [[ $permanent == yes ]]; then
-        usb::_managed || return
-        profile=$(usb::active_profile) && policy=$(usb::_profile_policy "$profile") && canonical=$(usb::_canonical "$before") || return
-        usb::_verified_policy "$policy" || {
-            core::die 'USB runtime policy differs from the active profile. Reapply the profile before remembering a device.'
-            return 1
-        }
-        [[ $reviewed == true ]] || core::confirm "Remember this physically verified device on this port ONLY in USB profile $profile? Other profiles will still block it. Device descriptors are not cryptographic identity." || return 1
+        [[ $reviewed == true ]] || core::confirm "Remember this physically verified device on this port ONLY in USB profile $expected_profile? Other profiles will still block it. Device descriptors are not cryptographic identity." || return 3
     else
-        [[ $reviewed == true ]] || core::confirm 'Allow this physically verified device this time? Approval ends on reconnection, daemon restart or profile switch unless the destination profile already remembers it.' || return 1
+        [[ $reviewed == true ]] || core::confirm 'Allow this physically verified device this time? Approval ends on reconnection, daemon restart or profile switch unless the destination profile already remembers it.' || return 3
     fi
     after=$(usb::_device "$id") || return
     [[ $before == "$after" ]] || {
@@ -946,39 +1027,17 @@ usb::_change() {
     }
     usb::_approval_matches "$id" "$after" "$token" "$expected_profile" || return 1
     if [[ $permanent == yes ]]; then
-        if [[ $(usb::active_profile) != "$profile" || -e $USB_STATE_DIR/profile-pending ||
-        $(usb::_profile_policy "$profile") != "$policy" ]] || ! usb::_verified_policy "$policy" ||
-            ! cmp -s "$USB_CONFIG_DIR/rules.conf" <(printf '%s\n' "$policy"); then
-            core::die 'The saved or active USB policy changed. Inspect it before remembering this device.'
-            return 1
-        fi
-        usb::_adopt || return
-        path="$USB_STATE_DIR/profiles/$profile.rules"
-        [[ $profile != legacy ]] || path="$USB_STATE_DIR/legacy.rules"
-        if ! grep -Fxq -- "$canonical" <<<"$policy"; then
-            policy="${policy:+$policy$'\n'}$canonical"
-            printf '%s\n' "$profile" | core::write_file "$USB_STATE_DIR/profile-pending" 0600 || return
-            printf '%s\n' "$policy" | core::write_file "$path" 0600 || return
-            core::backup "$USB_CONFIG_DIR/rules.conf" || return
-            usbguard append-rule "$canonical" || return
-        fi
-        if ! usb::_verified_policy "$policy" || ! cmp -s "$USB_CONFIG_DIR/rules.conf" <(printf '%s\n' "$policy") ||
-            [[ $(usb::_profile_policy "$profile") != "$policy" || $(usb::active_profile) != "$profile" ]]; then
-            core::die 'The saved USB rule could not be verified. Inspect the profile before retrying.'
-            return 5
-        fi
-        rm -f -- "$USB_STATE_DIR/profile-pending" || return
-        core::log "The saved rule was verified in USB profile $profile. Checking device authorization separately."
+        usb::_edit_rule "$operation" "$expected_profile" "$token" "$before" || return
+        core::log "The saved rule was verified in USB profile $expected_profile. Checking device authorization separately."
         after=$(usb::_device "$id") || return
-        [[ $after == "$before" ]] || {
-            core::die 'Device changed while saving approval. No temporary authorization was granted; inspect the saved rule.'
-            return 1
-        }
-        usb::_approval_matches "$id" "$after" "$token" "$expected_profile" || return 1
+        [[ $after == "$before" ]] && usb::_approval_matches "$id" "$after" "$token" "$expected_profile" || return 1
+    fi
+    if [[ $before == "$id: $operation "* ]]; then return 0; fi
+    if [[ $operation == block && $permanent == yes ]]; then
+        usb::_identity "$after" && usb::_safe_to_block "$USB_DEVICE_PORT" || return 1
     fi
     usbguard "$operation-device" "$id" || return
-    # A successful USBGuard command is not evidence that this same attachment
-    # was actually allowed or blocked. Only its target may have changed.
+    # Only the selected attachment's target may have changed.
     if ! after=$(usb::_device "$id") || [[ $after != "$id: $operation ${before#* * }" ]] ||
         ! usb::_approval_matches "$id" "$after" "$token" "$expected_profile"; then
         core::die "USBGuard did not verify the requested $operation for this attachment. Refresh USB devices and check its current state."
@@ -1002,7 +1061,7 @@ usb::saved() {
     while IFS= read -r line; do
         [[ -n $line && $line != '#'* ]] || continue
         ((++count <= 256)) && [[ $line == 'allow '* ]] && identity=$(usb::_canonical "$line") || return 1
-        token=$(usb::_token "$profile" "$identity") || return
+        token=$(usb::_token "$profile" "$line") || return
         connected=false
         [[ -z ${attached[$identity]-} ]] || connected=true
         usb::_identity "${attached[$identity]:-$line}" || return
@@ -1015,57 +1074,14 @@ usb::saved() {
     jq -cs --arg profile "$profile" '{kind:"usb",profile:$profile,saved:unique_by(.token)}' <<<"$rows"
 }
 
-usb::_forget() {
-    local id=$1 token=${2-} expected_profile=${3-} profile line identity canonical='' retained='' found=false
-    core::require_root && usb::_managed && profile=$(usb::active_profile) || return 1
-    [[ ! -e $USB_STATE_DIR/profile-pending ]] && usb::profile_preflight "$profile" || return 1
-    if [[ -n $id ]]; then
-        local before
-        usb::_validate_id "$id" && before=$(usb::_device "$id") && canonical=$(usb::_canonical "$before") || return 1
-        [[ -z $token ]] || usb::_approval_matches "$id" "$before" "$token" "$expected_profile" || return 1
-    else
-        [[ $profile == "$expected_profile" ]] || return 1
-    fi
-    while IFS= read -r line; do
-        [[ -n $line && $line != '#'* ]] || continue
-        [[ $line == 'allow '* ]] && identity=$(usb::_canonical "$line") || return 1
-        if [[ -z $id && $(usb::_token "$profile" "$identity") == "$token" ]]; then canonical=$identity; fi
-        if [[ $identity == "$canonical" ]]; then
-            found=true
-        else retained+="$line"$'\n'; fi
-    done <<<"$USB_PROFILE_PREVIEW_DESTINATION"
-    [[ $found == true ]] || {
-        core::die 'This permission is no longer saved in the effective USB profile. Refresh USB devices.'
-        return 1
-    }
-    if [[ -z $id ]]; then
-        while IFS= read -r line; do
-            [[ -n $line ]] || continue
-            identity=$(usb::_canonical "$line") || return
-            [[ $identity != "$canonical" ]] || {
-                core::die 'The saved device has reconnected. Review it in the connected list before forgetting it.'
-                return 1
-            }
-        done <<<"$USB_PROFILE_PREVIEW_DEVICES"
-    fi
-    core::log "Remove: $canonical"
-    retained=${retained%$'\n'}
-    usb::_affected "$USB_PROFILE_PREVIEW_DEVICES" "$retained" || return
-    core::confirm "Forget only in USB profile $profile? Reapplying its rules blocks this device and ends all temporary approvals. Input devices, docks and networking may disconnect." || return 1
-    if [[ -n $id && -n $token ]]; then usb::_approval_matches "$id" "$before" "$token" "$expected_profile" || return; fi
-    # The existing apply path rechecks mounts, devices, profile and native rules.
-    USB_PROFILE_PREVIEW_POLICY=$retained
-    usb::profile_apply "$profile"
-}
-
 usb::forget_saved() {
-    [[ $# == 2 && $1 =~ ^[a-f0-9]{64}$ ]] && usb::_profile_name "$2" || return 1
-    usb::_forget '' "$1" "$2"
+    [[ $# == 2 && $1 =~ ^[a-f0-9]{64}$ ]] && usb::_profile_name "$2" && core::require_root || return 1
+    usb::_edit_rule block "$2" "$1"
 }
 
 usb::forget() {
     [[ $# == 1 ]] || return 1
-    usb::_forget "$1"
+    usb::_change block "$1" yes
 }
 
 # The desktop displays the exact bounded inventory before sending this explicit
@@ -1086,7 +1102,7 @@ usb::revoke() {
     [[ $# == 4 && $2 =~ ^[a-f0-9]{64}$ ]] && usb::_validate_id "$1" && usb::_profile_name "$3" || return 1
     case "$4" in
         block) usb::_change block "$1" no "$2" "$3" ;;
-        forget) usb::_forget "$1" "$2" "$3" ;;
+        forget) usb::_change block "$1" yes "$2" "$3" ;;
         *) return 1 ;;
     esac
 }

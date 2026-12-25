@@ -82,7 +82,13 @@ setup() {
         case "$1" in
             list-devices) cat "$TEST_DEVICES" ;;
             list-rules)
-                if [[ ${TEST_RUNTIME_DRIFT:-no} == yes ]]; then printf 'allow\n'; else cat "$USB_CONFIG_DIR/rules.conf"; fi
+                if [[ ${TEST_RUNTIME_DRIFT:-no} == yes ]]; then
+                    printf 'allow\n'
+                else awk '/^allow / {print NR+40 ": " $0}' "$USB_CONFIG_DIR/rules.conf"; fi
+                ;;
+            remove-rule)
+                [[ ${TEST_COMMAND_FAIL:-no} != yes ]] || return 1
+                [[ ${TEST_SKIP_RULE_CHANGE:-no} == yes ]] || sed -i "$((10#$2 - 40))d" "$USB_CONFIG_DIR/rules.conf"
                 ;;
             get-parameter)
                 case "$2" in ImplicitPolicyTarget) printf 'block\n' ;; InsertedDevicePolicy) printf 'apply-policy\n' ;; esac
@@ -106,7 +112,7 @@ setup() {
     [ "$(cat "$USB_STATE_DIR/profiles/conference.rules")" = "$TEST_RULE" ]
     grep -q 'Remember this exact set only for USB profile conference' "$TEST_CALLS"
     run ! grep -q storagehash "$USB_STATE_DIR/profiles/conference.rules"
-    grep -Fx 'systemctl restart usbguard.service' "$TEST_CALLS"
+    run ! grep -q 'systemctl restart' "$TEST_CALLS"
     [ ! -e "$USB_STATE_DIR/profile-pending" ]
 }
 
@@ -293,13 +299,17 @@ setup() {
     run ! grep -q restart "$TEST_CALLS"
 }
 
-@test "forget removes current profile permission and expires runtime approvals" {
+@test "connected Forget removes a numbered rule and blocks only the selected attachment" {
     usb::profile_apply office
+    : >"$TEST_CALLS"
     run usb::forget 7
     [ "$status" -eq 0 ]
     [ -z "$(cat "$USB_STATE_DIR/profiles/office.rules")" ]
     [ "$(cat "$USB_STATE_DIR/legacy.rules")" = "$TEST_RULE" ]
-    grep -Fx 'systemctl restart usbguard.service' "$TEST_CALLS"
+    grep -Fx 'usbguard remove-rule 41' "$TEST_CALLS"
+    grep -Fx 'usbguard block-device 7' "$TEST_CALLS"
+    grep -F '7: block ' "$TEST_DEVICES"
+    run ! grep -q restart "$TEST_CALLS"
 }
 
 @test "native policy modification after review aborts rather than overwriting external rules" {
@@ -746,6 +756,24 @@ profile_edit_fixture() {
     run ! grep -q '^record USB device 8' "$TEST_CALLS"
 }
 
+@test "forgetting unplugged A preserves temporary B, remembered C and another profile's A without a restart" {
+    local third='allow id 7890:fedc hash "thirdhash" via-port "1-3"' token
+    printf '%s\n' "$TEST_RULE" "$third" >"$USB_STATE_DIR/profiles/office.rules"
+    usb::profile_apply office
+    printf '8: %s\n9: %s\n' "$TEST_SECOND" "$third" >"$TEST_DEVICES"
+    token=$(usb::saved | jq -er '.saved[] | select(.connected==false) | .token')
+    : >"$TEST_CALLS"
+    usb::profile_apply() { return 1; }
+    lsblk() { return 1; }
+    usb::forget_saved "$token" office
+    grep -Fx "8: $TEST_SECOND" "$TEST_DEVICES"
+    grep -Fx "9: $third" "$TEST_DEVICES"
+    [ "$(cat "$USB_STATE_DIR/profiles/office.rules")" = "$third" ]
+    [ "$(cat "$USB_STATE_DIR/legacy.rules")" = "$TEST_RULE" ]
+    [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$third" ]
+    run ! grep -q restart "$TEST_CALLS"
+}
+
 @test "unplugged saved USB permission can be forgotten in its effective profile only" {
     usb::profile_apply office
     : >"$TEST_DEVICES"
@@ -758,10 +786,18 @@ profile_edit_fixture() {
     [ "$status" -ne 0 ]
     run usb::forget_saved "$token" office
     [ "$status" -eq 0 ]
-    grep -q 'ends all temporary approvals' "$TEST_CALLS"
+    grep -Fx 'usbguard remove-rule 41' "$TEST_CALLS"
+    run ! grep -q restart "$TEST_CALLS"
+    usb::profile_snapshot | jq -e '.status.verified'
+    usb::apply
     [ -z "$(cat "$USB_STATE_DIR/profiles/office.rules")" ]
     [ "$(cat "$USB_STATE_DIR/legacy.rules")" = "$TEST_RULE" ]
     [ -z "$(cat "$USB_CONFIG_DIR/rules.conf")" ]
+    printf '7: %s\n' "$TEST_RULE" >"$TEST_DEVICES"
+    systemctl restart usbguard.service
+    grep -F '7: block ' "$TEST_DEVICES"
+    usb::profile_apply legacy
+    grep -Fx "7: $TEST_RULE" "$TEST_DEVICES"
 }
 
 @test "unplugged revocation rejects a reconnected device before or during confirmation" {
@@ -775,6 +811,11 @@ profile_edit_fixture() {
     [ "$status" -ne 0 ]
     [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$TEST_RULE" ]
     run ! grep -q restart "$TEST_CALLS"
+    : >"$TEST_DEVICES"
+    core::confirm() { printf 'office\n' >"$USB_STATE_DIR/active-profile"; }
+    run usb::forget_saved "$token" legacy
+    [ "$status" -ne 0 ]
+    run ! grep -q remove-rule "$TEST_CALLS"
 }
 
 @test "USB setup actions distinguish stopped drifted and unreadable protection" {
@@ -827,4 +868,41 @@ profile_edit_fixture() {
     public=$(profiles::public_status)
     [[ $public != *4567:abcd* && $public != *"$connection"* ]]
     [ "$before" = "$(profiles::state)" ]
+}
+
+@test "Forget leaves ambiguous legacy rules alone" {
+    local token
+    printf '%s\n' "${TEST_RULE/hash/name \"first\" hash}" "${TEST_RULE/hash/name \"second\" hash}" >"$USB_CONFIG_DIR/rules.conf"
+    : >"$TEST_DEVICES"
+    token=$(usb::saved | jq -er '.saved[0].token')
+    run usb::forget_saved "$token" legacy
+    [ "$status" -ne 0 ]
+    [[ $output == *ambiguous* ]]
+    run ! grep -Eq 'remove-rule|restart' "$TEST_CALLS"
+}
+
+@test "Forget cannot claim success if native removal failed or did not persist" {
+    local token
+    : >"$TEST_DEVICES"
+    token=$(usb::saved | jq -er '.saved[0].token')
+    TEST_COMMAND_FAIL=yes
+    run usb::forget_saved "$token" legacy
+    [ "$status" -ne 0 ]
+    [ "$(cat "$USB_CONFIG_DIR/rules.conf")" = "$TEST_RULE" ]
+    [ ! -e "$USB_STATE_DIR/profile-pending" ]
+    TEST_COMMAND_FAIL=no TEST_SKIP_RULE_CHANGE=yes
+    run usb::forget_saved "$token" legacy
+    [ "$status" -eq 5 ]
+    [ -e "$USB_STATE_DIR/profile-pending" ]
+    run ! grep -Eq '^record|restart' "$TEST_CALLS"
+}
+
+@test "Forget refuses to cut access to mounted USB storage" {
+    mkdir -p "$USB_SYS_DIR/devices/usb1/1-1/block/sda"
+    ln -s "$USB_SYS_DIR/devices/usb1/1-1/block/sda" "$USB_SYS_DIR/dev/block/8:0"
+    TEST_BLOCKS='{"blockdevices":[{"maj:min":"8:0","mountpoints":["/media/data"]}]}'
+    run usb::forget 7
+    [ "$status" -ne 0 ]
+    [[ $output == *'mounted storage or swap'* ]]
+    run ! grep -Eq 'remove-rule|block-device|restart' "$TEST_CALLS"
 }
