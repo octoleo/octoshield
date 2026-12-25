@@ -56,7 +56,7 @@ metadata_version=$(xmllint --xpath 'string(/component/releases/release[1]/@versi
 equal "$metadata_version" "$(dpkg-parsechangelog -l "$repo/debian/changelog" -S Version)" 'metadata and package release versions'
 for index in 1 2 3 4 5 6; do
     screenshot=$(xmllint --xpath "string(/component/screenshots/screenshot[$index]/image[@type='source'])" "$metadata")
-    [[ $screenshot =~ ^https://github.com/octoleo/octoshield/releases/download/v${metadata_version//./\\.}/OctoShield-(overview|protections|usb|office|monitoring|recovery)-(light|dark)\.png$ ]] || fail 'screenshot URL does not match a captured release asset'
+    [[ $screenshot =~ ^https://github.com/octoleo/octoshield/releases/download/v${metadata_version//./\\.}/OctoShield-(overview|protections|usb|office|privacy|recovery)-(light|dark)\.png$ ]] || fail 'screenshot URL does not match a captured release asset'
 done
 for theme in light dark; do
     branding=$repo/data/branding/OctoShield-$theme.png

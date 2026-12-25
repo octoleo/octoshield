@@ -121,7 +121,7 @@ The **Test lint and package** workflow validates source changes and builds the n
 | Documentation/media artifact | `octoshield-release-assets` |
 | APT layout test artifact | `octoshield-apt-repository-test`; unsigned and never a trusted install source |
 
-The media artifact contains `release-assets/`, `octoshield-assets-VERSION.tar.gz`, and `SHA256SUMS-assets`. It preserves the supplied light/dark artwork and includes native application screenshots plus AppStream metadata. The release workflow attaches sixteen screenshots, one light and one dark view of each page, plus the XML, archive and checksums alongside the packages. CI screenshots show the interface in an isolated test environment, not measured protection on real hardware. Public release assets allow AppStream consumers to retrieve their referenced screenshots without GitHub authentication.
+The media artifact contains `release-assets/`, `octoshield-assets-VERSION.tar.gz`, and `SHA256SUMS-assets`. It preserves the supplied light/dark artwork and includes native application screenshots plus AppStream metadata. The release workflow attaches fourteen screenshots, one light and one dark view of each page, plus the XML, archive and checksums alongside the packages. CI screenshots show the interface in an isolated test environment, not measured protection on real hardware. Public release assets allow AppStream consumers to retrieve their referenced screenshots without GitHub authentication.
 
 Build a local media bundle after installing the [GUI test dependencies](testing.md#native-gui), using a fresh output directory:
 

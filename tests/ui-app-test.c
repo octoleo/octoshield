@@ -146,7 +146,6 @@ static int refresh_session_fixture(gboolean privacy)
         } else if (privacy && g_str_equal(kind, "connections") && g_str_equal(command, "list")) {
             if (json_array_get_length(args) == 2) {
                 fixture_text_event("data", id, "{\"kind\":\"connections\",\"incomplete\":true,\"next_cursor\":\"" OFFLINE_UUID "\","
-                    "\"findings\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"field\":\"added\",\"expected\":\"Absent\",\"saved\":\"Present\"}],"
                     "\"connections\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"Wired\",\"active\":true,"
                     "\"runtime\":{\"state\":\"unknown\",\"summary\":\"Resolver unavailable\"}}]}");
             } else if (saved && ++saved_reads >= 4) {
@@ -484,13 +483,13 @@ static void test_observed_status_and_overrides(void)
     render_status(&test_app, root, live_usb);
     g_assert_true(test_app.cache_valid);
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "USB · office"));
-    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_issues), "Firewall, USB"));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_issues), "USB"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.checked_label), "Last checked"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_title), "changes incomplete"));
     StatusRow *firewall = g_ptr_array_index(test_app.status_rows, 0);
     StatusRow *usb = g_ptr_array_index(test_app.status_rows, 1);
-    g_assert_cmpstr(gtk_label_get_text(firewall->badge), ==, "Needs attention");
-    g_assert_cmpstr(gtk_button_get_label(firewall->review), ==, "Review change");
+    g_assert_cmpstr(gtk_label_get_text(firewall->badge), ==, "Protected");
+    g_assert_cmpstr(gtk_button_get_label(firewall->review), ==, "Edit rules");
     g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Awaiting approval");
     g_assert_cmpstr(adw_action_row_get_subtitle(usb->row), ==, "office (override)");
     g_assert_cmpstr(adw_action_row_get_subtitle(test_app.assignment_rows[1]), ==, "Assigned to office");
@@ -509,12 +508,12 @@ static void test_observed_status_and_overrides(void)
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_title), "Switch incomplete"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "Firewall unverified"));
     g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "Network skipped"));
-    g_assert_nonnull(strstr(gtk_label_get_text(test_app.overview_summary), "conference"));
+    g_assert_cmpstr(gtk_button_get_label(test_app.profile_switch), ==, "Retry switch");
     json_object_set_string_member(steps, "usb", "skipped");
     render_status(&test_app, root, NULL);
-    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Needs attention");
+    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Unable to verify");
     render_status(&test_app, root, live_usb);
-    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Needs attention");
+    g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Awaiting approval");
     json_object_set_boolean_member(object_member(root, "profiles"), "available", FALSE);
     render_status(&test_app, root, live_usb);
     g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Unable to verify");
@@ -927,7 +926,7 @@ static void test_monitor_and_review(void)
     g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(app->notify_toggle)), ==, "Enable…");
     desktop_preference(app, "enabled");
     g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(app->notify_toggle)), ==, "Disable…");
-    select_page(app, "monitoring");
+    select_page(app, "protections");
     select_page(app, "overview");
     show_monitoring(app, NULL);
     desktop_preference(app, "");
@@ -938,7 +937,7 @@ static void test_monitor_and_review(void)
     app->alert_topic = notification_topic(3, args);
     g_assert_cmpstr(app->alert_topic, ==, "monitor");
     review_notification(app);
-    g_assert_cmpstr(gtk_stack_get_visible_child_name(app->pages), ==, "monitoring");
+    g_assert_cmpstr(gtk_stack_get_visible_child_name(app->pages), ==, "protections");
     args[2] = "apply";
     g_assert_null(notification_topic(3, args));
     args[2] = "containers";
@@ -980,7 +979,7 @@ static void test_page_screenshots(void)
     g_assert_cmpstr(initial_log, ==, "");
     g_assert_false(gtk_widget_get_visible(test_app.progress));
     g_assert_false(gtk_widget_get_visible(test_app.activity_button));
-    static const char *const pages[] = {"overview", "protections", "usb", "office", "privacy", "diagnostics", "monitoring", "recovery"};
+    static const char *const pages[] = {"overview", "protections", "usb", "office", "privacy", "diagnostics", "recovery"};
     static const AdwColorScheme schemes[] = {ADW_COLOR_SCHEME_FORCE_LIGHT, ADW_COLOR_SCHEME_FORCE_DARK};
     static const char *const labels[] = {"light", "dark"};
     if (g_getenv("OCTOSHIELD_TEST_SCREENSHOTS") != NULL)
@@ -2192,9 +2191,8 @@ static void test_overview_service_warning(void)
     JsonObject *root = json_node_get_object(json_parser_get_root(parser));
     render_status(&test_app, root, NULL);
     StatusRow *services = g_ptr_array_index(test_app.status_rows, 3);
-    StatusRow *monitor = g_ptr_array_index(test_app.status_rows, 4);
     g_assert_cmpstr(gtk_label_get_text(services->badge), ==, "Disabled by profile");
-    g_assert_cmpstr(gtk_label_get_text(monitor->badge), ==, "Setup required");
+    g_assert_null(strstr(gtk_label_get_text(test_app.overview_issues), "Monitoring"));
     g_assert_null(strstr(gtk_label_get_text(test_app.overview_issues), "Services"));
     json_object_set_string_member(object_member(object_member(root, "controls"), "services"), "state", "partial");
     render_status(&test_app, root, NULL);
@@ -2416,7 +2414,7 @@ static void test_privacy_review_pages(void)
     g_assert_cmpstr(gtk_stack_get_visible_child_name(test_app.pages), ==, "privacy");
     g_assert_cmpstr(string_member(selected_connection(&test_app), "name", NULL), ==, "Wired");
     g_assert_true(gtk_widget_get_visible(test_app.privacy_next));
-    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.privacy_findings), "Review…"));
+    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_findings)));
     select_page(&test_app, "overview");
     network->issue = TRUE;
     review_status_clicked(network->review, &test_app);
@@ -2444,7 +2442,7 @@ static void test_privacy_review_pages(void)
     refresh_test_drain();
     g_assert_null(test_app.privacy_fallback);
     g_assert_true(gtk_widget_get_visible(test_app.privacy_next));
-    g_assert_nonnull(strstr(gtk_label_get_text(test_app.privacy_summary), "Unable to verify"));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.privacy_summary), "Couldn’t verify local discovery"));
     g_signal_emit_by_name(test_app.privacy_next, "clicked");
     refresh_test_drain();
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 1);
@@ -2632,8 +2630,8 @@ static void test_adaptive_window(void)
     g_assert_true(window_key(NULL, GDK_KEY_F9, 0, 0, &test_app));
     settle_window();
     g_assert_true(adw_overlay_split_view_get_show_sidebar(test_app.split));
-    g_assert_null(gtk_list_box_get_row_at_index(test_app.navigation, 7));
-    for (int i = 0; i < 7; i++) {
+    g_assert_null(gtk_list_box_get_row_at_index(test_app.navigation, 5));
+    for (int i = 0; i < 5; i++) {
         GtkListBoxRow *row = gtk_list_box_get_row_at_index(test_app.navigation, i);
         g_assert_nonnull(row);
         gtk_list_box_select_row(test_app.navigation, row);
@@ -2721,7 +2719,9 @@ static void test_refresh_navigation_and_failures(void)
 
     const char *const args[] = {"profile", "apply", "office", "network"};
     start_action(&test_app, "A title unrelated to resource invalidation", NULL, TRUE, TRUE, G_N_ELEMENTS(args), args);
-    g_assert_false(test_app.connections_loaded);
+    /* Preserve the last read until the helper reports whether it changed anything. */
+    g_assert_true(test_app.connections_loaded);
+    g_assert_false(gtk_widget_get_sensitive(GTK_WIDGET(test_app.privacy_connection)));
     refresh_test_drain();
     g_assert_cmpuint(session->next_request, ==, 8);
     g_assert_true(test_app.connections_loaded);

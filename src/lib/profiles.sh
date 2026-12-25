@@ -270,7 +270,7 @@ profiles::public_status() {
     local document
     document=$(profiles::_read) || return 1
     jq -c '{schema,global,active,switch,results:(.results|map_values({status,message})),catalog:(.profiles|to_entries|map({
-          id:.key,name:.value.name,autoconnect:.value.network.autoconnect,monitor:.value.monitor.enabled,
+          id:.key,name:.value.name,autoconnect:.value.network.autoconnect,
           disabled:(.value.services|map(select(.=="disabled"))|length)})),
         overrides:(. as $root|.active|with_entries(select(.key!="monitor" and .value!=$root.global and $root.switch[.key]==null)))}' <<<"$document"
 }

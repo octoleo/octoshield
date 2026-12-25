@@ -24,10 +24,10 @@ VERSION
     git -C "$FIXTURE" -c user.name='Fixture Author' -c user.email='fixture@example.invalid' commit -qm fixture
 }
 
-@test 'release assets include all sixteen captures, original branding and valid checksums' {
+@test 'release assets include all fourteen captures, original branding and valid checksums' {
     run bash "$FIXTURE/scripts/release-assets.sh" "$OUTPUT"
     [ "$status" -eq 0 ]
-    [ "$(find "$OUTPUT/gallery" -type f | wc -l)" -eq 16 ]
+    [ "$(find "$OUTPUT/gallery" -type f | wc -l)" -eq 14 ]
     cmp "$FIXTURE/data/branding/OctoShield-light.png" "$OUTPUT/branding/OctoShield-light.png"
     cmp "$FIXTURE/data/branding/OctoShield-dark.png" "$OUTPUT/branding/OctoShield-dark.png"
     cmp "$FIXTURE/build/screenshots/OctoShield-overview-light.png" "$OUTPUT/gallery/OctoShield-overview-light.png"
@@ -46,7 +46,7 @@ VERSION
     commit=$(git -C "$FIXTURE" rev-parse HEAD)
     jq -e --arg commit "$commit" '.version == "0.2.0" and .application_id == "io.vdm.OctoShield" and
       .source.commit == $commit and .source.worktree_dirty == false and
-      (.gallery | length) == 16 and (.branding | length) == 2 and
+      (.gallery | length) == 14 and (.branding | length) == 2 and
       all(.gallery[]; .width == 1 and .height == 1)' "$OUTPUT/manifest.json"
 }
 

@@ -161,10 +161,10 @@ draft() {
     jq -n --arg commit "${1:-$RELEASE_COMMIT}" '{id:100,draft:true,tag_name:"v1.0.0",target_commitish:$commit,assets:[]}' >"$GH_STATE/release.json"
 }
 
-@test 'publishes actual generated assets including all sixteen current screenshots after verification' {
+@test 'publishes actual generated assets including all fourteen current screenshots after verification' {
     release
     [ "$status" -eq 0 ]
-    jq -e '.draft == false and (.assets | length) == 23' "$GH_STATE/release.json"
+    jq -e '.draft == false and (.assets | length) == 21' "$GH_STATE/release.json"
     local page theme
     for page in privacy diagnostics; do
         for theme in light dark; do
@@ -176,7 +176,7 @@ draft() {
     grep -Fx 'tag=v1.0.0' "$GITHUB_OUTPUT"
     grep -F 'sudo apt install ./octoshield_1.0.0_ubuntu24.04_amd64.deb' "$GH_STATE/notes.md"
     grep -F 'Restic/S3 backup management is not included' "$GH_STATE/notes.md"
-    grep -F '16 real native-interface screenshots' "$GH_STATE/notes.md"
+    grep -F '14 real native-interface screenshots' "$GH_STATE/notes.md"
     [[ $output != *fixture-token-canary* ]]
     run ! grep -F 'fixture-token-canary' "$GH_STATE/calls"
 }
@@ -253,7 +253,7 @@ draft() {
     release
     [ "$status" -eq 0 ]
     [ "$(grep -c '^release upload' "$GH_STATE/calls")" -eq 21 ]
-    jq -e '.draft == false and (.assets | length) == 23' "$GH_STATE/release.json"
+    jq -e '.draft == false and (.assets | length) == 21' "$GH_STATE/release.json"
 }
 
 @test 'unexpected draft assets are preserved and block publication for manual review' {
@@ -400,7 +400,7 @@ draft() {
 @test 'missing API digests require downloaded byte verification before publishing' {
     MOCK_NULL_DIGEST=1 release
     [ "$status" -eq 0 ]
-    [ "$(grep -c '^release download' "$GH_STATE/calls")" -eq 23 ]
+    [ "$(grep -c '^release download' "$GH_STATE/calls")" -eq 21 ]
 }
 
 @test 'same-size corrupt bytes fail download verification when API digest is absent' {
@@ -415,7 +415,7 @@ draft() {
     [ "$status" -eq 0 ]
     [[ $output == *'attempt 1/5'* && $output == *'attempt 2/5'* ]]
     [ "$(grep -c '^release create' "$GH_STATE/calls")" -eq 1 ]
-    jq -e '.draft == false and (.assets | length) == 23' "$GH_STATE/release.json"
+    jq -e '.draft == false and (.assets | length) == 21' "$GH_STATE/release.json"
 }
 
 @test 'new draft permanent absence stops after five checks and leaves draft untouched' {
