@@ -169,9 +169,43 @@ setup() {
     run ! grep -q '^reconnect ' "$CALLS"
 }
 
+managed_network() {
+    profile_controls::apply network "$1"
+    profiles::_result network applied 'Network profile applied.' "$1"
+    : >"$CALLS"
+}
+
+@test 'an unrelated save never clears changed or missing shared privacy defaults' {
+    local file="$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" change
+    jq '.[1].interface=""' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    for change in disabled missing permissions; do
+        managed_network office
+        profile_controls::verify network | jq -e '.state=="active"'
+        case "$change" in
+            disabled) sed -i 's/wifi.scan-rand-mac-address=yes/wifi.scan-rand-mac-address=no/' "$file" ;;
+            missing) rm "$file" ;;
+            permissions) chmod 0664 "$file" ;;
+        esac
+        local changed
+        changed=$(profile_controls::_network_config)
+        profile_controls::verify network | jq -e '.state=="partial"'
+        connections::list | jq -e 'any(.findings[]; .field=="shared" and .external and .mismatch)'
+        connections::reconcile
+        profile_controls::verify network | jq -e '.state=="partial"'
+        connections::set "$SECOND" autoconnect false
+        [ "$(profile_controls::_network_config)" = "$changed" ]
+        jq -e '.results.network.status=="pending"' "$CORE_STATE/profiles/state.json"
+        profile_controls::verify network | jq -e '.state=="partial"'
+        connections::list | jq -e 'any(.findings[]; .field=="shared" and .mismatch and (.external|not))'
+        run ! grep -q '^reconnect ' "$CALLS"
+    done
+    managed_network office
+    profile_controls::verify network | jq -e '.state=="active"'
+    connections::list | jq -e '.findings==[]'
+}
+
 @test 'managed override survives profile apply without being reported as external drift' {
-    document=$(profiles::_read)
-    profiles::_save "$(jq '.active.network="home"|.results.network={status:"applied",message:"fixture"}' <<<"$document")"
+    managed_network home
     connections::set "$UUID" autoconnect false >/dev/null
     jq -e --arg uuid "$UUID" '.profiles.home.network.connections[$uuid].autoconnect==false and .results.network.status=="applied"' "$CORE_STATE/profiles/state.json"
     profile_controls::conflict network
@@ -215,8 +249,8 @@ setup() {
 }
 
 @test 'a selected connection edit does not activate unrelated pending profile settings' {
-    document=$(profiles::_read)
-    profiles::_save "$(jq '.active.network="home"|.profiles.home.network.discovery=true' <<<"$document")"
+    managed_network home
+    profiles::_save "$(profiles::_read | jq '.profiles.home.network.discovery=true')"
     connections::set "$UUID" autoconnect false >/dev/null
     jq -e '.results.network.status=="pending"' "$CORE_STATE/profiles/state.json"
     jq -e 'all(.[];.mdns=="0" and .llmnr=="0")' "$NET"
@@ -387,9 +421,7 @@ setup() {
 }
 
 privacy_fixture() {
-    local document
-    document=$(profiles::_read)
-    profiles::_save "$(jq '.active.network="office" | .results.network={status:"applied",message:"test"}' <<<"$document")"
+    managed_network office
     jq '.[1].interface="" | .[1].name="Offline cable"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
     connections::set "$SECOND" autoconnect false
     jq '.[1].autoconnect="yes"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
@@ -529,10 +561,7 @@ privacy_fixture() {
 }
 
 discovery_fixture() {
-    local document
-    document=$(profiles::_read)
-    profiles::_save "$(jq '.active.network="office" | .results.network={status:"applied",message:"test"}' <<<"$document")"
-    profile_controls::_capture network
+    managed_network office
     jq '.[1].interface="" | .[1].mdns="2" | .[1].llmnr="2"' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
     DISCOVERY_TOKEN=$(connections::list | jq -er '.connections[1].token')
     : >"$CALLS"

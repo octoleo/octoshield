@@ -128,6 +128,17 @@ profile_controls::firewall_reconcile_safe() {
     }
     profile_firewall::_native 4 "$ipv4" 0 reconcile >/dev/null && profile_firewall::_native 6 "$ipv6" 0 reconcile >/dev/null
 }
+# The managed file is independent of per-connection overrides. Acknowledging
+# an external edit updates the observation, never these defaults.
+PROFILE_NETWORK_MODE=644
+PROFILE_NETWORK_DEFAULTS='# Managed by OctoShield profiles. Individual profiles take precedence.
+[device]
+wifi.scan-rand-mac-address=yes
+wifi.iwd.autoconnect=false
+[connection]
+wifi.cloned-mac-address=stable
+connection.llmnr=0
+connection.mdns=0'
 profile_controls::_network_config() {
     local file=$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf content mode
     if [[ ! -e $file && ! -L $file ]]; then
@@ -197,7 +208,9 @@ profile_controls::snapshot() {
 # The editor and verifier use the same effective choices. A profile's general
 # automatic connection switch applies only to Wi-Fi. Preserve explicit false.
 profile_controls::_network_expected() {
-    jq -ce --argjson config "$2" --argjson baseline "$3" '
+    jq -ce --argjson config "$2" --argjson baseline "$3" \
+        --arg defaults "$PROFILE_NETWORK_DEFAULTS" --arg mode "$PROFILE_NETWORK_MODE" '
+      (.config == {exists:true,content:$defaults,mode:$mode}) as $shared_ok |
       .connections | map(. as $c | ($config.connections[.uuid]//{}) as $override |
         (if $override|has("discovery") then $override.discovery else $config.discovery end) as $discovery |
         (.type=="wifi" or .type=="802-11-wireless") as $wireless |
@@ -208,7 +221,7 @@ profile_controls::_network_expected() {
           elif $wireless then .autoconnect=(if $config.autoconnect then
               ([$baseline.before.connections[]|select(.uuid==$c.uuid)|.autoconnect][0]//"no") else "no" end)
           else . end
-        )}) | from_entries' <<<"$1"
+        )}) | from_entries | {shared_ok:$shared_ok,connections:.}' <<<"$1"
 }
 
 # Return only supported comparison fields. The shared file can contain private
@@ -229,12 +242,16 @@ profile_controls::_network_differences() {
           elif $new[$uuid]==null then (select($current.incomplete!=true)|{uuid:$uuid,field:"removed",expected:"Present",saved:"Absent"})
           else ["type","autoconnect","discovery","mac"][] as $field |
             ($old[$uuid]|display($field)) as $recorded |
-            ($old[$uuid]+$policy[$uuid]|display($field)) as $expected |
+            ($old[$uuid]+$policy.connections[$uuid]|display($field)) as $expected |
             ($new[$uuid]|display($field)) as $saved |
             select($recorded!=$saved or $expected!=$saved) |
             {uuid:$uuid,field:$field,expected:$expected,saved:$saved,recorded:$recorded} end
-        ] + (if $previous.config!=$current.config then
-            [{uuid:"",field:"shared",expected:"Recorded configuration",saved:"Changed configuration"}] else [] end)'
+        ] + (($previous.config!=$current.config) as $external |
+            if $policy.shared_ok==false then
+              [{uuid:"",field:"shared",mismatch:true,external:$external,expected:"Profile defaults",saved:"Different"}]
+            elif $external then
+              [{uuid:"",field:"shared",external:true,expected:"Recorded configuration",saved:"Changed configuration"}]
+            else [] end)'
 }
 
 profile_controls::_network_changes() {
@@ -460,23 +477,14 @@ profile_controls::_network_apply() {
     policy=$(profile_controls::_network_expected "$snapshot" "$config" "$before") || return 1
     core::backup "$PROFILE_ETC/NetworkManager/system-connections" || return 1
     core::backup "$PROFILE_RUN/NetworkManager/system-connections" || return 1
-    core::write_file "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" 0644 <<'CONFIG' || return 1
-# Managed by OctoShield profiles. Individual profiles take precedence.
-[device]
-wifi.scan-rand-mac-address=yes
-wifi.iwd.autoconnect=false
-[connection]
-wifi.cloned-mac-address=stable
-connection.llmnr=0
-connection.mdns=0
-CONFIG
+    core::write_file "$PROFILE_ETC/NetworkManager/conf.d/90-octoshield.conf" "$PROFILE_NETWORK_MODE" <<<"$PROFILE_NETWORK_DEFAULTS" || return 1
     while IFS=$'\t' read -r uuid discovery autoconnect mac; do
         [[ -n $uuid ]] || continue
         args=(connection.llmnr "$discovery" connection.mdns "$discovery")
         [[ $autoconnect == - ]] || args+=(connection.autoconnect "$autoconnect")
         [[ $mac == - ]] || args+=(802-11-wireless.cloned-mac-address "$mac")
         nmcli connection modify uuid "$uuid" "${args[@]}" || return 1
-    done < <(jq -r 'to_entries[] | [.key,.value.llmnr,(.value.autoconnect//"-"),(.value.mac//"-")]|@tsv' <<<"$policy")
+    done < <(jq -r '.connections | to_entries[] | [.key,.value.llmnr,(.value.autoconnect//"-"),(.value.mac//"-")]|@tsv' <<<"$policy")
     nmcli general reload conf || return 1
     core::log 'Saved network settings changed. Check Connections for any active discovery or address changes awaiting activation.'
 }
@@ -893,7 +901,7 @@ profile_controls::_satisfies() {
             ;;
         network)
             policy=$(profile_controls::_network_expected "$current" "$config" "$baseline") || return 1
-            jq -e --argjson policy "$policy" 'all(.connections[]; .==(.+$policy[.uuid]))' <<<"$current" >/dev/null
+            jq -e --argjson policy "$policy" '$policy.shared_ok and all(.connections[]; .==(.+$policy.connections[.uuid]))' <<<"$current" >/dev/null
             ;;
         services)
             policy=$(profile_controls::_service_checks "$current" "$config" "$baseline") || return 1
