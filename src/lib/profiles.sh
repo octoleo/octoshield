@@ -492,10 +492,10 @@ profiles::apply() {
         [[ -n $control ]] || step=$outcome
         profiles::_result "$item" failed "Application $outcome. Inspect the actual policy before retrying or restoring." '' "$step" || return 1
         if [[ $control == save ]]; then
-            core::die "Saved profile $profile, but could not apply $item. Inspect the saved preferences and retry the affected assignment." || :
+            CORE_RESULT="failed_$item" core::log "Saved profile $profile, but could not apply $item. Inspect the saved preferences and retry the affected assignment."
         elif [[ -z $control ]]; then
             summary=$(profiles::_read | jq -r '.switch|to_entries|map(.key+" "+.value)|join(", ")') || return 1
-            core::log "Switch incomplete for $profile. $summary. Apply $profile again to review remaining work."
+            CORE_RESULT="failed_$item" core::log "Switch incomplete for $profile. $summary. Apply $profile again to review remaining work."
             core::record "Switch incomplete for $profile. $summary" || return 1
         fi
         return "$code"

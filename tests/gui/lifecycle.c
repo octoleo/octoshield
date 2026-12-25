@@ -116,6 +116,9 @@ static void test_result_metadata(Fixture *fixture, gconstpointer data)
     g_assert_false(op->preferences_saved);
     receive(fixture, "{\"type\":\"log\",\"text\":\"Recorded\",\"code\":\"profile_saved\"}");
     receive(fixture, "{\"type\":\"log\",\"text\":\"Apply failed\",\"code\":\"error\"}");
+    receive(fixture, "{\"type\":\"log\",\"text\":\"Firewall\",\"code\":\"failed_usb\"}");
+    g_assert_true(op->control == find_control("usb"));
+    g_assert_false(op->switch_stopped);
     receive(fixture, "{\"type\":\"done\",\"success\":false,\"change_started\":true}");
     g_assert_true(op->preferences_saved);
     g_assert_nonnull(strstr(op->review->str, "Apply failed"));

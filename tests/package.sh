@@ -7,6 +7,132 @@ IFS=$' \t\n'
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
+
+fail() {
+    printf 'Package test failed: %s\n' "$*" >&2
+    exit 1
+}
+require() { command -v "$1" >/dev/null || fail "required validation tool is missing: $1"; }
+equal() { [[ $1 == "$2" ]] || fail "$3 (got: $1)"; }
+
+require dpkg-deb
+policy=$repo/data/io.vdm.OctoShield.policy
+
+check_archive() {
+    (($# == 1)) || fail 'usage: bash tests/package.sh [built-package.deb]'
+    local archive=$1 dependencies dependency path executable theme unit dispatcher hook script
+    require gresource
+    [[ -f $archive ]] || fail "archive does not exist: $archive"
+    equal "$(dpkg-deb --field "$archive" Package)" octoshield 'binary package identity'
+    dependencies=$(dpkg-deb --field "$archive" Depends)
+    [[ $dependencies == *'coreutils (<< 9.5) | gnu-coreutils'* ]] || fail 'missing explicit GNU timeout runtime dependency'
+    if grep -Eq '(^|,)[[:space:]]*(usbguard|ufw|apparmor|unattended-upgrades)([[:space:],(]|$)' <<<"$dependencies"; then
+        fail 'installing the package could install a security control before explicit enrollment'
+    fi
+    for dependency in jq pkexec systemd whiptail; do
+        grep -Eq "(^|,)[[:space:]]*$dependency([[:space:],(]|$)" <<<"$dependencies" || fail "missing runtime dependency $dependency"
+    done
+    for dependency in libgtk-4 libadwaita-1 libjson-glib; do
+        [[ $dependencies == *"$dependency"* ]] || fail "missing generated GUI dependency $dependency"
+    done
+    dpkg-deb --extract "$archive" "$fixture/root"
+    dpkg-deb --control "$archive" "$fixture/control"
+    dpkg-deb --fsys-tarfile "$archive" | tar --numeric-owner -tvf - >"$fixture/contents"
+    awk '$2 != "0/0" {bad=1} END {exit bad}' "$fixture/contents" || fail 'package payload must be owned by root'
+    [[ ! -e $fixture/root/usr/local ]] || fail 'Debian package must not own the standalone /usr/local installation'
+    # The user-session prompt agent uses the standard XDG autostart location. No
+    # native firewall, USB policy, authentication or network configuration belongs
+    # in the package payload.
+    while IFS= read -r path; do
+        case "${path#"$fixture/root"}" in
+            /etc | /etc/xdg | /etc/xdg/autostart)
+                [[ -d $path && ! -L $path ]] || fail 'autostart parent must be a regular directory'
+                ;;
+            /etc/xdg/autostart/io.vdm.OctoShield.UsbAgent.desktop)
+                [[ -f $path && ! -L $path ]] || fail 'autostart entry must be a regular file'
+                ;;
+            *) fail 'package must not install or replace system security configuration' ;;
+        esac
+    done < <(find "$fixture/root/etc" -mindepth 0 -print)
+    [[ -z $(find "$fixture/root" -type f -perm /6000 -print) ]] || fail 'setuid/setgid files are forbidden'
+
+    for executable in usr/lib/NetworkManager/dispatcher.d/90-octoshield usr/bin/octoshield usr/bin/octoshield-gtk usr/libexec/octoshield-helper usr/libexec/octoshield-session usr/lib/octoshield/bin/octoshield-monitor usr/lib/octoshield/src/status-daemon usr/lib/octoshield/src/usb-prompt.sh; do
+        [[ -f $fixture/root/$executable && -x $fixture/root/$executable && ! -L $fixture/root/$executable ]] || fail "missing regular executable $executable"
+    done
+    for path in \
+        usr/lib/octoshield/src/lib/core.sh \
+        usr/lib/octoshield/src/lib/api.sh \
+        usr/lib/octoshield/src/lib/access.sh \
+        usr/lib/octoshield/src/lib/connections.sh \
+        usr/lib/octoshield/src/lib/diagnostics.sh \
+        usr/lib/octoshield/src/lib/containers.sh \
+        usr/lib/octoshield/src/lib/updates.sh \
+        usr/lib/octoshield/src/lib/profiles.sh \
+        usr/lib/octoshield/src/lib/profile_controls.sh \
+        usr/lib/octoshield/src/lib/status.sh \
+        usr/lib/octoshield/src/notify.sh \
+        usr/share/applications/io.vdm.OctoShield.desktop \
+        usr/share/icons/hicolor/512x512/apps/io.vdm.OctoShield.png \
+        usr/lib/octoshield/docs/recovery.md \
+        usr/share/metainfo/io.vdm.OctoShield.metainfo.xml \
+        usr/share/polkit-1/actions/io.vdm.OctoShield.policy \
+        usr/lib/systemd/system/octoshield-monitor.service \
+        usr/lib/systemd/system/octoshield-status.service \
+        usr/lib/systemd/user/octoshield-notify.service \
+        usr/lib/systemd/user/octoshield-usb-agent.service \
+        etc/xdg/autostart/io.vdm.OctoShield.UsbAgent.desktop; do
+        [[ -f $fixture/root/$path && ! -L $fixture/root/$path ]] || fail "missing regular package file $path"
+    done
+    cmp "$repo/data/branding/OctoShield-light.png" "$fixture/root/usr/share/icons/hicolor/512x512/apps/io.vdm.OctoShield.png" || fail 'launcher does not preserve the provided light branding'
+    for theme in light dark; do
+        gresource extract "$fixture/root/usr/bin/octoshield-gtk" "/io/vdm/OctoShield/branding/OctoShield-$theme.png" |
+            cmp "$repo/data/branding/OctoShield-$theme.png" - || fail "embedded $theme branding differs from its source"
+    done
+    for path in usr/share/octoshield/branding usr/lib/octoshield/{README.md,src/monitor.c,src/nm-dispatcher.sh,systemd/octoshield-status.service}; do
+        [[ ! -e $fixture/root/$path ]] || fail "redundant copy in package: $path"
+    done
+    for unit in system/octoshield-monitor.service user/octoshield-notify.service; do
+        cmp "$fixture/root/usr/lib/octoshield/systemd/${unit#*/}" "$fixture/root/usr/lib/systemd/$unit" || fail "incorrect migration template for $unit"
+    done
+    [[ -z $(find "$fixture/root/usr/share" -name 'org.octoleo*' -print) ]] || fail 'obsolete application namespace remains in the package'
+    [[ -z $(find "$fixture/root/usr/lib/octoshield" -type d ! -perm -0005 -print) ]] || fail 'library directories must be readable/searchable by desktop users'
+    [[ -z $(find "$fixture/root/usr/lib/octoshield" -type f ! -perm -0004 -print) ]] || fail 'runtime library must be readable by desktop users'
+    dispatcher="$fixture/root/usr/lib/NetworkManager/dispatcher.d"
+    cmp <(sed 's@/usr/local/@/usr/@g' "$repo/src/nm-dispatcher.sh") "$dispatcher/90-octoshield" || fail 'dispatcher must call the packaged observer'
+    for hook in "$dispatcher"/pre-{up,down}.d/90-octoshield; do
+        [[ $(readlink "$hook") == ../90-octoshield ]] || fail 'invalid dispatcher link'
+    done
+    # Only these two verified symlinks have nominal mode 0777.
+    [[ -z $(find "$fixture/root/usr" -perm /0022 ! -path "$dispatcher/pre-up.d/90-octoshield" ! -path "$dispatcher/pre-down.d/90-octoshield" -print) ]] || fail 'package paths must not be writable by non-root users'
+    [[ -z $(find "$fixture/root/etc" -perm /0022 -print) ]] || fail 'autostart paths must not be writable by non-root users'
+    cmp "$repo/data/io.vdm.OctoShield.UsbAgent.desktop" "$fixture/root/etc/xdg/autostart/io.vdm.OctoShield.UsbAgent.desktop" || fail 'packaged autostart differs from reviewed source'
+    for path in "$fixture/root/usr/lib/systemd/system/octoshield-monitor.service" "$fixture/root/usr/lib/systemd/system/octoshield-status.service" "$fixture/root/usr/lib/systemd/user/octoshield-notify.service" "$fixture/root/usr/lib/systemd/user/octoshield-usb-agent.service"; do
+        if grep -Fq /usr/local "$path"; then fail 'package service points at standalone installation'; fi
+    done
+    for script in postinst prerm postrm; do
+        [[ -f $fixture/control/$script ]] || fail "missing package lifecycle script $script"
+        /bin/sh -n "$fixture/control/$script"
+        if grep -Fq 'Automatically added by dh_installsystemd' "$fixture/control/$script"; then
+            fail "unexpected generated systemd lifecycle snippet in $script"
+        fi
+    done
+    if grep -E 'deb-systemd-(invoke|helper)|(systemctl).*(start|restart|enable)' "$fixture/control/postinst" | grep -Fv 'octoshield-status.service'; then
+        fail 'postinst activates a service other than the status observer'
+    fi
+    if grep -Eq '^[[:space:]]*(ufw|usbguard|apt-get|octoshield|/usr/bin/octoshield)[[:space:]]' "$fixture/control/postinst"; then
+        fail 'package install unexpectedly applies hardening or installs control packages'
+    fi
+    cmp "$policy" "$fixture/root/usr/share/polkit-1/actions/io.vdm.OctoShield.policy" || fail 'packaged PolicyKit boundary differs from the reviewed source'
+    printf 'PASS: %s payload, ownership, dependency, service, and maintainer-script checks.\n' "$archive"
+}
+
+# Debian builds already run the metadata and lifecycle tests below.
+if [[ ${1:-} == --archive-only ]]; then
+    shift
+    check_archive "$@"
+    exit 0
+fi
+
 export PACKAGE_TEST_LOG="$fixture/commands"
 mkdir "$fixture/mock-bin"
 export PACKAGE_TEST_STATE="$fixture/state"
@@ -16,19 +142,12 @@ mkdir -m 0700 "$PACKAGE_TEST_STATE"
 for script in prerm postinst postrm; do
     sed -e "s@/var/lib/octoshield@$PACKAGE_TEST_STATE@g" \
         -e "s@/run/octoshield-package-maintenance@$maintenance@g" \
+        -e "s@/etc/@$fixture/etc/@g" -e "s@/usr/local/@$fixture/usr/local/@g" \
         "$repo/debian/octoshield.$script" >"$fixture/lifecycle/$script"
 done
 
-fail() {
-    printf 'Package test failed: %s\n' "$*" >&2
-    exit 1
-}
-require() { command -v "$1" >/dev/null || fail "required validation tool is missing: $1"; }
-equal() { [[ $1 == "$2" ]] || fail "$3 (got: $1)"; }
-
 require xmllint
 require desktop-file-validate
-require dpkg-deb
 require appstreamcli
 
 # These helpers generate activation scripts even when passed --no-scripts.
@@ -63,7 +182,6 @@ for theme in light dark; do
     [[ -f $branding && ! -L $branding ]] || fail "missing provided $theme branding asset"
     equal "$(od -An -tx1 -N8 "$branding" | tr -d ' \n')" 89504e470d0a1a0a 'original branding must be a PNG'
 done
-policy=$repo/data/io.vdm.OctoShield.policy
 equal "$(xmllint --xpath 'count(/policyconfig/action)' "$policy")" 2 'only fixed operation and desktop-session authorization actions'
 for action in admin session; do
     expression="/policyconfig/action[@id='io.vdm.OctoShield.$action']"
@@ -187,6 +305,26 @@ lifecycle() {
     return "$result"
 }
 
+# Installing alongside a standalone copy must not activate an administrator's
+# observer or replace a mask, dangling dispatcher link or launcher.
+observer_state disabled inactive
+local_unit=$fixture/etc/systemd/system/octoshield-status.service
+local_hook=$fixture/etc/NetworkManager/dispatcher.d/pre-down.d/90-octoshield
+launcher=$fixture/usr/local/bin/octoshield
+mkdir -p "${local_unit%/*}" "${local_hook%/*}" "${launcher%/*}"
+ln -s /dev/null "$local_unit"
+ln -s /usr/local/lib/octoshield/src/nm-dispatcher.sh "$local_hook"
+printf 'custom launcher\n' >"$launcher"
+lifecycle postinst configure
+equal "$(cat "$PACKAGE_TEST_LOG")" 'systemctl daemon-reload' 'fresh installation must not activate an overridden observer'
+for path in "$local_unit" "$local_hook" "$launcher"; do
+    grep -Fq "$path" "$fixture/lifecycle-output" || fail "missing migration warning for $path"
+done
+equal "$(readlink "$local_unit")" /dev/null 'preserve the observer mask'
+equal "$(readlink "$local_hook")" /usr/local/lib/octoshield/src/nm-dispatcher.sh 'preserve the standalone hook'
+equal "$(cat "$launcher")" 'custom launcher' 'preserve the standalone launcher'
+rm "$local_unit" "$local_hook" "$launcher"
+
 observer_state disabled inactive
 lifecycle postinst configure
 equal "$(cat "$PACKAGE_TEST_LOG")" $'systemctl daemon-reload\nsystemctl enable octoshield-status.service\nsystemctl is-enabled --quiet octoshield-status.service\nsystemctl start octoshield-status.service' 'installation starts only the status observer'
@@ -305,102 +443,4 @@ PACKAGE_TEST_SYSTEMCTL_EXIT=1 lifecycle prerm remove
 PACKAGE_TEST_SYSTEMCTL_EXIT=1 lifecycle postrm purge
 printf '%s\n' 'PASS: desktop metadata, PolicyKit boundary, real upgrade locks, and isolated install/upgrade/remove/purge behavior.'
 
-if (($# == 0)); then exit 0; fi
-(($# == 1)) || fail 'usage: bash tests/package.sh [built-package.deb]'
-archive=$1
-[[ -f $archive ]] || fail "archive does not exist: $archive"
-equal "$(dpkg-deb --field "$archive" Package)" octoshield 'binary package identity'
-dependencies=$(dpkg-deb --field "$archive" Depends)
-[[ $dependencies == *'coreutils (<< 9.5) | gnu-coreutils'* ]] || fail 'missing explicit GNU timeout runtime dependency'
-if grep -Eq '(^|,)[[:space:]]*(usbguard|ufw|apparmor|unattended-upgrades)([[:space:],(]|$)' <<<"$dependencies"; then
-    fail 'installing the package could install a security control before explicit enrollment'
-fi
-for dependency in jq pkexec systemd whiptail; do
-    grep -Eq "(^|,)[[:space:]]*$dependency([[:space:],(]|$)" <<<"$dependencies" || fail "missing runtime dependency $dependency"
-done
-for dependency in libgtk-4 libadwaita-1 libjson-glib; do
-    [[ $dependencies == *"$dependency"* ]] || fail "missing generated GUI dependency $dependency"
-done
-dpkg-deb --extract "$archive" "$fixture/root"
-dpkg-deb --control "$archive" "$fixture/control"
-dpkg-deb --fsys-tarfile "$archive" | tar --numeric-owner -tvf - >"$fixture/contents"
-awk '$2 != "0/0" {bad=1} END {exit bad}' "$fixture/contents" || fail 'package payload must be owned by root'
-[[ ! -e $fixture/root/usr/local ]] || fail 'Debian package must not own the standalone /usr/local installation'
-# The user-session prompt agent uses the standard XDG autostart location. No
-# native firewall, USB policy, authentication or network configuration belongs
-# in the package payload.
-while IFS= read -r path; do
-    case "${path#"$fixture/root"}" in
-        /etc | /etc/xdg | /etc/xdg/autostart)
-            [[ -d $path && ! -L $path ]] || fail 'autostart parent must be a regular directory'
-            ;;
-        /etc/xdg/autostart/io.vdm.OctoShield.UsbAgent.desktop)
-            [[ -f $path && ! -L $path ]] || fail 'autostart entry must be a regular file'
-            ;;
-        *) fail 'package must not install or replace system security configuration' ;;
-    esac
-done < <(find "$fixture/root/etc" -mindepth 0 -print)
-[[ -z $(find "$fixture/root" -type f -perm /6000 -print) ]] || fail 'setuid/setgid files are forbidden'
-
-for executable in usr/lib/NetworkManager/dispatcher.d/90-octoshield usr/bin/octoshield usr/bin/octoshield-gtk usr/libexec/octoshield-helper usr/libexec/octoshield-session usr/lib/octoshield/bin/octoshield-monitor usr/lib/octoshield/src/status-daemon usr/lib/octoshield/src/usb-prompt.sh; do
-    [[ -f $fixture/root/$executable && -x $fixture/root/$executable && ! -L $fixture/root/$executable ]] || fail "missing regular executable $executable"
-done
-for path in \
-    usr/lib/octoshield/src/lib/core.sh \
-    usr/lib/octoshield/src/lib/api.sh \
-    usr/lib/octoshield/src/lib/access.sh \
-    usr/lib/octoshield/src/lib/connections.sh \
-    usr/lib/octoshield/src/lib/diagnostics.sh \
-    usr/lib/octoshield/src/lib/containers.sh \
-    usr/lib/octoshield/src/lib/updates.sh \
-    usr/lib/octoshield/src/lib/profiles.sh \
-    usr/lib/octoshield/src/lib/profile_controls.sh \
-    usr/lib/octoshield/src/lib/status.sh \
-    usr/lib/octoshield/src/notify.sh \
-    usr/share/applications/io.vdm.OctoShield.desktop \
-    usr/share/icons/hicolor/512x512/apps/io.vdm.OctoShield.png \
-    usr/share/octoshield/branding/OctoShield-light.png \
-    usr/share/octoshield/branding/OctoShield-dark.png \
-    usr/share/metainfo/io.vdm.OctoShield.metainfo.xml \
-    usr/share/polkit-1/actions/io.vdm.OctoShield.policy \
-    usr/lib/systemd/system/octoshield-monitor.service \
-    usr/lib/systemd/system/octoshield-status.service \
-    usr/lib/systemd/user/octoshield-notify.service \
-    usr/lib/systemd/user/octoshield-usb-agent.service \
-    etc/xdg/autostart/io.vdm.OctoShield.UsbAgent.desktop; do
-    [[ -f $fixture/root/$path && ! -L $fixture/root/$path ]] || fail "missing regular package file $path"
-done
-cmp "$repo/data/branding/OctoShield-light.png" "$fixture/root/usr/share/icons/hicolor/512x512/apps/io.vdm.OctoShield.png" || fail 'launcher does not preserve the provided light branding'
-for theme in light dark; do
-    cmp "$repo/data/branding/OctoShield-$theme.png" "$fixture/root/usr/share/octoshield/branding/OctoShield-$theme.png" || fail "packaged $theme branding differs from its source"
-done
-[[ -z $(find "$fixture/root/usr/share" -name 'org.octoleo*' -print) ]] || fail 'obsolete application namespace remains in the package'
-[[ -z $(find "$fixture/root/usr/lib/octoshield" -type d ! -perm -0005 -print) ]] || fail 'library directories must be readable/searchable by desktop users'
-[[ -z $(find "$fixture/root/usr/lib/octoshield" -type f ! -perm -0004 -print) ]] || fail 'runtime library must be readable by desktop users'
-dispatcher="$fixture/root/usr/lib/NetworkManager/dispatcher.d"
-cmp <(sed 's@/usr/local/@/usr/@g' "$repo/src/nm-dispatcher.sh") "$dispatcher/90-octoshield" || fail 'dispatcher must call the packaged observer'
-for hook in "$dispatcher"/pre-{up,down}.d/90-octoshield; do
-    [[ $(readlink "$hook") == ../90-octoshield ]] || fail 'invalid dispatcher link'
-done
-# Only these two verified symlinks have nominal mode 0777.
-[[ -z $(find "$fixture/root/usr" -perm /0022 ! -path "$dispatcher/pre-up.d/90-octoshield" ! -path "$dispatcher/pre-down.d/90-octoshield" -print) ]] || fail 'package paths must not be writable by non-root users'
-[[ -z $(find "$fixture/root/etc" -perm /0022 -print) ]] || fail 'autostart paths must not be writable by non-root users'
-cmp "$repo/data/io.vdm.OctoShield.UsbAgent.desktop" "$fixture/root/etc/xdg/autostart/io.vdm.OctoShield.UsbAgent.desktop" || fail 'packaged autostart differs from reviewed source'
-for path in "$fixture/root/usr/lib/systemd/system/octoshield-monitor.service" "$fixture/root/usr/lib/systemd/system/octoshield-status.service" "$fixture/root/usr/lib/systemd/user/octoshield-notify.service" "$fixture/root/usr/lib/systemd/user/octoshield-usb-agent.service"; do
-    if grep -Fq /usr/local "$path"; then fail 'package service points at standalone installation'; fi
-done
-for script in postinst prerm postrm; do
-    [[ -f $fixture/control/$script ]] || fail "missing package lifecycle script $script"
-    /bin/sh -n "$fixture/control/$script"
-    if grep -Fq 'Automatically added by dh_installsystemd' "$fixture/control/$script"; then
-        fail "unexpected generated systemd lifecycle snippet in $script"
-    fi
-done
-if grep -E 'deb-systemd-(invoke|helper)|(systemctl).*(start|restart|enable)' "$fixture/control/postinst" | grep -Fv 'octoshield-status.service'; then
-    fail 'postinst activates a service other than the status observer'
-fi
-if grep -Eq '^[[:space:]]*(ufw|usbguard|apt-get|octoshield|/usr/bin/octoshield)[[:space:]]' "$fixture/control/postinst"; then
-    fail 'package install unexpectedly applies hardening or installs control packages'
-fi
-cmp "$policy" "$fixture/root/usr/share/polkit-1/actions/io.vdm.OctoShield.policy" || fail 'packaged PolicyKit boundary differs from the reviewed source'
-printf 'PASS: %s payload, ownership, dependency, service, and maintainer-script checks.\n' "$archive"
+if (($#)); then check_archive "$@"; fi

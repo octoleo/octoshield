@@ -131,6 +131,8 @@ struct Operation {
     gchar *profile_target;
     gboolean profile_save;
     gboolean preferences_saved;
+    const struct Check *control;
+    gboolean switch_stopped, usb_setup;
     const char *leave_after_save;
     guint editor_revision;
     gboolean profile_create;
@@ -186,7 +188,7 @@ struct Session {
     guint64 next_request;
 };
 
-static const struct {
+static const struct Check {
     const char *key, *title, *short_name, *action, *icon, *effect;
 } main_checks[] = {
     {"firewall", "Network firewall", "Firewall", "Edit rules", "security-high-symbolic",
@@ -200,6 +202,13 @@ static const struct {
     {"monitor", "Monitoring", "Monitoring", "Manage", "network-transmit-receive-symbolic",
      "Reinstate the earlier system collector state."}
 };
+
+static const struct Check *find_control(const char *key)
+{
+    for (gsize i = 0; i < G_N_ELEMENTS(main_checks); i++)
+        if (g_strcmp0(key, main_checks[i].key) == 0) return &main_checks[i];
+    return NULL;
+}
 
 struct App {
     AdwApplication *application;
@@ -227,6 +236,7 @@ struct App {
     GtkWidget *activity_button;
     gchar *result_title;
     gchar *result_summary;
+    const char *result_topic;
     gchar *diagnostic;
     GPtrArray *operation_widgets;
     AdwMessageDialog *confirmation;
@@ -307,8 +317,6 @@ struct App {
     GtkButton *access_restore;
     GtkButton *access_reconcile;
     GtkButton *access_last_change;
-    GtkExpander *access_failure;
-    GtkTextBuffer *access_failure_log;
     gchar *access_edit_id;
     gchar *access_edit_profile;
     gchar *access_inspected_profile;
@@ -446,7 +454,6 @@ static void access_update_actions(App *app, gboolean enabled);
 static void access_invalidate(App *app, const char *message);
 static void access_clear_rules(App *app);
 static void access_refresh_stamp(App *app);
-static void access_retain_failure(App *app);
 static gboolean administrator_ready(App *app)
 {
     return !app->auth_required || (app->session != NULL && app->session->ready && !app->session->closed);
@@ -825,6 +832,13 @@ static void handle_line(Reader *reader)
     case OCTOSHIELD_EVENT_LOG:
         if (operation->profile_save && g_strcmp0(event.code, "profile_saved") == 0)
             operation->preferences_saved = TRUE;
+        else if (g_strcmp0(event.code, "usb_setup") == 0) {
+            operation->control = find_control("usb");
+            operation->usb_setup = TRUE;
+        } else if (event.code && g_str_has_prefix(event.code, "failed_")) {
+            operation->control = find_control(event.code + 7);
+            operation->switch_stopped = !operation->profile_save;
+        }
         /* Keep private profile records out of the operation log. */
         if (operation->inspection != PROFILE_INSPECTION) append_log(operation->app, event.text);
         if (operation->data_output != NULL && !operation->data_truncated && !operation->structured_data) {
@@ -981,16 +995,30 @@ static void remember_result(Operation *op, gboolean success, int outcome)
                 outcome == 5 ? "Change unverified" :
                 untouched ? "No changes applied" :
                 op->changes ? "Unable to apply change" : "Unable to complete check";
+        const char *area = op->control ? op->control->title : NULL;
         const char *effect = op->preferences_saved ? "Profile saved. Live changes could not be verified." :
-            op->access_withdrawal ? "Closure unconfirmed." :
             !op->changes ? "The current settings could not be verified." :
             untouched ? "No protection changes were started." : "Earlier confirmed changes may still be in effect.";
-        const char *next = op->firewall_change || op->inspection == ACCESS_INSPECTION ? "Refresh Firewall to check the rules." :
-            op->connection_change || op->inspection == CONNECTIONS_INSPECTION ? "Refresh Connections to check the saved settings." :
-            op->profile_target ? "Open the profile again to check its settings." :
-            !op->changes || untouched ? "Try again or review the details below." :
-            "Check Activity before trying again.";
-        app->result_summary = g_strdup_printf("%s %s", effect, next);
+        if (op->usb_setup) {
+            title = "USB protection hasn’t been set up";
+            app->result_topic = "usb_setup";
+        } else if (op->switch_stopped && area) {
+            title = "Profile switch incomplete";
+            app->result_topic = "switch";
+            app->result_summary = g_strdup_printf("Stopped at %s. Earlier verified steps remain in effect.", area);
+        } else if (op->access_withdrawal) {
+            effect = "Closure unconfirmed.";
+            app->result_topic = "permission";
+        } else if (op->control) {
+            app->result_topic = op->control->key;
+            if (op->preferences_saved)
+                app->result_summary = g_strdup_printf("Profile saved. Could not verify %s.", area);
+        } else if (op->container_change || op->inspection == CONTAINER_PLAN_INSPECTION) {
+            app->result_topic = "containers";
+        } else if (op->changes && !untouched && op->session_operation) {
+            app->result_topic = "recovery";
+        }
+        if (!app->result_summary) app->result_summary = g_strdup(effect);
         append_log(app, app->result_summary);
     }
     app->result_title = g_strdup(title);
@@ -1100,7 +1128,6 @@ static void operation_maybe_finish(Operation *operation)
     }
     gboolean reload_usb = operation->changes || operation->status_refresh;
     remember_result(operation, success, outcome);
-    if (!success && changed_firewall) access_retain_failure(app);
     release_operation(operation);
     refresh_status(app);
     if (reload_usb) request_usb_saved(app);
@@ -1208,6 +1235,16 @@ static void launch_request(Request *request)
     operation->session_operation = session_operation;
     const gchar *const *args = (const gchar *const *)&request->argv[2];
     gsize count = g_strv_length(request->argv) - 2;
+    const char *topic = args[0];
+    if (g_str_equal(topic, "access")) topic = "firewall";
+    else if (g_str_equal(topic, "connections")) topic = "network";
+    else if (g_str_equal(topic, "apply") || g_str_equal(topic, "office")) topic = args[1];
+    else if (g_str_equal(topic, "diagnostics")) topic = args[2];
+    else if (g_str_equal(topic, "profile")) {
+        if (count == 4 && g_str_equal(args[1], "apply")) topic = args[3];
+        if (count == 3 && g_str_equal(args[1], "restore")) topic = args[2];
+    }
+    operation->control = find_control(topic);
     if (!privileged && g_str_equal(args[0], "updates")) operation->inspection = RELEASE_INSPECTION;
     if (!privileged && g_str_equal(args[0], "containers")) {
         if (g_str_equal(args[1], "plan")) operation->inspection = CONTAINER_PLAN_INSPECTION;
@@ -1407,9 +1444,6 @@ static void clear_private_state(App *app)
     access_cancel_edit(NULL, app);
     access_clear_rules(app);
     access_invalidate(app, "Inspect the firewall to see its current state.");
-    gtk_text_buffer_set_text(app->access_failure_log, "", 0);
-    gtk_expander_set_expanded(app->access_failure, FALSE);
-    gtk_widget_set_visible(GTK_WIDGET(app->access_failure), FALSE);
 
     g_clear_pointer(&app->container_plan, json_object_unref);
     app->container_apply = NULL;
@@ -4039,17 +4073,6 @@ static void access_invalidate(App *app, const char *message)
     update_actions(app);
 }
 
-static void access_retain_failure(App *app)
-{
-    if (app->access_failure_log == NULL) return;
-    GtkTextIter start, end;
-    gtk_text_buffer_get_bounds(app->log, &start, &end);
-    g_autofree gchar *text = gtk_text_buffer_get_text(app->log, &start, &end, FALSE);
-    gtk_text_buffer_set_text(app->access_failure_log, text, -1);
-    gtk_widget_set_visible(GTK_WIDGET(app->access_failure), TRUE);
-    gtk_expander_set_expanded(app->access_failure, FALSE);
-}
-
 static void clear_list(GtkListBox *list)
 {
     GtkWidget *child;
@@ -5354,20 +5377,6 @@ static void build_office(App *app)
     GtkWidget *recovery_actions[] = {GTK_WIDGET(app->access_apply), GTK_WIDGET(app->access_restore), GTK_WIDGET(app->access_reconcile), GTK_WIDGET(app->access_last_change)};
     for (guint i = 0; i < G_N_ELEMENTS(recovery_actions); i++) gtk_flow_box_insert(GTK_FLOW_BOX(recovery_buttons), recovery_actions[i], -1);
     group_add(group, recovery_buttons);
-    app->access_failure = GTK_EXPANDER(gtk_expander_new("Last firewall error"));
-    GtkWidget *failure_scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(failure_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(failure_scroll), 160);
-    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(failure_scroll), 240);
-    GtkWidget *failure_view = gtk_text_view_new();
-    gtk_text_view_set_editable(GTK_TEXT_VIEW(failure_view), FALSE);
-    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(failure_view), GTK_WRAP_WORD_CHAR);
-    app->access_failure_log = gtk_text_view_get_buffer(GTK_TEXT_VIEW(failure_view));
-    gtk_text_buffer_set_enable_undo(app->access_failure_log, FALSE);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(failure_scroll), failure_view);
-    gtk_expander_set_child(app->access_failure, failure_scroll);
-    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->access_failure));
-    gtk_widget_set_visible(GTK_WIDGET(app->access_failure), FALSE);
     app->access_editing = GTK_LABEL(text_label("", "dim-label"));
     gtk_widget_set_visible(GTK_WIDGET(app->access_editing), FALSE);
     gtk_box_append(GTK_BOX(form), GTK_WIDGET(app->access_editing));
@@ -5503,6 +5512,7 @@ static void build_recovery(App *app)
         GtkWidget *review = managed_button(app, "Review", G_CALLBACK(review_status_clicked));
         g_object_set_data(G_OBJECT(review), "topic", (gpointer)key);
         app->unfinished_rows[i] = ADW_ACTION_ROW(control_row(main_checks[i].title, NULL, review));
+        adw_action_row_set_activatable_widget(app->unfinished_rows[i], review);
         group_add(app->unfinished, GTK_WIDGET(app->unfinished_rows[i]));
         GtkWidget *restore = managed_button(app, "Restore…", G_CALLBACK(restore_profile));
         g_object_set_data(G_OBJECT(restore), "topic", (gpointer)key);
@@ -5672,8 +5682,8 @@ static GtkWidget *build_sidebar(App *app)
  * is built from fixed categories, never from a command, label or log. */
 static gchar *diagnostic_report(Operation *operation, int outcome)
 {
-    const char *area = operation->firewall_change || operation->inspection == ACCESS_INSPECTION ? "Firewall" :
-                       operation->connection_change || operation->inspection == CONNECTIONS_INSPECTION ? "Connections" :
+    const char *area = operation->control ? operation->control->title :
+                       operation->container_change ? "Container service" :
                        operation->profile_target != NULL ? "Profile" :
                        operation->inspection == DIAGNOSTICS_INSPECTION ? "Diagnostics" :
                        operation->session_operation ? "System" : "Desktop";
@@ -5709,6 +5719,34 @@ static void close_result(App *app)
     gtk_window_destroy(window);
 }
 
+static void result_action_clicked(GtkButton *button, gpointer data)
+{
+    App *app = data;
+    const char *topic = app->result_topic;
+    if (!topic || !administrator_ready(app) || app->operation || app->preview) return;
+    close_result(app);
+    if (g_str_equal(topic, "switch")) switch_profile_clicked(app->profile_switch, app);
+    else if (g_str_equal(topic, "usb_setup")) {
+        select_page(app, "usb");
+        usb_activation_clicked(app->usb_action, app);
+    } else if (g_str_equal(topic, "permission") || g_str_equal(topic, "firewall")) {
+        select_page(app, "office");
+        refresh_access(app);
+    } else if (g_str_equal(topic, "network")) review_connections(app, FALSE);
+    else if (g_str_equal(topic, "recovery")) select_page(app, topic);
+    else if (g_str_equal(topic, "containers") || g_str_equal(topic, "services"))
+        inspect_diagnostics(app, topic, 0, g_strcmp0(app->diagnostics_topic, topic) == 0 &&
+                            *app->diagnostics_target ? app->diagnostics_target : NULL);
+    else {
+        const struct Check *control = find_control(topic);
+        if (control) {
+            GtkWidget *review = adw_action_row_get_activatable_widget(app->unfinished_rows[control - main_checks]);
+            review_status_clicked(GTK_BUTTON(review), app);
+        }
+    }
+    (void)button;
+}
+
 static void result_clicked(GtkButton *button, gpointer data)
 {
     (void)button;
@@ -5725,7 +5763,7 @@ static void result_clicked(GtkButton *button, gpointer data)
     gtk_window_set_destroy_with_parent(window, TRUE);
     gtk_window_set_modal(window, TRUE);
     gtk_window_set_title(window, app->result_title);
-    gtk_window_set_default_size(window, 520, app->result_summary ? 250 : 410);
+    gtk_window_set_default_size(window, 520, app->result_topic ? 300 : app->result_summary ? 250 : 410);
     gtk_widget_add_css_class(GTK_WIDGET(window), "shield-dialog");
     GtkWidget *layout = adw_toolbar_view_new();
     GtkWidget *bar = adw_header_bar_new();
@@ -5743,7 +5781,19 @@ static void result_clicked(GtkButton *button, gpointer data)
     g_autofree gchar *text = gtk_text_buffer_get_text(app->log, &start, &end, FALSE);
     GtkWidget *details = plain_text_scroller(text);
     if (app->result_summary) {
-        gtk_box_append(GTK_BOX(body), text_label(app->result_summary, NULL));
+        GtkWidget *summary = text_label(app->result_summary, NULL);
+        gtk_label_set_selectable(GTK_LABEL(summary), TRUE);
+        gtk_box_append(GTK_BOX(body), summary);
+        const char *topic = app->result_topic;
+        if (topic) {
+            const char *next = g_str_equal(topic, "switch") ? "Retry switch" :
+                g_str_equal(topic, "usb_setup") ? "Set up USB protection" :
+                g_str_equal(topic, "permission") ? "Check permission" :
+                g_str_equal(topic, "recovery") ? "View activity" :
+                g_str_equal(topic, "containers") ? "View service" : find_control(topic)->action;
+            GtkWidget *action = clicked_button(next, G_CALLBACK(result_action_clicked), app);
+            gtk_box_append(GTK_BOX(body), action);
+        }
         GtkWidget *expander = gtk_expander_new("Technical details");
         gtk_expander_set_child(GTK_EXPANDER(expander), details);
         gtk_box_append(GTK_BOX(body), expander);
@@ -5783,6 +5833,7 @@ static void clear_activity(App *app)
     if (app->activity_button != NULL) gtk_widget_set_visible(app->activity_button, FALSE);
     if (app->log != NULL) gtk_text_buffer_set_text(app->log, "", 0);
     g_clear_pointer(&app->result_title, g_free);
+    app->result_topic = NULL;
     g_clear_pointer(&app->result_summary, g_free);
     g_clear_pointer(&app->diagnostic, g_free);
 }

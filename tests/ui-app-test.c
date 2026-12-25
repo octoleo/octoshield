@@ -1511,10 +1511,7 @@ static void test_access_recovery_uses_session_and_retains_failure(void)
         g_assert_cmpstr(gtk_editable_get_text(test_app.access_ports), ==, "8080,8443");
         g_assert_cmpstr(gtk_editable_get_text(test_app.access_source), ==, "192.168.20.42");
         g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_duration), ==, 2);
-        g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.access_failure)));
-        gtk_text_buffer_get_bounds(test_app.access_failure_log, &start, &end);
-        g_autofree gchar *failure = gtk_text_buffer_get_text(test_app.access_failure_log, &start, &end, FALSE);
-        g_assert_nonnull(strstr(failure, "Retained fixture error: nftables reload refused after partial changes."));
+        g_assert_cmpint(test_app.result_window != NULL, ==, i == 0);
         g_autofree gchar *current_log = log_text();
         if (i == 0) g_assert_nonnull(strstr(current_log, "Retained fixture error"));
         else g_assert_null(strstr(current_log, "Retained fixture error"));
@@ -1998,11 +1995,11 @@ static void test_access_withdrawal_unconfirmed(void)
 {
     clear_activity(&test_app);
     Operation op = {.app = &test_app, .title = "Stop sharing", .changes = TRUE,
-                    .firewall_change = TRUE, .access_withdrawal = TRUE, .background = TRUE};
+                    .firewall_change = TRUE, .access_withdrawal = TRUE, .control = find_control("firewall")};
     /* Interrupted before the helper could return its own closure result. */
     remember_result(&op, FALSE, 0);
     g_assert_true(g_str_has_prefix(test_app.result_summary, "Closure unconfirmed."));
-    g_assert_nonnull(strstr(test_app.result_summary, "Refresh Firewall"));
+    g_assert_nonnull(row_button(GTK_WIDGET(test_app.result_window), "Check permission"));
     clear_activity(&test_app);
 }
 
@@ -2081,7 +2078,6 @@ static void test_lock_clears_private_preview(void)
     gtk_list_box_append(test_app.history, gtk_label_new("private-record"));
     gtk_editable_set_text(test_app.access_ports, "8443");
     gtk_text_buffer_set_text(test_app.log, "Private activity", -1);
-    gtk_text_buffer_set_text(test_app.access_failure_log, "Private failure", -1);
     adw_action_row_set_subtitle(test_app.editor_permissions, "Private profile");
     g_autoptr(JsonParser) parser = json_parser_new();
     const char *data = "{\"connections\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"type\":\"wifi\",\"name\":\"Test fixture\",\"active\":true}]}";
@@ -2119,7 +2115,6 @@ static void test_lock_clears_private_preview(void)
     g_assert_cmpstr(gtk_editable_get_text(test_app.access_ports), ==, "");
     g_assert_cmpstr(adw_action_row_get_subtitle(test_app.editor_permissions), ==, "");
     g_assert_cmpint(gtk_text_buffer_get_char_count(test_app.log), ==, 0);
-    g_assert_cmpint(gtk_text_buffer_get_char_count(test_app.access_failure_log), ==, 0);
     g_assert_null(gtk_list_box_get_row_at_index(test_app.usb_devices, 0));
     g_assert_false(test_app.usb_cache_valid);
     g_assert_null(test_app.connection_data);
@@ -2352,6 +2347,7 @@ static void test_transient_progress_and_private_result(void)
     op.change_started = op.changes = op.done_seen = TRUE;
     op.exit_code = 4;
     op.privacy_save = op.connection_change = TRUE;
+    op.control = find_control("network");
     remember_result(&op, TRUE, 0);
     g_assert_null(test_app.result_window);
     clear_activity(&test_app);
@@ -2365,7 +2361,7 @@ static void test_transient_progress_and_private_result(void)
     g_assert_true(GTK_IS_EXPANDER(expander));
     g_assert_false(gtk_expander_get_expanded(GTK_EXPANDER(expander)));
     g_assert_cmpstr(test_app.result_title, ==, "Unable to update connection");
-    g_assert_nonnull(strstr(test_app.result_summary, "Refresh Connections"));
+    g_assert_nonnull(row_button(window, op.control->action));
     g_assert_null(strstr(test_app.result_summary, "Private synthetic target"));
     GtkButton *copy = row_button(window, "Copy diagnostic report");
     g_signal_emit_by_name(copy, "clicked");
@@ -2380,6 +2376,20 @@ static void test_transient_progress_and_private_result(void)
         result_clicked(NULL, &test_app);
         g_assert_nonnull(test_app.result_window);
     }
+    clear_activity(&test_app);
+    op.privacy_save = FALSE;
+    op.firewall_change = op.connection_change = op.switch_stopped = TRUE;
+    op.control = find_control("usb");
+    remember_result(&op, FALSE, 4);
+    g_assert_nonnull(strstr(test_app.result_summary, "USB"));
+    g_assert_nonnull(row_button(GTK_WIDGET(test_app.result_window), "Retry switch"));
+    g_assert_nonnull(strstr(test_app.diagnostic, "Area: USB"));
+    g_assert_null(strstr(test_app.diagnostic, "Firewall"));
+    clear_activity(&test_app);
+    op.switch_stopped = FALSE;
+    op.usb_setup = TRUE;
+    remember_result(&op, FALSE, 6);
+    g_assert_nonnull(row_button(GTK_WIDGET(test_app.result_window), "Set up USB protection"));
     g_autoptr(GError) error = g_error_new_literal(G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT, "Missing /tmp/private-test-item");
     desktop_failure(&test_app, "Unable to start", "Check the installation.", error);
     g_assert_nonnull(test_app.result_window);

@@ -285,6 +285,8 @@ fi
 dpkg-deb --control "$archive" "$observer_fixture/candidate"
 cmp -s "$observer_fixture/candidate/md5sums" /var/lib/dpkg/info/octoshield.md5sums || fail 'installed file manifest differs from the candidate package'
 /usr/bin/octoshield --help >/dev/null
+[[ ! -e /usr/share/octoshield/branding/OctoShield-light.png && ! -e /usr/share/octoshield/branding/OctoShield-dark.png ]] || fail 'upgrade left obsolete branding files behind'
+[[ -f /usr/share/icons/hicolor/512x512/apps/io.vdm.OctoShield.png ]] || fail 'upgrade removed the launcher icon'
 [[ ! -e /run/octoshield-package-maintenance ]] || fail 'upgrade did not release maintenance exclusion'
 [[ -x /usr/libexec/octoshield-session && $(stat -c '%u:%g:%a' /usr/libexec/octoshield-session) == 0:0:755 ]] || fail 'session broker is missing or has unsafe ownership/permissions'
 grep -Fq '<action id="io.vdm.OctoShield.session">' /usr/share/polkit-1/actions/io.vdm.OctoShield.policy || fail 'session authorization policy is missing'

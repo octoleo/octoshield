@@ -11,15 +11,19 @@ if [ -z "${DPKG_ROOT:-}" ] && [ -f "$maintenance" ] && [ ! -L "$maintenance" ] &
     case "$observer_state" in status-active | status-inactive) ;; *) observer_state=unknown ;; esac
 fi
 
+observer_override=false
 case "$1" in
     configure)
         if [ -n "${DPKG_ROOT:-}" ]; then exit 0; fi
-        if [ -e /usr/local/bin/octoshield ]; then
-            printf '%s\n' \
-                'OctoShield: a standalone CLI exists at /usr/local/bin/octoshield.' \
-                'The desktop application uses this package. Use /usr/bin/octoshield for its CLI.' \
-                'Review the README migration instructions before removing the standalone installation.' >&2
-        fi
+        dispatcher=/etc/NetworkManager/dispatcher.d
+        for path in /usr/local/bin/octoshield /usr/local/lib/octoshield \
+            /etc/systemd/system/octoshield-status.service /etc/systemd/system/octoshield-status.service.d \
+            /etc/systemd/system/octoshield-monitor.service /etc/systemd/user/octoshield-notify.service \
+            "$dispatcher/90-octoshield" "$dispatcher/pre-up.d/90-octoshield" "$dispatcher/pre-down.d/90-octoshield"; do
+            [ -e "$path" ] || [ -L "$path" ] || continue
+            printf 'OctoShield: preserved %s. Review local overrides before migrating to /usr/bin/octoshield.\n' "$path" >&2
+            case "$path" in */octoshield-status.service | */octoshield-status.service.d) observer_override=true ;; esac
+        done
         if command -v systemctl >/dev/null 2>&1; then
             systemctl daemon-reload >/dev/null 2>&1 || true
         fi
@@ -41,17 +45,16 @@ fi
 # so enable it on that migration too.
 if [ -z "${DPKG_ROOT:-}" ] && command -v systemctl >/dev/null 2>&1; then
     case "$1" in
-        configure)
-            if [ -z "${2:-}" ] || dpkg --compare-versions "$2" lt 1.1.0; then
-                systemctl enable octoshield-status.service >/dev/null 2>&1 || true
-                observer_state=unknown
+        configure | abort-upgrade | abort-remove | abort-deconfigure)
+            if [ "$1" = configure ] && { [ -z "${2:-}" ] || dpkg --compare-versions "$2" lt 1.1.0; }; then
+                # Never enable a standalone or administrator-supplied observer.
+                if [ "$observer_override" = true ]; then
+                    observer_state=status-inactive
+                else
+                    systemctl enable octoshield-status.service >/dev/null 2>&1 || true
+                    observer_state=unknown
+                fi
             fi
-            if [ "$observer_state" = status-active ] ||
-                { [ "$observer_state" = unknown ] && systemctl is-enabled --quiet octoshield-status.service >/dev/null 2>&1; }; then
-                systemctl start octoshield-status.service >/dev/null 2>&1 || true
-            fi
-            ;;
-        abort-upgrade | abort-remove | abort-deconfigure)
             if [ "$observer_state" = status-active ] ||
                 { [ "$observer_state" = unknown ] && systemctl is-enabled --quiet octoshield-status.service >/dev/null 2>&1; }; then
                 systemctl start octoshield-status.service >/dev/null 2>&1 || true

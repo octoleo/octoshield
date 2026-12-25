@@ -130,14 +130,13 @@ jobs:
           persist-credentials: false
       - name: Test native windows and asynchronous operations
         run: make gui ui-display-test
-      - name: Lint, compile and test CLI and native interface
+      - name: Lint and check version consistency
         run: |
           # The container runs as root while checkout files are runner-owned.
           # Trust only this workflow's exact checkout, never a wildcard path.
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          make check ui-test
+          make lint
           bash scripts/version.sh --check
-          bash tests/package.sh
       - name: Verify actual UFW vendor hooks without activating protection
         run: bash tests/ufw-vendor.sh
       - name: Assemble versioned application assets
@@ -166,11 +165,12 @@ jobs:
           chmod -R a+rX "$GITHUB_WORKSPACE"
           runuser -u octoshield-test -- bats tests/desktop.bats tests/user-api.bats
           runuser -u octoshield-test -- dbus-run-session -- xvfb-run -a env GTK_A11Y=none GSK_RENDERER=cairo build/octoshield-gtk --smoke-test
-      - name: Build and inspect Debian archive
+      # debian/rules runs test, ui-test and the package lifecycle fixtures.
+      - name: Run shared tests, build and inspect Debian archive
         run: |
           dpkg-buildpackage -us -uc -b
           version=$(dpkg-parsechangelog -S Version)
-          bash tests/package.sh "../octoshield_${version}_amd64.deb"
+          bash tests/package.sh --archive-only "../octoshield_${version}_amd64.deb"
       - name: Prepare downloadable artifacts
         env:
           UBUNTU_VERSION: ${{ matrix.ubuntu }}

@@ -73,7 +73,8 @@ static void parse_valid(void)
 
 static void parse_codes(void)
 {
-    static const gchar *const codes[] = {"usb_include", "usb_identify", "error", "profile_saved", "usb_setup"};
+    static const gchar *const codes[] = {"usb_include", "usb_identify", "error", "profile_saved", "usb_setup",
+        "failed_firewall", "failed_usb", "failed_network", "failed_services", "failed_monitor"};
     OctoshieldEvent event = {0};
     for (guint i = 0; i < G_N_ELEMENTS(codes); i++) {
         g_autofree gchar *line = g_strdup_printf(
@@ -98,6 +99,7 @@ static void parse_invalid(void)
         "{\"type\":\"log\",\"text\":\"x\",\"code\":null}",
         "{\"type\":\"log\",\"text\":\"x\",\"code\":\"usb_include\"}",
         "{\"type\":\"log\",\"text\":\"x\",\"code\":\"other\"}",
+        "{\"type\":\"log\",\"text\":\"x\",\"code\":\"failed_rogue\"}",
         "{\"type\":\"confirm\",\"text\":\"x\",\"id\":1,\"code\":42}",
         "{\"type\":\"confirm\",\"text\":\"x\",\"id\":1,\"code\":\"profile_saved\"}",
         "{\"type\":\"confirm\",\"text\":\"x\",\"id\":1,\"code\":\"approve\"}",
