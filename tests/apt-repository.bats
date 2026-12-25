@@ -67,7 +67,7 @@ fixture_assets() {
         base64 --decode >"$fixture"
     for theme in light dark; do
         cp "$fixture" "$APT_TEST_ASSETS/branding/OctoShield-$theme.png"
-        for page in overview protections usb office monitoring recovery; do
+        for page in overview protections usb office privacy recovery; do
             cp "$fixture" "$APT_TEST_ASSETS/gallery/OctoShield-$page-$theme.png"
         done
     done

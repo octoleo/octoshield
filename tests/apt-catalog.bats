@@ -17,7 +17,7 @@ setup() {
     local page theme
     for theme in light dark; do
         cp "$BATS_TEST_TMPDIR/pixel.png" "$ASSETS/branding/OctoShield-$theme.png"
-        for page in overview protections usb office monitoring recovery; do
+        for page in overview protections usb office privacy recovery; do
             cp "$BATS_TEST_TMPDIR/pixel.png" "$ASSETS/gallery/OctoShield-$page-$theme.png"
         done
     done

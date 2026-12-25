@@ -483,6 +483,7 @@ LEGACY
         : >"$OCTOSHIELD_ROOT/src/lib/$module.sh"
     done
     cat >"$OCTOSHIELD_ROOT/src/lib/status.sh" <<'STATUS'
+status::refresh_usb() { :; }
 status::refresh() {
     (
         trap '' TERM

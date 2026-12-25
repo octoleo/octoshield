@@ -140,7 +140,7 @@ apt_catalog::main() (
         apt_catalog::error 'Assets do not match the package version/application'
         return 1
     }
-    for page in overview protections usb office monitoring recovery; do
+    for page in overview protections usb office privacy recovery; do
         for theme in light dark; do
             name="OctoShield-$page-$theme.png"
             names+=("$name")
