@@ -24,6 +24,12 @@ package_cleanup() {
     exit "$result"
 }
 
+# A replacement, mask or drop-in belongs to the administrator.
+package_unit() {
+    unit=/etc/systemd/$1
+    [ ! -e "$unit" ] && [ ! -L "$unit" ] && [ ! -e "$unit.d" ] && [ ! -L "$unit.d" ]
+}
+
 private_file() {
     [ ! -L "$1" ] && [ -f "$1" ] || return 1
     metadata=$(stat -c '%u:%a:%h' "$1") || return 1
@@ -54,9 +60,11 @@ case "$1" in
         fi
         trap 'package_cleanup' EXIT
         trap 'exit 1' HUP INT TERM
+        manage_observer=true
+        if [ "$1" = remove ] && ! package_unit system/octoshield-status.service; then manage_observer=false; fi
         if [ ! -e "$maintenance" ]; then
             observer_state=status-inactive
-            if command -v systemctl >/dev/null 2>&1 &&
+            if [ "$manage_observer" = true ] && command -v systemctl >/dev/null 2>&1 &&
                 systemctl is-active --quiet octoshield-status.service >/dev/null 2>&1; then
                 observer_state=status-active
             fi
@@ -69,7 +77,7 @@ case "$1" in
         # failed-upgrade action, so upgrades from those packages recover too.
         # Stop only our status process before its Bash modules are replaced.
         # UFW, USBGuard and all other native protection services keep running.
-        if command -v systemctl >/dev/null 2>&1; then
+        if [ "$manage_observer" = true ] && command -v systemctl >/dev/null 2>&1; then
             if ! systemctl stop octoshield-status.service >/dev/null 2>&1; then
                 # A booted systemd host must acknowledge the stop even if its
                 # state query failed. Chroots/build containers have no manager
@@ -97,7 +105,7 @@ esac
 case "$1" in
     remove)
         if [ -n "${DPKG_ROOT:-}" ]; then exit 0; fi
-        if command -v systemctl >/dev/null 2>&1; then
+        if package_unit system/octoshield-monitor.service && command -v systemctl >/dev/null 2>&1; then
             systemctl stop octoshield-monitor.service >/dev/null 2>&1 || true
         fi
         # Disable only our notification service in running user managers. No user
@@ -106,12 +114,16 @@ case "$1" in
             loginctl list-users --no-legend --no-pager 2>/dev/null |
                 while read -r uid _rest; do
                     case "$uid" in '' | *[!0-9]*) continue ;; esac
-                    systemctl --user --machine="$uid@.host" disable --now octoshield-notify.service >/dev/null 2>&1 || true
-                    systemctl --user --machine="$uid@.host" stop octoshield-usb-agent.service >/dev/null 2>&1 || true
+                    if package_unit user/octoshield-notify.service; then
+                        systemctl --user --machine="$uid@.host" disable --now octoshield-notify.service >/dev/null 2>&1 || true
+                    fi
+                    if package_unit user/octoshield-usb-agent.service; then
+                        systemctl --user --machine="$uid@.host" stop octoshield-usb-agent.service >/dev/null 2>&1 || true
+                    fi
                 done
         fi
         printf '%s\n' \
-            'OctoShield: removing the app stops its status reporting, USB prompts and monitoring; previously approved security settings and private backups remain.' \
+            'OctoShield: removing the app stops package-managed services. Previously approved security settings and private backups remain.' \
             'Offline users may retain notification enablement preferences. No home directories or custom units are deleted.' >&2
         ;;
 esac

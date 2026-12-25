@@ -199,7 +199,7 @@ static const struct Check {
      "Return to saved network settings without reconnecting."},
     {"services", "Sharing services", "Services", "View services", "preferences-system-symbolic",
      "Reinstate earlier service and socket states."},
-    {"monitor", "Monitoring", "Monitoring", "Manage", "network-transmit-receive-symbolic",
+    {"monitor", "Monitoring", "Monitoring", "View settings", NULL,
      "Reinstate the earlier system collector state."}
 };
 
@@ -429,6 +429,7 @@ static void session_revoke(App *app, const char *reason);
 static void clear_activity(App *app);
 static void render_status(App *app, JsonObject *root, JsonObject *usb);
 static void request_usb_saved(App *app);
+static void read_desktop_preference(App *app);
 static void login_check(App *app);
 static gboolean session_send(Session *session, JsonBuilder *builder);
 static gboolean refresh_private(gpointer data);
@@ -1130,6 +1131,8 @@ static void operation_maybe_finish(Operation *operation)
     remember_result(operation, success, outcome);
     release_operation(operation);
     refresh_status(app);
+    if (reload_usb && g_strcmp0(gtk_stack_get_visible_child_name(app->pages), "protections") == 0)
+        read_desktop_preference(app);
     if (reload_usb) request_usb_saved(app);
     if (reload_usb && g_strcmp0(gtk_stack_get_visible_child_name(app->pages), "recovery") == 0)
         app->private_refresh |= ACTIVITY_INSPECTION;
@@ -2214,23 +2217,12 @@ static void bound_dropdown(GtkDropDown *choice)
     g_object_unref(factory);
 }
 
-static void accounts_waited(GObject *source, GAsyncResult *result, gpointer data)
+static void settings_clicked(GtkButton *button, gpointer data)
 {
-    (void)data;
-    g_subprocess_wait_finish(G_SUBPROCESS(source), result, NULL);
-    g_object_unref(source);
-}
-
-static void accounts_clicked(GtkButton *button, gpointer data)
-{
-    (void)button;
-    App *app = data;
+    const char *const *args = g_object_get_data(G_OBJECT(button), "command");
     g_autoptr(GError) error = NULL;
-    GSubprocess *process = g_subprocess_newv(accounts_argv, G_SUBPROCESS_FLAGS_NONE, &error);
-    if (process == NULL)
-        desktop_failure(app, "Unable to open Accounts", "Open Accounts in GNOME Settings.", error);
-    else
-        g_subprocess_wait_async(process, NULL, accounts_waited, NULL);
+    g_autoptr(GSubprocess) process = g_subprocess_newv(args, G_SUBPROCESS_FLAGS_NONE, &error);
+    if (!process) desktop_failure(data, "Unable to open settings", "Check your Ubuntu desktop installation.", error);
 }
 
 static void select_page(App *app, const char *name);
@@ -2312,7 +2304,7 @@ static const char *selected_profile(App *app, GtkDropDown *selector)
 }
 
 static const char *const profile_settings[][2] = {
-    {"network.autoconnect", "Trusted automatic connections"}, {"network.discovery", "Local network discovery"},
+    {"network.autoconnect", "Wi-Fi automatic connection"}, {"network.discovery", "Local network discovery"},
     {"services.bluetooth", "Bluetooth service"}, {"services.printing", "Printing"}, {"services.ssh", "Incoming SSH"},
     {"services.discovery", "Local discovery service"}, {"services.samba", "File sharing"},
     {"services.remote_desktop", "System remote desktop"}, {"monitor.enabled", "Security event monitoring"}
@@ -2666,6 +2658,8 @@ static void update_status_row(StatusRow *row, JsonObject *root, JsonObject *usb)
         else if (g_str_equal(state, "partial")) label = "Repair available";
         else if (g_str_equal(state, "unknown")) label = "Needs review";
     }
+    GtkWidget *enable = g_object_get_data(G_OBJECT(row->row), "enable");
+    if (enable) gtk_widget_set_visible(enable, g_str_equal(state, "inactive"));
     gtk_label_set_text(row->badge, label);
     if (!row->detail) gtk_image_set_from_icon_name(row->icon, icon);
     static const char *const classes[] = {"dim-label", "success", "warning"};
@@ -3177,8 +3171,7 @@ static void show_monitoring(App *app, JsonObject *root)
         g_autofree gchar *counts = g_strdup_printf("Firewall %s  ·  Authentication %s  ·  USB %s\nObserved %s", firewall, auth, usb, stamp);
         gtk_label_set_text(app->monitor_counts, counts);
     } else gtk_label_set_text(app->monitor_counts, "Current alert counts unavailable.");
-    if (g_strcmp0(gtk_stack_get_visible_child_name(app->pages), "protections") == 0)
-        read_desktop_preference(app);
+
 }
 
 static void render_status(App *app, JsonObject *root, JsonObject *usb)
@@ -3809,6 +3802,7 @@ static void build_protections(App *app)
     group_add(group, GTK_WIDGET(app->editor_permissions));
     app->editor_connections = GTK_EXPANDER(gtk_expander_new("Review connections"));
     group_add(group, GTK_WIDGET(app->editor_connections));
+    static const char *const automatic[] = {"Keep Ubuntu choices", "Restrict automatic connections", NULL};
     static const char *const boolean_choices[] = {"Enabled", "Disabled", NULL};
     static const char *const service_choices[] = {"Enabled", "Disabled", "Original Ubuntu setting", NULL};
     for (gsize i = 0; i < G_N_ELEMENTS(profile_settings); i++) {
@@ -3817,10 +3811,11 @@ static void build_protections(App *app)
             group = group_new(edit, "USB devices", NULL);
             app->editor_usb = GTK_EXPANDER(gtk_expander_new("Review devices"));
             group_add(group, GTK_WIDGET(app->editor_usb));
-            group = group_new(edit, "Services", "Disabling Bluetooth, SSH or remote desktop can disconnect you.");
-        } else if (g_str_equal(key, "monitor.enabled")) group = group_new(edit, "Monitoring", NULL);
+            group = group_new(edit, "Sharing services", "Disabling Bluetooth, SSH or remote desktop can disconnect you.");
+        } else if (g_str_equal(key, "monitor.enabled")) group = group_new(edit, "Optional monitoring", "Applies only to an individual collector assignment.");
         GtkDropDown *choice = GTK_DROP_DOWN(gtk_drop_down_new(NULL, NULL));
-        const char *const *values = g_str_has_prefix(key, "services.") ? service_choices : boolean_choices;
+        const char *const *values = g_str_has_prefix(key, "services.") ? service_choices :
+            g_str_equal(key, "network.autoconnect") ? automatic : boolean_choices;
         g_object_set_data_full(G_OBJECT(choice), "choices", gtk_string_list_new(values), g_object_unref);
         g_hash_table_insert(app->setting_choices, (gpointer)key, choice);
         GtkWidget *row = control_row(profile_settings[i][1], NULL, GTK_WIDGET(choice));
@@ -3868,7 +3863,9 @@ static void build_protections(App *app)
     static const char *const baseline[] = {"updates", "apparmor"};
     for (gsize i = 0; i < G_N_ELEMENTS(baseline); i++) {
         GtkWidget *row = status_row(app, "controls", baseline[i], find_action(baseline[i])->title, NULL, NULL);
-        adw_action_row_add_suffix(ADW_ACTION_ROW(row), action_button(app, baseline[i], "Enable…"));
+        GtkWidget *enable = action_button(app, baseline[i], "Enable…");
+        g_object_set_data(G_OBJECT(row), "enable", enable);
+        adw_action_row_add_suffix(ADW_ACTION_ROW(row), enable);
         group_add(group, row);
     }
     group = group_new(page, "System checks", NULL);
@@ -3884,8 +3881,17 @@ static void build_protections(App *app)
     group_add(group, action_row(app, "desktop-status", "Inspect", "dialog-information-symbolic"));
     group_add(group, action_row(app, "desktop-restore", "Restore…", "edit-undo-symbolic"));
     group = group_new(page, "Ubuntu settings", NULL);
-    GtkWidget *accounts = managed_button(app, "Open Accounts", G_CALLBACK(accounts_clicked));
-    group_add(group, control_row("Change your password", NULL, accounts));
+    static const char *const settings[] = {"/usr/bin/gnome-control-center", NULL};
+    static const char *const updates[] = {"/usr/bin/update-manager", NULL};
+    static const struct { const char *label; const char *const *args; } links[] = {
+        {"Accounts", accounts_argv}, {"Network and desktop settings", settings}, {"Software Updater", updates}
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(links); i++) {
+        if (!g_file_test(links[i].args[0], G_FILE_TEST_IS_EXECUTABLE)) continue;
+        GtkWidget *open = managed_button(app, "Open", G_CALLBACK(settings_clicked));
+        g_object_set_data(G_OBJECT(open), "command", (gpointer)links[i].args);
+        group_add(group, control_row(links[i].label, NULL, open));
+    }
 }
 
 static gchar *usb_preferences_path(void)
@@ -5127,7 +5133,7 @@ static void build_privacy(App *app)
     gtk_widget_set_visible(app->privacy_next, FALSE);
     gtk_box_append(GTK_BOX(page), pages);
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->privacy_findings));
-    group = group_new(page, "Privacy settings", NULL);
+    group = group_new(page, "Privacy settings", "Local discovery affects finding services on this network.");
     app->privacy_autoconnect = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Connect automatically", "Connect manually", NULL}));
     app->privacy_discovery = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Allow local name discovery", "Disable local name discovery", NULL}));
     app->privacy_mac = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Private stable address", "Hardware address", NULL}));
@@ -5910,14 +5916,14 @@ static void refresh_session_services(void)
     /* Reload an already-running notifier after package upgrade. try-restart
      * preserves a user's choice to leave notifications disabled. The fixed
      * user-service invocation cannot request system privileges. */
-    const char *const command[] = {"/usr/bin/systemctl", "--user", "try-restart", "octoshield-notify.service", NULL};
-    GSubprocess *process = g_subprocess_newv(command, G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
-    if (process != NULL) g_subprocess_wait_async(process, NULL, accounts_waited, NULL);
-    /* A package upgrade must not require logging out before USB dialogs work.
-     * The agent enforces the user's automatic-prompts preference itself. */
-    const char *const usb_command[] = {"/usr/bin/systemctl", "--user", "start", "octoshield-usb-agent.service", NULL};
-    process = g_subprocess_newv(usb_command, G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
-    if (process != NULL) g_subprocess_wait_async(process, NULL, accounts_waited, NULL);
+    const char *const commands[][5] = {
+        {"/usr/bin/systemctl", "--user", "try-restart", "octoshield-notify.service", NULL},
+        {"/usr/bin/systemctl", "--user", "start", "octoshield-usb-agent.service", NULL}
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(commands); i++) {
+        GSubprocess *process = g_subprocess_newv(commands[i], G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+        g_clear_object(&process);
+    }
 }
 
 static void activate(GApplication *application, gpointer data)

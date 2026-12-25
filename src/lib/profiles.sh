@@ -368,6 +368,11 @@ profiles::apply() {
                 controls+=("$item")
             fi
         done
+        # Reuse the actual change set for the caller's post-save inspection.
+        if ((${#controls[@]} <= 1)); then
+            # shellcheck disable=SC2034
+            PROFILE_SAVE_SCOPE=${controls[0]:-profiles}
+        fi
         target=$(jq -ce --arg p "$profile" '.profiles[$p]' <<<"$candidate") || return 1
     elif [[ $control == services && $# == 3 ]]; then
         candidate=$(jq -ce --arg p "$profile" --arg g "$3" '
