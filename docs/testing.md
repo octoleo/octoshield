@@ -65,7 +65,7 @@ dbus-run-session -- xvfb-run -a env GTK_A11Y=none GSK_RENDERER=cairo \
 
 Run the smoke test as an ordinary user. It opens the actual GTK window under a temporary display and exits without applying protections. It verifies startup, not live PolicyKit authentication or GNOME hardware behavior.
 
-The display suite captures seven sidebar destinations and the contextual **Inspection** view in light and dark themes. `scripts/release-assets.sh` checks and copies the sixteen fixture images from `build/screenshots/`.
+The display suite captures five sidebar destinations and the contextual **Network privacy** and **Inspection** views in light and dark themes. `scripts/release-assets.sh` checks and copies the fourteen fixture images from `build/screenshots/`.
 
 Protocol tests exercise malformed/oversized JSON, untrusted display text, fixed argument construction, and privileged/unprivileged action separation. Capability tests route the same operations through the compiled GUI argument model and mocked CLI/backend dispatchers. Neither substitutes for clicking the actual controls on a recoverable desktop system.
 
@@ -156,6 +156,6 @@ Record Ubuntu/kernel/package versions, hardware, and actual results in the PR or
 
 ## Shared desktop checks
 
-Run `make ui-display-test` in an isolated graphical environment. Test Dashboard, Firewall, Devices, Connections, Monitoring, Activity and Settings. Verify **Inspection** opens from a system check or service review. Check the 1366 × 768 and 800 × 600 layouts, larger text and high contrast.
+Run `make ui-display-test` in an isolated graphical environment. Test Dashboard, Firewall, Devices, Activity and Settings, including the network privacy editor and optional collector. Verify **Inspection** opens from a system check or service review. Check the 1366 × 768 and 800 × 600 layouts, larger text and high contrast.
 
 Follow a Dashboard finding with the keyboard. Refresh and confirm unresolved findings persist. Cancel a review, then lock during another preview and verify private information and pending approvals clear. Test suspend, resume, logout and real PolicyKit on a recoverable machine.

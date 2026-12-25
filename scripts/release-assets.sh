@@ -14,7 +14,7 @@ release_assets::error() {
 # be captured in both themes before either stage can accept the release assets.
 release_assets::gallery_names() {
     local page theme
-    for page in overview protections usb office privacy diagnostics monitoring recovery; do
+    for page in overview protections usb office privacy diagnostics recovery; do
         for theme in light dark; do
             printf 'OctoShield-%s-%s.png\n' "$page" "$theme"
         done

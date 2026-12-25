@@ -41,8 +41,7 @@ profile_cli::control() {
 profile_cli::select() {
     local profiles choices selected
     profiles=$(cli::system profile list) || return 1
-    choices=$(jq -c 'map({id,label:(.name+" · "+(.firewall.rules|length|tostring)+" saved ports · monitoring "+
-        (if .monitor.enabled then "on" else "off" end))})' <<<"$profiles") || return 1
+    choices=$(jq -c 'map({id,label:(.name+" · "+(.firewall.rules|length|tostring)+" saved ports")})' <<<"$profiles") || return 1
     selected=$(cli::select_item "$1" "$choices") || return 1
     jq -er .id <<<"$selected"
 }

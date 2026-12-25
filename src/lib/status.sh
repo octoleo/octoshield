@@ -578,9 +578,9 @@ status::profile_snapshot() {
          results:((.results // {}) | with_entries(select((.key | IN("firewall","usb","network","services","monitor")) and (.value.status | IN("applied","failed","unmanaged","pending","applying"))) | .value |= {status:.status})),
          catalog:[(.catalog // [])[] | select((.id | safeid) and (.name | type == "string")) |
             {id,name:(.name | gsub("[\u0000-\u001f\u007f]";"") | .[0:80])} +
-            (if (.autoconnect|type=="boolean") and (.monitor|type=="boolean") and (.disabled|type=="number" and floor==. and .>=0 and .<=6)
+            (if (.autoconnect|type=="boolean") and (.disabled|type=="number" and floor==. and .>=0 and .<=6)
              then {summary:((if .autoconnect then "Saved Wi-Fi defaults" else "Wi-Fi auto-connect off" end) +
-                 " · Services off \(.disabled)/6 · Monitoring " + (if .monitor then "on" else "off" end))} else {} end)]} |
+                 " · Services off \(.disabled)/6")} else {} end)]} |
         # The global ID is the requested destination. A verified mixed profile
         # can include explicit assignments or a deliberately restored control.
         . as $p |

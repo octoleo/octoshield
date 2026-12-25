@@ -191,11 +191,11 @@ static const struct {
 } main_checks[] = {
     {"firewall", "Network firewall", "Firewall", "Edit rules", "security-high-symbolic",
      "Reinstate the original UFW rules and enabled state."},
-    {"usb", "USB authorization", "USB", "Manage", "drive-removable-media-symbolic",
+    {"usb", "USB protection", "USB", "Devices", "drive-removable-media-symbolic",
      "Return to the earlier USB policy. Devices may disconnect."},
-    {"network", "Connection privacy", "Network", "Manage", "network-wireless-symbolic",
+    {"network", "Network privacy", "Network", "Privacy settings", "network-wireless-symbolic",
      "Return to saved network settings without reconnecting."},
-    {"services", "Listening services", "Services", "Inspect", "preferences-system-symbolic",
+    {"services", "Sharing services", "Services", "View services", "preferences-system-symbolic",
      "Reinstate earlier service and socket states."},
     {"monitor", "Monitoring", "Monitoring", "Manage", "network-transmit-receive-symbolic",
      "Reinstate the earlier system collector state."}
@@ -240,6 +240,8 @@ struct App {
     GtkLabel *checked_label;
     GtkLabel *usb_pending;
     GtkButton *profile_switch;
+    gboolean switch_incomplete;
+    const char *privacy_origin;
     GtkWidget *profile_edit;
     GtkLabel *overview_issues;
     AdwActionRow *assignment_rows[G_N_ELEMENTS(main_checks)];
@@ -2200,6 +2202,7 @@ static void accounts_clicked(GtkButton *button, gpointer data)
 }
 
 static void select_page(App *app, const char *name);
+static void ensure_private_refresh(App *app, guint flags);
 
 static gboolean about_link(AdwAboutWindow *window, const char *uri, gpointer data)
 {
@@ -2584,12 +2587,6 @@ static void update_status_row(StatusRow *row, JsonObject *root, JsonObject *usb)
         }
     }
     JsonObject *profile_state = object_member(root, "profiles");
-    const char *result = string_member(object_member(object_member(profile_state, "results"), row->key), "status", "");
-    const char *step = string_member(object_member(profile_state, "switch"), row->key, NULL);
-    gboolean incomplete = g_str_equal(row->section, "controls") && unfinished_change(result, step);
-    if (incomplete) state = "partial";
-    if (row->review != NULL && g_str_equal(row->key, "firewall"))
-        gtk_button_set_label(row->review, incomplete ? "Review change" : "Edit rules");
     gboolean managed = row->detail != NULL || device;
     if (managed && boolean_member_valid(profile_state, "available") && !boolean_member(profile_state, "available"))
         state = "unknown";
@@ -2599,6 +2596,11 @@ static void update_status_row(StatusRow *row, JsonObject *root, JsonObject *usb)
     gint64 pending;
     gboolean awaiting = device && integer_member(usb, "pending", &pending) && pending > 0 && g_str_equal(state, "active");
     row->issue = !disabled && (!g_str_equal(state, "active") || awaiting);
+    if (device && row->review) gtk_button_set_label(row->review, awaiting ? "Review device" : "Devices");
+    gboolean native_network = g_str_equal(row->key, "network") &&
+        g_strcmp0(string_member(object_member(profile_state, "assignments"), "network", NULL), "unmanaged") == 0;
+    if (row->review && g_str_equal(row->key, "network"))
+        gtk_button_set_label(row->review, native_network ? "Choose profile" : row->issue ? "Review privacy" : "Privacy settings");
     const char *label = "Unable to verify";
     const char *icon = "dialog-question-symbolic";
     const char *css = "dim-label";
@@ -2608,6 +2610,12 @@ static void update_status_row(StatusRow *row, JsonObject *root, JsonObject *usb)
     else if (g_str_equal(state, "inactive")) { label = managed ? "Setup required" : "Inactive"; icon = "media-playback-stop-symbolic"; css = "warning"; }
     else if (g_str_equal(state, "partial")) { label = "Needs attention"; icon = "dialog-warning-symbolic"; css = "warning"; }
     else if (g_str_equal(state, "unsupported")) { label = "Not available"; icon = "dialog-information-symbolic"; }
+    if (native_network && !g_str_equal(state, "unknown")) {
+        label = "Ubuntu managed";
+        row->issue = FALSE;
+        icon = "dialog-information-symbolic";
+        css = "dim-label";
+    }
     if (device && g_str_equal(state, "unknown")) {
         const char *action = string_member(data, "action", "");
         if (g_str_equal(action, "setup")) label = "Setup required";
@@ -3063,12 +3071,12 @@ static void overview_issues(App *app)
 {
     if (app->overview_issues == NULL) return;
     g_autoptr(GString) items = g_string_new(NULL);
-    for (guint i = 0; i < MIN(app->status_rows->len, G_N_ELEMENTS(main_checks)); i++) {
+    for (guint i = 0; i < MIN(app->status_rows->len, G_N_ELEMENTS(main_checks) - 1); i++) {
         StatusRow *row = g_ptr_array_index(app->status_rows, i);
         if (row->issue) g_string_append_printf(items, "%s%s", items->len ? ", " : "", main_checks[i].short_name);
     }
     g_autofree gchar *note = items->len ? g_strdup_printf("Review %s", items->str) : NULL;
-    gtk_label_set_text(app->overview_issues, note != NULL ? note : "All five checks match their expected state");
+    gtk_label_set_text(app->overview_issues, note != NULL ? note : "All four protections match their settings");
     gtk_widget_set_visible(GTK_WIDGET(app->overview_issues), app->cache_valid);
 }
 
@@ -3137,7 +3145,7 @@ static void show_monitoring(App *app, JsonObject *root)
         g_autofree gchar *counts = g_strdup_printf("Firewall %s  ·  Authentication %s  ·  USB %s\nObserved %s", firewall, auth, usb, stamp);
         gtk_label_set_text(app->monitor_counts, counts);
     } else gtk_label_set_text(app->monitor_counts, "Current alert counts unavailable.");
-    if (g_strcmp0(gtk_stack_get_visible_child_name(app->pages), "monitoring") == 0)
+    if (g_strcmp0(gtk_stack_get_visible_child_name(app->pages), "protections") == 0)
         read_desktop_preference(app);
 }
 
@@ -3193,6 +3201,7 @@ static void render_status(App *app, JsonObject *root, JsonObject *usb)
     JsonObject *results = object_member(profiles, "results");
     gboolean first = g_strcmp0(active, "unmanaged") == 0;
     gboolean switching = g_str_equal(state, "switch_incomplete") || (steps && json_object_get_size(steps) > 0);
+    app->switch_incomplete = switching && active && !first;
     gboolean incomplete = FALSE;
     g_autoptr(GString) summary = g_string_new(NULL);
     g_autoptr(GString) mixed = g_string_new(NULL);
@@ -3215,7 +3224,7 @@ static void render_status(App *app, JsonObject *root, JsonObject *usb)
         g_autofree gchar *detail = g_strdup_printf("%s · %s", assignment, reason);
         g_autofree gchar *safe = octoshield_text_sanitize(detail, -1);
         adw_action_row_set_subtitle(app->unfinished_rows[i], safe);
-        if (outcome != NULL) g_string_append_printf(summary, "%s %s. ", name, outcome);
+        if (outcome != NULL && pending) g_string_append_printf(summary, "%s %s. ", name, outcome);
         if (override != NULL) g_string_append_printf(mixed, "%s%s · %s", mixed->len ? ", " : "", name, override);
     }
     gboolean changed = incomplete || g_str_equal(state, "changes_incomplete");
@@ -3228,7 +3237,6 @@ static void render_status(App *app, JsonObject *root, JsonObject *usb)
         switching ? g_strdup_printf("Switch incomplete · %s", name) :
         first ? g_strdup("No active profile") : g_strdup_printf("%s%s", name, changed ? " · changes incomplete" : "");
     if (active == NULL) g_string_assign(summary, "Check again to verify current settings.");
-    else if (switching) g_string_append_printf(summary, "Review the remaining steps for %s.", active);
     else if (first) g_string_append(summary, "Choose a profile to configure your protections.");
     if (active != NULL && mixed->len)
         g_string_append_printf(summary, "%sOverrides: %s", summary->len ? "\n" : "", mixed->str);
@@ -3237,7 +3245,7 @@ static void render_status(App *app, JsonObject *root, JsonObject *usb)
     gtk_label_set_text(app->overview_summary, summary->str);
     gtk_widget_set_visible(GTK_WIDGET(app->overview_summary), summary->len > 0);
     gtk_widget_set_visible(app->profile_edit, active && !first);
-    gtk_button_set_label(app->profile_switch, active == NULL ? "Check again" : first ? "Choose profile" : "Switch profile");
+    gtk_button_set_label(app->profile_switch, app->switch_incomplete ? "Retry switch" : active == NULL ? "Check again" : first ? "Choose profile" : "Switch profile");
     overview_issues(app);
     if (root != NULL) {
         gint64 checked = json_object_get_int_member(root, "checked_at");
@@ -3391,7 +3399,14 @@ static void handle_data_log(App *app, const char *text)
         gtk_button_set_label(GTK_BUTTON(app->profile_save), scope->len ? "Save and apply" : "Save profile");
         JsonObject *reviews = object_member(root, "reviews");
         gtk_expander_set_child(app->editor_usb, text_label(string_member(reviews, "usb", "Saved devices unavailable."), NULL));
-        gtk_expander_set_child(app->editor_connections, text_label(string_member(reviews, "network", "Saved choices unavailable."), NULL));
+        GtkWidget *network = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+        gtk_box_append(GTK_BOX(network), text_label(string_member(reviews, "network", "Saved choices unavailable."), NULL));
+        if (g_strcmp0(string_member(app->profile_assignments, "network", NULL), id) == 0) {
+            GtkWidget *edit = clicked_button("Edit network privacy", G_CALLBACK(review_status_clicked), app);
+            g_object_set_data(G_OBJECT(edit), "topic", "network");
+            gtk_box_append(GTK_BOX(network), edit);
+        }
+        gtk_expander_set_child(app->editor_connections, network);
         JsonObject *original = object_member(object_member(root, "original"), "services");
         gboolean complete = preference_order(app, array_member(root, "fields"));
         GHashTableIter iter;
@@ -3469,12 +3484,16 @@ static void switch_profile_clicked(GtkButton *button, gpointer data)
 {
     App *app = data;
     if (app->operation != NULL || app->preview != NULL || !administrator_ready(app) || app->shutting_down) return;
+    if (app->switch_incomplete) {
+        change_profile(app, "apply", app->active_profile, NULL);
+        return;
+    }
     if (app->active_profile == NULL) {
         refresh_clicked(button, app);
         return;
     }
     AdwMessageDialog *dialog = ADW_MESSAGE_DIALOG(adw_message_dialog_new(app->window,
-        gtk_button_get_label(button), "Review firewall, USB, connection privacy, services and monitoring before applying. Switching profiles replaces individual assignments and may disconnect devices or services."));
+        gtk_button_get_label(button), "Switching replaces firewall, USB, network and sharing assignments. Devices or services may disconnect."));
     app->preview = dialog;
     g_object_set_data_full(G_OBJECT(dialog), "original-profile", g_strdup(app->active_profile), g_free);
     app->global_profile = GTK_DROP_DOWN(profile_selector(app));
@@ -3585,7 +3604,8 @@ static void build_overview(App *app)
     gtk_box_append(GTK_BOX(hero), brand_widget(app, 104));
     gtk_box_append(GTK_BOX(page), banner);
     GtkWidget *group = group_new(page, "Protection", NULL);
-    for (gsize i = 0; i < G_N_ELEMENTS(main_checks); i++)
+    /* Monitoring is an optional collector, separate from protection. */
+    for (gsize i = 0; i + 1 < G_N_ELEMENTS(main_checks); i++)
         group_add(group, status_row(app, "controls", main_checks[i].key, main_checks[i].title,
                                     main_checks[i].action, main_checks[i].icon));
 }
@@ -3791,7 +3811,20 @@ static void build_protections(App *app)
         group_add(group, row);
     }
     page = list;
-    group = group_new(page, "System protection", "Applies across profiles.");
+    group = group_new(page, "System event collector", NULL);
+    app->collector_toggle = action_button(app, "monitor", "Enable…");
+    app->collector_state = ADW_ACTION_ROW(control_row("Security event monitoring", NULL, app->collector_toggle));
+    group_add(group, GTK_WIDGET(app->collector_state));
+    GtkWidget *inspect = action_row(app, "monitor-status", "Inspect", "dialog-information-symbolic");
+    app->monitor_inspect = adw_action_row_get_activatable_widget(ADW_ACTION_ROW(inspect));
+    group_add(group, inspect);
+    group = group_new(page, "Your desktop notifications", "Device approval prompts are separate.");
+    app->notify_toggle = action_button(app, "notify-enable", "Enable…");
+    app->notify_state = ADW_ACTION_ROW(control_row("Desktop alerts", NULL, app->notify_toggle));
+    group_add(group, GTK_WIDGET(app->notify_state));
+    group_add(group, action_row(app, "notify-status", "Inspect", "dialog-information-symbolic"));
+    desktop_preference(app, "");
+    group = group_new(settings_box, "System protection", "Applies across profiles.");
     static const char *const baseline[] = {"updates", "apparmor"};
     for (gsize i = 0; i < G_N_ELEMENTS(baseline); i++) {
         GtkWidget *row = status_row(app, "controls", baseline[i], find_action(baseline[i])->title, NULL, NULL);
@@ -3805,10 +3838,11 @@ static void build_protections(App *app)
     };
     for (gsize i = 0; i < G_N_ELEMENTS(checks); i++)
         group_add(group, status_row(app, "exposures", checks[i][0], checks[i][1], "Review", NULL));
-    group = group_new(page, "GNOME session", NULL);
+    group = group_new(settings_box, "GNOME session", NULL);
     group_add(group, action_row(app, "desktop-apply", "Review…", "system-lock-screen-symbolic"));
     group_add(group, action_row(app, "desktop-status", "Inspect", "dialog-information-symbolic"));
     group_add(group, action_row(app, "desktop-restore", "Restore…", "edit-undo-symbolic"));
+    group = group_new(page, "Ubuntu settings", NULL);
     GtkWidget *accounts = managed_button(app, "Open Accounts", G_CALLBACK(accounts_clicked));
     group_add(group, control_row("Change your password", NULL, accounts));
 }
@@ -3901,7 +3935,7 @@ static void build_usb(App *app)
     g_signal_connect(automatic, "notify::active", G_CALLBACK(usb_automatic_changed), app);
     group_add(group, control_row("Ask when a new device is connected", "Independent of desktop alerts.", automatic));
     g_ptr_array_add(app->operation_widgets, automatic);
-    group = group_new(page, "Prepare another USB profile", "Keep your keyboard and mouse connected. Unmount storage first.");
+    group = group_new(gtk_expander_get_child(app->assignments), "Prepare another USB profile", "Keep your keyboard and mouse connected. Unmount storage first.");
     app->usb_enroll_profile = GTK_DROP_DOWN(profile_selector(app));
     GtkWidget *devices = control_row("Profile", NULL, GTK_WIDGET(app->usb_enroll_profile));
     adw_action_row_add_suffix(ADW_ACTION_ROW(devices), managed_button(app, "Enroll devices…", G_CALLBACK(enroll_devices)));
@@ -4034,6 +4068,12 @@ static void select_page(App *app, const char *name)
     }
     /* A contextual inspection has no corresponding sidebar entry. */
     if (app->navigation) gtk_list_box_unselect_all(app->navigation);
+    if (g_str_equal(name, "privacy")) {
+        const char *from = gtk_stack_get_visible_child_name(app->pages);
+        if (g_strcmp0(from, name) != 0) app->privacy_origin = g_strcmp0(from, "protections") == 0 ? "protections" :
+            g_strcmp0(from, "recovery") == 0 ? "recovery" : "overview";
+        if (app->auth_required && administrator_ready(app)) ensure_private_refresh(app, CONNECTIONS_INSPECTION);
+    }
     gtk_stack_set_visible_child_name(app->pages, name);
 }
 
@@ -4169,7 +4209,7 @@ static void focus_reviewed_row(App *app)
             while (first && !gtk_widget_get_visible(first)) first = gtk_widget_get_next_sibling(first);
             if (first) target = first;
         }
-    } else if (g_str_equal(topic, "monitor") && g_strcmp0(page, "monitoring") == 0) {
+    } else if (g_str_equal(topic, "monitor") && g_strcmp0(page, "protections") == 0) {
         target = app->monitor_inspect;
     } else if (g_str_equal(topic, "diagnostics") && g_strcmp0(page, "diagnostics") == 0) {
         target = gtk_widget_get_first_child(GTK_WIDGET(app->diagnostics_findings));
@@ -4214,9 +4254,13 @@ static void review_status_clicked(GtkButton *button, gpointer data)
         refresh_access(app);
     } else if (g_str_equal(topic, "network")) {
         StatusRow *row = g_object_get_data(G_OBJECT(button), "status-row");
-        review_connections(app, !row || row->issue);
+        if (row && g_strcmp0(string_member(app->profile_assignments, "network", NULL), "unmanaged") == 0) {
+            select_page(app, "protections");
+            return;
+        }
+        review_connections(app, row && row->issue);
     } else if (g_str_equal(topic, "usb") || g_str_equal(topic, "monitor")) {
-        select_page(app, g_str_equal(topic, "usb") ? "usb" : "monitoring");
+        select_page(app, g_str_equal(topic, "usb") ? "usb" : "protections");
         app->review_focus = topic;
         focus_reviewed_row(app);
     } else {
@@ -4629,7 +4673,7 @@ static JsonObject *selected_connection(App *app)
 }
 
 static const char *const privacy_keys[] = {"autoconnect", "discovery", "mac"};
-static const char *const privacy_names[] = {"Automatic connection", "Local discovery", "Wi-Fi MAC address"};
+static const char *const privacy_names[] = {"Automatic connection", "Local network discovery", "Private Wi-Fi address"};
 
 static GtkDropDown *privacy_field(App *app, guint i)
 {
@@ -4752,8 +4796,8 @@ static void privacy_selected(GObject *object, GParamSpec *property, gpointer dat
         g_str_equal(state, "verified") ? "Active settings verified." :
         g_str_equal(state, "inactive") ? "Saved · Not connected" :
         g_str_equal(state, "pending") ? (boolean_member(runtime, "reconnect") ?
-            "Reconnect to use the saved settings." : "Active settings differ from the saved settings.") :
-        "Unable to verify active settings.";
+            "Takes effect next time you connect." : "Local discovery differs in Ubuntu. Check the active resolver.") :
+        "Couldn’t verify local discovery.";
     g_autofree gchar *message = g_strdup_printf("%s%s", summary,
         *app->privacy_next_cursor ? "\nMore saved connections are available." :
         app->connections_incomplete ? "\nSome connections could not be inspected. Refresh to retry." : "");
@@ -4849,7 +4893,10 @@ static gboolean show_connections(App *app, JsonObject *root)
         return TRUE;
     }
     privacy_selected(NULL, NULL, app);
-    if (!app->privacy_target && (*selected || missing) && !selected_connection(app))
+    if (reviewing && notice == PRIVACY_NO_NOTICE && mismatch == GTK_INVALID_LIST_POSITION &&
+        pending == GTK_INVALID_LIST_POSITION && unknown == GTK_INVALID_LIST_POSITION && !app->connections_incomplete)
+        gtk_label_set_text(app->privacy_summary, "This issue has cleared.");
+    else if (!app->privacy_target && (*selected || missing) && !selected_connection(app))
         gtk_label_set_text(app->privacy_summary, "The selected connection disappeared. Choose another connection.");
     else if (!app->privacy_target && json_array_get_length(app->connection_data) == 0)
         gtk_label_set_text(app->privacy_summary, "No supported saved connections were found. Refresh to retry.");
@@ -5014,9 +5061,17 @@ static void privacy_reconnect_clicked(GtkButton *button, gpointer data)
         "Switching networks can interrupt downloads, calls and remote sessions.", TRUE, TRUE, G_N_ELEMENTS(args), args);
 }
 
+static void privacy_back(GtkButton *button, gpointer data)
+{
+    (void)button;
+    App *app = data;
+    select_page(app, app->privacy_origin ? app->privacy_origin : "overview");
+}
+
 static void build_privacy(App *app)
 {
-    GtkWidget *page = page_new(app, "privacy", "Connections");
+    GtkWidget *page = page_new(app, "privacy", "Network privacy");
+    gtk_box_append(GTK_BOX(gtk_widget_get_first_child(page)), clicked_button("Back", G_CALLBACK(privacy_back), app));
     app->privacy_findings = boxed_list();
     gtk_widget_set_visible(GTK_WIDGET(app->privacy_findings), FALSE);
     GtkWidget *group = group_new(page, "", NULL);
@@ -5381,29 +5436,6 @@ static void build_updates(App *app)
     release_reset(app, "Check GitHub for a newer release.");
 }
 
-static void build_monitoring(App *app)
-{
-    GtkWidget *page = page_new(app, "monitoring", "Monitoring");
-    GtkWidget *group = group_new(page, "System event collector", NULL);
-    app->collector_toggle = action_button(app, "monitor", "Enable…");
-    app->collector_state = ADW_ACTION_ROW(control_row("Security event monitoring", NULL, app->collector_toggle));
-    group_add(group, GTK_WIDGET(app->collector_state));
-    GtkWidget *inspect = action_row(app, "monitor-status", "Inspect", "dialog-information-symbolic");
-    app->monitor_inspect = adw_action_row_get_activatable_widget(ADW_ACTION_ROW(inspect));
-    group_add(group, inspect);
-    group = group_new(page, "Alerts since the collector started", "Event counts alone do not show a breach.");
-    app->monitor_counts = GTK_LABEL(text_label("", NULL));
-    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->monitor_counts));
-    group_add(group, action_row(app, "monitor-logs", "View", "text-x-generic-symbolic"));
-    group = group_new(page, "Your desktop notifications", "Device approval prompts are separate.");
-    app->notify_toggle = action_button(app, "notify-enable", "Enable…");
-    app->notify_state = ADW_ACTION_ROW(control_row("Desktop alerts", NULL, app->notify_toggle));
-    group_add(group, GTK_WIDGET(app->notify_state));
-    group_add(group, action_row(app, "notify-status", "Inspect", "dialog-information-symbolic"));
-    desktop_preference(app, "");
-    show_monitoring(app, NULL);
-}
-
 static void activity_open(GtkButton *button, gpointer data)
 {
     const char *args[] = {"backup-show", g_object_get_data(G_OBJECT(button), "transaction")};
@@ -5454,6 +5486,11 @@ static void build_recovery(App *app)
     group_add(group, GTK_WIDGET(app->history_note));
     app->history = boxed_list();
     group_add(group, GTK_WIDGET(app->history));
+
+    group = group_new(page, "Alerts since the collector started", "Event counts alone do not show a breach.");
+    app->monitor_counts = GTK_LABEL(text_label("", NULL));
+    gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->monitor_counts));
+    group_add(group, action_row(app, "monitor-logs", "View", "text-x-generic-symbolic"));
 
     GtkWidget *restore_options = gtk_expander_new("Restore original settings");
     gtk_widget_add_css_class(restore_options, "shield-card");
@@ -5513,10 +5550,9 @@ static void navigation_selected(GtkListBox *list, GtkListBoxRow *row, gpointer d
     }
     gtk_stack_set_visible_child_name(app->pages, page);
     if (changed) navigation_activated(list, row, app);
-    if (g_str_equal(page, "monitoring")) read_desktop_preference(app);
+    if (g_str_equal(page, "protections")) read_desktop_preference(app);
     if (app->auth_required && administrator_ready(app)) {
         if (g_str_equal(page, "office")) ensure_private_refresh(app, ACCESS_INSPECTION);
-        else if (g_str_equal(page, "privacy")) ensure_private_refresh(app, CONNECTIONS_INSPECTION);
         else if (changed && g_str_equal(page, "usb")) request_usb_saved(app);
         else if (changed && g_str_equal(page, "recovery")) {
             app->private_refresh |= ACTIVITY_INSPECTION;
@@ -5601,8 +5637,7 @@ static GtkWidget *build_sidebar(App *app)
     gtk_list_box_set_selection_mode(app->navigation, GTK_SELECTION_SINGLE);
     static const char *const destinations[][2] = {
         {"overview", "view-grid-symbolic"}, {"office", "security-high-symbolic"},
-        {"usb", "drive-removable-media-symbolic"}, {"privacy", "network-wireless-symbolic"},
-        {"monitoring", "network-transmit-receive-symbolic"}, {"recovery", "document-open-recent-symbolic"},
+        {"usb", "drive-removable-media-symbolic"}, {"recovery", "document-open-recent-symbolic"},
         {"protections", "preferences-system-symbolic"}
     };
     for (gsize i = 0; i < G_N_ELEMENTS(destinations); i++) {
@@ -5891,8 +5926,8 @@ static void activate(GApplication *application, gpointer data)
     build_privacy(app);
     build_diagnostics(app);
     build_updates(app);
-    build_monitoring(app);
     build_recovery(app);
+    show_monitoring(app, NULL);
     adw_overlay_split_view_set_sidebar(app->split, build_sidebar(app));
     adw_overlay_split_view_set_content(app->split, main);
     GtkEventController *keys = gtk_event_controller_key_new();
@@ -5970,6 +6005,12 @@ static void review_notification(App *app)
     const char *topic = app->alert_topic;
     if (!topic || !administrator_ready(app) || app->shutting_down || app->operation || app->preview || app->usb_prompt) return;
     app->alert_topic = NULL;
+    if (g_str_equal(topic, "monitor")) {
+        select_page(app, "protections");
+        app->review_focus = topic;
+        focus_reviewed_row(app);
+        return;
+    }
     if (g_str_equal(topic, "network")) {
         review_connections(app, TRUE);
         return;

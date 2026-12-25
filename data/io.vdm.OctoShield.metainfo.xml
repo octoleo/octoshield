@@ -81,7 +81,7 @@
       <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.1/OctoShield-overview-dark.png</image>
     </screenshot>
     <screenshot>
-      <caption>Choose and review individual system protections (demonstration)</caption>
+      <caption>Choose a profile and manage activity alerts (demonstration)</caption>
       <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.1/OctoShield-protections-light.png</image>
     </screenshot>
     <screenshot>
@@ -93,8 +93,8 @@
       <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.1/OctoShield-office-light.png</image>
     </screenshot>
     <screenshot>
-      <caption>Manage the security-event collector and desktop alerts (demonstration)</caption>
-      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.1/OctoShield-monitoring-dark.png</image>
+      <caption>Review privacy settings for a selected connection (demonstration)</caption>
+      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.1/OctoShield-privacy-dark.png</image>
     </screenshot>
   </screenshots>
   <provides>

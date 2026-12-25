@@ -35,7 +35,7 @@ fixture::release_media() {
     local page theme
     printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jh4kAAAAASUVORK5CYII=' |
         base64 --decode >"$BATS_TEST_TMPDIR/pixel.png"
-    for page in overview protections usb office privacy diagnostics monitoring recovery; do
+    for page in overview protections usb office privacy diagnostics recovery; do
         for theme in light dark; do
             cp "$BATS_TEST_TMPDIR/pixel.png" "$FIXTURE/build/screenshots/OctoShield-$page-$theme.png"
         done
