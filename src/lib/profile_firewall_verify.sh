@@ -404,12 +404,13 @@ profile_firewall::_inactive() {
 profile_firewall::temporary_apply() {
     local config=$1 port protocol source interface expires stop now family chain executable failed=0 action=-A
     [[ ${2-} != delete ]] || action=-D
-    local -a args=()
+    local -a args=() inserted=()
     profile_firewall::_validate_config "$config" || return 1
     now=$(date +%s) || return 1
     while IFS=$'\t' read -r port protocol source interface expires; do
         [[ -n $port ]] || continue
-        ((expires > now)) || continue
+        ((expires > 0)) || continue
+        [[ $action == -D || $expires -gt $now ]] || continue
         # xt_time's stop is inclusive; subtract one second from our exclusive
         # deadline. Never use --kerneltz or fall back to an unbounded allowance.
         if ! stop=$(date -u --date="@$((expires - 1))" +%Y-%m-%dT%H:%M:%S); then
@@ -436,16 +437,20 @@ profile_firewall::temporary_apply() {
                 failed=1
                 break 2
             fi
+            # All fields are validated single words. Retain the exact inverse
+            # of successful additions, never reload other temporary grants.
+            if [[ $action == -A ]]; then
+                args[2]=-D
+                inserted+=("$executable ${args[*]}")
+            fi
         done
     done < <(jq -r '.rules[] | [.port,.protocol,.source,.interface,.expires_at]|@tsv' <<<"$config")
     if ((failed)); then
-        # Withdrawal never reloads UFW or reopens another timed grant.
-        [[ $action == -A ]] || return 1
-        # Narrow back to permanent grants if one address family failed. Never
-        # leave a successful first-family addition looking like a full success.
-        if ! LC_ALL=C ufw reload; then
-            printf 'OctoShield: temporary firewall rollback failed; inspect the active firewall immediately.\n' >&2
-        fi
+        local undo
+        for undo in "${inserted[@]}"; do
+            IFS=' ' read -r -a args <<<"$undo"
+            "${args[@]}" || printf 'OctoShield: temporary withdrawal failed. Check the firewall.\n' >&2
+        done
         return 1
     fi
 }

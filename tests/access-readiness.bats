@@ -67,7 +67,7 @@ setup() {
     access::validate allow office 9003 tcp 172.24.0.4 any 0
     run access::_ready office office "$document"
     [ "$status" -eq 0 ]
-    [ "$(cat "$PREFLIGHT")" = 'firewall office' ]
+    [ ! -e "$PREFLIGHT" ]
 }
 
 @test 'a retained restore fingerprint mismatch does not misreport matching live policy' {
@@ -138,4 +138,16 @@ setup() {
     run access::list office
     [ "$status" -eq 0 ]
     jq -e '(.ready|not) and .recovery.observed.state=="active" and (.recovery.can_apply|not)' <<<"$output"
+}
+
+@test 'a Docker forwarding jump leaves verified host permissions editable while broad replacement still checks drift' {
+    iptables-save() {
+        printf ':INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT ACCEPT [0:0]\n-A FORWARD -j DOCKER-FORWARD\n'
+    }
+    access::list office | jq -e '.ready and .recovery.observed.state=="active"'
+    access::_ready office office "$(profiles::state)"
+    run profile_controls::conflict firewall
+    [ "$status" -ne 0 ]
+    iptables-save() { printf ':INPUT DROP [0:0]\n:FORWARD ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\n'; }
+    access::list office | jq -e '.ready|not'
 }

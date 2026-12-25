@@ -298,13 +298,24 @@ firewall_test::isolated() {
         # shellcheck disable=SC2317,SC2329
         connections::_active() { echo "$lan_uuid:octolan0"; }
         # shellcheck disable=SC2317,SC2329
-        connections::_connection() {
+        connections::_physical() { [[ $1 == octolan0 ]]; }
+        # shellcheck disable=SC2317,SC2329
+        connections::_link() {
             jq -cn --arg uuid "$lan_uuid" '{active_known:true,active:true,lan_candidate:true,uuid:$uuid,
                 interface:"octolan0",subnets:["192.168.77.0/24"]}'
         }
         # shellcheck disable=SC2317,SC2329
         connections::activations() { echo "$lan_uuid octolan0 $token"; }
         firewall_test::change access::dispatch allow office 80,443 tcp 192.168.77.0/24 "octolan0@$lan_uuid" 30+disconnect
+        firewall_test::web_scope allowed
+        local deadline
+        web_group=$(access::list office | jq -er '.rules[]|select(.ports=="80,443")|.id')
+        deadline=$(profiles::get office firewall | jq -er '.rules[-1].expires_at')
+        firewall_test::change access::dispatch update office "$web_group" 443 tcp 192.168.77.0/24 octolan0 keep
+        firewall_test::probe blocked octolan 4 192.168.77.2 192.168.77.1 80
+        firewall_test::probe allowed octolan 4 192.168.77.2 192.168.77.1 443
+        firewall_test::change access::dispatch update office "$web_group" 80,443 tcp 192.168.77.0/24 octolan0 keep
+        profiles::get office firewall | jq -e --argjson t "$deadline" 'all(.rules[]; .port==9000 or .expires_at==$t)' >/dev/null
         firewall_test::web_scope allowed
         printf -v token '%064d' 2
         access::cleanup_disconnected

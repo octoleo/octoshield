@@ -362,7 +362,7 @@ cli::select_item() {
 }
 
 cli::access_menu() {
-    local document profile action selected identifier='' ports protocol=tcp source interface minutes networks choices scope transaction
+    local document profile action selected identifier='' ports protocol=tcp source interface minutes choices scope transaction
     local disconnect=y answer default_duration=60
     core::require_local || return 1
     document=$(cli::system access list) || return 1
@@ -452,8 +452,7 @@ cli::access_menu() {
         '') return 0 ;;
         1)
             printf 'The subnet and interface may recur elsewhere. Stop sharing before switching networks.\n'
-            networks=$(cli::system connections list) || return 1
-            choices=$(jq -c '[.connections[]|select(.active and .lan_candidate and .uuid) as $c|.subnets[]|{source:.,interface:($c.interface+"@"+$c.uuid),label:($c.name+" · "+$c.interface+" · "+.)}]' <<<"$networks") || return 1
+            choices=$(jq -c '[.networks[]?|select(.active and .lan_candidate and .uuid) as $c|.subnets[]|{source:.,interface:($c.interface+"@"+$c.uuid),label:($c.name+" · "+$c.interface+" · "+.)}]' <<<"$document") || return 1
             selected=$(cli::select_item 'Network and address family' "$choices") || return 0
             source=$(jq -er .source <<<"$selected") interface=$(jq -er .interface <<<"$selected") || return 1
             ;;

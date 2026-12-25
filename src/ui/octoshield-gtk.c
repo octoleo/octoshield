@@ -1527,7 +1527,7 @@ static void session_event(Session *session)
         if (app->login_session != NULL) refresh_status(app);
         if (app->access_status != NULL) gtk_label_set_text(app->access_status, "Administrator session unlocked. Lock or close OctoShield to end it.");
         const char *page = gtk_stack_get_visible_child_name(app->pages);
-        if (g_strcmp0(page, "office") == 0) app->private_refresh |= ACCESS_INSPECTION | CONNECTIONS_INSPECTION;
+        if (g_strcmp0(page, "office") == 0) app->private_refresh |= ACCESS_INSPECTION;
         if (g_strcmp0(page, "privacy") == 0) app->private_refresh |= CONNECTIONS_INSPECTION;
         if (g_strcmp0(page, "recovery") == 0) app->private_refresh |= ACTIVITY_INSPECTION;
         update_actions(app);
@@ -4099,7 +4099,6 @@ static void ensure_private_refresh(App *app, guint flags)
 static void refresh_access(App *app)
 {
     queue_private_refresh(app, ACCESS_INSPECTION);
-    ensure_private_refresh(app, CONNECTIONS_INSPECTION);
 }
 
 static void privacy_page_clicked(GtkButton *button, gpointer data)
@@ -4313,7 +4312,7 @@ static GStrv access_arguments(App *app, GError **error)
     guint scope = gtk_drop_down_get_selected(app->access_scope);
     if (scope == 0) {
         guint index = gtk_drop_down_get_selected(app->access_network);
-        if (app->connections_loaded && app->lan_options != NULL && index < app->lan_options->len) {
+        if (app->lan_options != NULL && index < app->lan_options->len) {
             LanOption *network = g_ptr_array_index(app->lan_options, index);
             if (*network->interface && g_uuid_string_is_valid(network->uuid)) {
                 source = network->source;
@@ -4486,6 +4485,53 @@ static gboolean access_result_valid(JsonObject *root)
     return TRUE;
 }
 
+static void show_lan_options(App *app, JsonArray *links)
+{
+    guint old_network_index = gtk_drop_down_get_selected(app->access_network);
+    LanOption *old_network = app->lan_options != NULL && old_network_index < app->lan_options->len ? g_ptr_array_index(app->lan_options, old_network_index) : NULL;
+    if (old_network != NULL) {
+        g_free(app->access_network_identity);
+        app->access_network_identity = g_strdup_printf("%s|%s|%s", old_network->uuid, old_network->source, old_network->interface);
+    }
+    g_clear_pointer(&app->lan_options, g_ptr_array_unref);
+    app->lan_options = g_ptr_array_new_with_free_func(lan_option_free);
+    GtkStringList *networks = gtk_string_list_new(NULL);
+    guint network_index = GTK_INVALID_LIST_POSITION;
+    for (guint i = 0; links && i < json_array_get_length(links); i++) {
+        JsonNode *node = json_array_get_element(links, i);
+        if (!JSON_NODE_HOLDS_OBJECT(node)) continue;
+        JsonObject *connection = json_node_get_object(node);
+        const char *uuid = string_member(connection, "uuid", "");
+        if (!g_uuid_string_is_valid(uuid) || !boolean_member(connection, "active") || !boolean_member(connection, "lan_candidate")) continue;
+        g_autofree gchar *name = octoshield_text_sanitize(string_member(connection, "name", ""), -1);
+        JsonArray *subnets = array_member(connection, "subnets");
+        for (guint j = 0; subnets != NULL && j < MIN(json_array_get_length(subnets), 16U); j++) {
+            JsonNode *subnet = json_array_get_element(subnets, j);
+            if (!JSON_NODE_HOLDS_VALUE(subnet) || json_node_get_value_type(subnet) != G_TYPE_STRING) continue;
+            LanOption *option = g_new0(LanOption, 1);
+            option->uuid = g_strdup(uuid);
+            option->source = g_strdup(json_node_get_string(subnet));
+            option->interface = g_strdup(string_member(connection, "interface", ""));
+            g_autofree gchar *label = g_strdup_printf("%s · %s · %s", option->source, option->interface, name);
+            g_autofree gchar *identity = g_strdup_printf("%s|%s|%s", option->uuid, option->source, option->interface);
+            if (g_strcmp0(app->access_network_identity, identity) == 0) network_index = app->lan_options->len;
+            gtk_string_list_append(networks, label); g_ptr_array_add(app->lan_options, option);
+        }
+    }
+    /* GTK versions differ in whether a nonempty dropdown can be unselected.
+     * A real placeholder keeps ambiguous scopes outside the valid indices. */
+    if (network_index == GTK_INVALID_LIST_POSITION && app->access_network_identity == NULL && app->lan_options->len == 1) network_index = 0;
+    if (network_index == GTK_INVALID_LIST_POSITION) {
+        gtk_string_list_append(networks, app->lan_options->len == 0 ? "No local network detected" : app->access_network_identity != NULL ? "Previous network unavailable · choose a network…" : "Choose a local network…");
+        network_index = app->lan_options->len;
+    }
+    gtk_drop_down_set_model(app->access_network, G_LIST_MODEL(networks));
+    gtk_drop_down_set_selected(app->access_network, network_index);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(app->access_network_row), app->lan_options->len ?
+        "Applies to the selected subnet and interface." : "No active local network detected.");
+    g_object_unref(networks);
+}
+
 static gboolean show_access(App *app, JsonObject *root)
 {
     JsonArray *rules = array_member(root, "rules");
@@ -4517,6 +4563,7 @@ static gboolean show_access(App *app, JsonObject *root)
     g_free(app->access_inspected_profile); app->access_inspected_profile = g_strdup(profile);
     JsonObject *recovery = object_member(root, "recovery");
     JsonObject *observed = object_member(recovery, "observed");
+    show_lan_options(app, array_member(root, "networks"));
     app->access_ready = boolean_member(root, "ready");
     app->access_can_apply = boolean_member(recovery, "can_apply");
     app->access_can_restore = boolean_member(recovery, "can_restore");
@@ -4736,20 +4783,10 @@ static gboolean show_connections(App *app, JsonObject *root)
     g_autofree gchar *selected = g_strdup(app->privacy_target ? app->privacy_target : string_member(selected_connection(app), "uuid", ""));
     gboolean missing = !*selected && gtk_drop_down_get_selected(app->privacy_connection) != GTK_INVALID_LIST_POSITION;
     app->privacy_syncing = TRUE;
-    guint old_network_index = gtk_drop_down_get_selected(app->access_network);
-    LanOption *old_network = app->lan_options != NULL && old_network_index < app->lan_options->len ? g_ptr_array_index(app->lan_options, old_network_index) : NULL;
-    if (old_network != NULL) {
-        g_free(app->access_network_identity);
-        app->access_network_identity = g_strdup_printf("%s|%s|%s", old_network->uuid, old_network->source, old_network->interface);
-    }
     g_clear_pointer(&app->connection_data, json_array_unref);
     app->connection_data = json_array_new();
-    g_clear_pointer(&app->lan_options, g_ptr_array_unref);
-    app->lan_options = g_ptr_array_new_with_free_func(lan_option_free);
     GtkStringList *names = gtk_string_list_new(NULL);
-    GtkStringList *networks = gtk_string_list_new(NULL);
     guint selected_index = GTK_INVALID_LIST_POSITION;
-    guint network_index = GTK_INVALID_LIST_POSITION;
     guint mismatch = GTK_INVALID_LIST_POSITION, pending = GTK_INVALID_LIST_POSITION, unknown = GTK_INVALID_LIST_POSITION;
     for (guint i = 0; i < json_array_get_length(connections); i++) {
         JsonNode *node = json_array_get_element(connections, i);
@@ -4772,20 +4809,6 @@ static gboolean show_connections(App *app, JsonObject *root)
         if (*selected ? g_str_equal(selected, uuid) : !missing && active && selected_index == GTK_INVALID_LIST_POSITION)
             selected_index = index;
         json_array_add_object_element(app->connection_data, json_object_ref(connection));
-        if (!active || !boolean_member(connection, "lan_candidate")) continue;
-        JsonArray *subnets = array_member(connection, "subnets");
-        for (guint j = 0; subnets != NULL && j < MIN(json_array_get_length(subnets), 16U); j++) {
-            JsonNode *subnet = json_array_get_element(subnets, j);
-            if (!JSON_NODE_HOLDS_VALUE(subnet) || json_node_get_value_type(subnet) != G_TYPE_STRING) continue;
-            LanOption *option = g_new0(LanOption, 1);
-            option->uuid = g_strdup(uuid);
-            option->source = g_strdup(json_node_get_string(subnet));
-            option->interface = g_strdup(string_member(connection, "interface", ""));
-            g_autofree gchar *label = g_strdup_printf("%s · %s · %s", option->source, option->interface, name);
-            g_autofree gchar *identity = g_strdup_printf("%s|%s|%s", option->uuid, option->source, option->interface);
-            if (g_strcmp0(app->access_network_identity, identity) == 0) network_index = app->lan_options->len;
-            gtk_string_list_append(networks, label); g_ptr_array_add(app->lan_options, option);
-        }
     }
     /* Prefer a real mismatch. If none exists, return once to the first
      * unverified or externally changed page instead of showing a healthy one. */
@@ -4810,18 +4833,7 @@ static gboolean show_connections(App *app, JsonObject *root)
     }
     gtk_drop_down_set_model(app->privacy_connection, G_LIST_MODEL(names));
     if (selected_index != GTK_INVALID_LIST_POSITION) gtk_drop_down_set_selected(app->privacy_connection, selected_index);
-    /* GTK versions differ in whether a nonempty dropdown can be unselected.
-     * A real placeholder keeps ambiguous scopes outside the valid indices. */
-    if (network_index == GTK_INVALID_LIST_POSITION && app->access_network_identity == NULL && app->lan_options->len == 1) network_index = 0;
-    if (network_index == GTK_INVALID_LIST_POSITION) {
-        gtk_string_list_append(networks, app->lan_options->len == 0 ? "No local network detected" : app->access_network_identity != NULL ? "Previous network unavailable · choose a network…" : "Choose a local network…");
-        network_index = app->lan_options->len;
-    }
-    gtk_drop_down_set_model(app->access_network, G_LIST_MODEL(networks));
-    gtk_drop_down_set_selected(app->access_network, network_index);
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(app->access_network_row), app->lan_options->len == 0 ? "No active physical Wi-Fi or Ethernet subnet was detected. Connect to your local network and refresh, or enter a custom scope." :
-        app->lan_options->len == 1 ? "Applies to this subnet and incoming interface. Another connection can reuse both." : "Several subnets are connected. Choose which subnet's devices may connect; the permission does not include the others.");
-    g_object_unref(names); g_object_unref(networks);
+    g_object_unref(names);
     app->connections_loaded = !more;
     app->privacy_syncing = FALSE;
     if (more) {
@@ -5496,7 +5508,7 @@ static void navigation_selected(GtkListBox *list, GtkListBoxRow *row, gpointer d
     if (changed) navigation_activated(list, row, app);
     if (g_str_equal(page, "monitoring")) read_desktop_preference(app);
     if (app->auth_required && administrator_ready(app)) {
-        if (g_str_equal(page, "office")) ensure_private_refresh(app, ACCESS_INSPECTION | CONNECTIONS_INSPECTION);
+        if (g_str_equal(page, "office")) ensure_private_refresh(app, ACCESS_INSPECTION);
         else if (g_str_equal(page, "privacy")) ensure_private_refresh(app, CONNECTIONS_INSPECTION);
         else if (changed && g_str_equal(page, "usb")) request_usb_saved(app);
         else if (changed && g_str_equal(page, "recovery")) {

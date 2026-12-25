@@ -5,8 +5,10 @@
 load 'fixtures.sh'
 
 setup() {
+    bats_require_minimum_version 1.5.0
     source "$BATS_TEST_DIRNAME/../src/lib/core.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/profiles.sh"
+    source "$BATS_TEST_DIRNAME/../src/lib/profile_controls.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/access.sh"
     source "$BATS_TEST_DIRNAME/../src/lib/office.sh"
     CORE_STATE="$BATS_TEST_TMPDIR/state"
@@ -59,12 +61,15 @@ setup() {
     profile_controls::preflight() { printf 'preflight %s\n' "$*" >>"$CALLS"; }
     profile_controls::_expiry_ready() { :; }
     profile_controls::_firewall_verified() { [[ $1 == "$(cat "$LIVE")" ]]; }
-    test_withdraw() {
-        [[ $2 == delete ]] || return 1
-        jq -c --argjson selected "$1" '.rules -= $selected.rules' "$LIVE" >"$LIVE.next" && mv "$LIVE.next" "$LIVE"
+    test_edit() {
+        printf 'group %s %s\n' "$2" "$1" >>"$CALLS"
+        [[ $FAIL_APPLY == no || $2 == delete ]] || return 1
+        jq -c --arg action "$2" --argjson selected "$1" '
+            if $action=="delete" then .rules -= $selected.rules else .rules += $selected.rules end' "$LIVE" >"$LIVE.next" &&
+            mv "$LIVE.next" "$LIVE"
     }
-    profile_controls::_permanent_rules() { test_withdraw "$2" "$3"; }
-    profile_firewall::temporary_apply() { test_withdraw "$1" "$2"; }
+    profile_controls::_permanent_rules() { test_edit "$2" "$3"; }
+    profile_firewall::temporary_apply() { test_edit "$1" "$2"; }
     profile_controls::apply() {
         local policy desired before
         printf 'apply %s\n' "$*" >>"$CALLS"
@@ -140,7 +145,8 @@ setup() {
     run access::list
     [ "$status" -eq 0 ]
     jq -e '.profile=="home" and .state=="active" and (.rules|length)==1 and .rules[0].ports=="80,443" and .rules[0].label=="Web server (HTTP + HTTPS)" and .rules[0].state=="active"' <<<"$output"
-    [ "$(grep -c '^apply ' "$CALLS")" -eq 1 ]
+    [ "$(grep -c '^group add ' "$CALLS")" -eq 1 ]
+    run ! grep -q '^apply ' "$CALLS"
 }
 
 @test 'declining review leaves saved and live policy unchanged' {
@@ -174,34 +180,39 @@ setup() {
     jq -e '.rules|length==2 and all(.[];.source=="192.168.2.0/24" and .interface=="eth0" and .expires_at==3800) and (map(.group)|unique|length)==1' "$LIVE"
 }
 
-@test 'failed activation restores previous saved and live rules without false success' {
+@test 'failed targeted addition leaves previous saved and live rules intact without replay' {
     access::dispatch allow home 22 tcp 192.168.1.10 wlan0 0
     before=$(profiles::state)
     native=$(cat "$LIVE")
     FAIL_APPLY=once
     run access::dispatch allow home 80,443 tcp any any 0
     [ "$status" -ne 0 ]
-    [[ $output == *'previous firewall policy was restored'* ]]
-    [ "$(profiles::state)" = "$before" ]
+    [[ $output == *'Closure unconfirmed'* ]]
+    [ "$(profiles::state | jq -c .profiles)" = "$(jq -c .profiles <<<"$before")" ]
+    run ! grep -q '^apply ' "$CALLS"
     [ "$(cat "$LIVE")" = "$native" ]
 }
 
-@test 'failed restoration leaves an explicit failed result and no active claim' {
+@test 'failed replacement never reopens the revoked group or replays the firewall' {
+    access::dispatch allow home 22 tcp any any 0
+    access::dispatch allow home 80,443 tcp any any 0
+    identifier=$(jq -r '.rules[-1].group' "$LIVE")
     FAIL_APPLY=yes
-    run access::dispatch allow home 80,443 tcp any any 0
+    run access::dispatch update home "$identifier" 8080 tcp any any keep
     [ "$status" -ne 0 ]
-    [[ $output == *'Automatic restoration was incomplete'* ]]
+    [[ $output == *'Closure unconfirmed'* ]]
+    jq -e '[.rules[].port]==[22]' "$LIVE"
+    run ! grep -q '^apply ' "$CALLS"
     [ "$(profiles::state | jq -r .results.firewall.status)" = failed ]
 }
 
-@test 'an unverified successful command restores policy instead of reporting active' {
-    before=$(profiles::state)
-    native=$(cat "$LIVE")
-    profile_controls::verify() { printf '{"state":"partial","summary":"Verification failed"}\n'; }
+@test 'an unverified successful command never reports active or replays policy' {
+    profile_controls::_permanent_rules() { :; }
     run access::dispatch allow home 80,443 tcp any any 0
     [ "$status" -ne 0 ]
-    [ "$(profiles::state)" = "$before" ]
-    [ "$(cat "$LIVE")" = "$native" ]
+    profiles::state | jq -e '.results.firewall.status=="failed" and .profiles.home.firewall.rules==[]'
+    jq -e '.rules==[]' "$LIVE"
+    run ! grep -q '^apply ' "$CALLS"
 }
 
 @test 'failed first adoption restores the original native baseline' {
@@ -594,7 +605,8 @@ mock_lan() {
     other=22222222-2222-2222-2222-222222222222
     active_lan="$selected"
     connections::_active() { printf '%s:wlan0\n%s:eth0\n' "$active_lan" "$other"; }
-    connections::_connection() {
+    connections::_physical() { [[ $1 == wlan0 ]]; }
+    connections::_link() {
         grep -Fxq "$1:wlan0" <<<"$2" || return 1
         jq -cn --arg uuid "$1" '{uuid:$uuid,interface:"wlan0",active:true,active_known:true,
           lan_candidate:true,subnets:["192.168.1.0/24"]}'
@@ -613,6 +625,7 @@ mock_lan() {
     [ "$status" -eq 0 ]
     jq -e '.rules[0].interface=="wlan0" and .rules[0].expires_at==5600' "$LIVE"
     [ "$(grep -c '^confirm' "$CALLS")" -eq 1 ]
+    access::list | jq -e '(.networks|length)==1 and .networks[0].interface=="wlan0" and .networks[0].subnets==["192.168.1.0/24"]'
     access::list | jq -e '.checked_at==2000 and .rules[0].interface=="wlan0"'
 }
 
@@ -627,9 +640,9 @@ mock_lan() {
     [ "$status" -eq 1 ]
     [ "$(profiles::state)" = "$before" ]
     core::confirm() { :; }
-    profile_controls::verify() {
+    profile_controls::_firewall_verified() {
         touch "$BATS_TEST_TMPDIR/switched"
-        printf '{"state":"active"}\n'
+        [[ $1 == "$(cat "$LIVE")" ]]
     }
     connections::_active() {
         if [[ -e $BATS_TEST_TMPDIR/switched ]]; then active_lan="$other"; fi
@@ -637,8 +650,9 @@ mock_lan() {
     }
     run access::dispatch allow home 80 tcp 192.168.1.0/24 "wlan0@$selected" 60
     [ "$status" -ne 0 ]
-    [[ $output == *'previous firewall policy was restored'* ]]
-    [ "$(profiles::state)" = "$before" ]
+    [[ $output == *'new permission was withdrawn'* ]]
+    [ "$(profiles::state | jq -c .profiles)" = "$(jq -c .profiles <<<"$before")" ]
+    run ! grep -q '^apply ' "$CALLS"
     jq -e '.rules==[]' "$LIVE"
 }
 
@@ -661,7 +675,7 @@ mock_lan() {
     access::dispatch allow home 80,443 tcp 192.0.2.0/24 eth0 60
     : >"$CALLS"
     profile_controls::_permanent_rules() {
-        test_withdraw "$2" "$3" || return 1
+        test_edit "$2" "$3" || return 1
         jq -c '.rules|=map(select(.expires_at==0))' "$LIVE" >"$LIVE.next" && mv "$LIVE.next" "$LIVE"
     }
     run access::dispatch revoke home "$identifier"
@@ -727,7 +741,7 @@ mock_lan() {
     [ "$status" -ne 0 ]
     [[ $output == *'Closure unconfirmed'* ]]
     access::list home | jq -e '(.ready|not) and .state=="failed" and .rules[0].state=="active"'
-    profile_firewall::temporary_apply() { test_withdraw "$1" "$2"; }
+    profile_firewall::temporary_apply() { test_edit "$1" "$2"; }
     run access::dispatch revoke home "$identifier"
     [ "$status" -eq 0 ]
     jq -e '.rules==[]' "$LIVE"
@@ -890,4 +904,20 @@ mock_activation() {
     [ "$status" -ne 0 ]
     profiles::dispatch create travel home
     profiles::get travel firewall | jq -e '.rules==[]'
+}
+
+@test 'targeted add edit and stop leave unrelated scopes and deadlines intact without a profile replay' {
+    access::dispatch allow home 22 tcp 192.168.1.10 wlan0 0
+    access::dispatch allow home 8080 tcp any any 30
+    original=$(cat "$LIVE")
+    access::dispatch allow home 80,443 tcp any any 0
+    group=$(jq -er '.rules[-1].group' "$LIVE")
+    access::dispatch update home "$group" 80,443 tcp 192.168.1.0/24 wlan0 keep
+    before=$(cat "$CALLS")
+    access::dispatch update home "$group" 443,80 tcp 192.168.1.0/24 wlan0 keep
+    [ "$(cat "$CALLS")" = "$before" ]
+    access::dispatch revoke home "$group"
+    [ "$(cat "$LIVE")" = "$original" ]
+    run grep -E '^(apply|preflight) ' "$CALLS"
+    [ "$status" -eq 1 ]
 }

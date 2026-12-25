@@ -199,12 +199,11 @@ connections::_settings() {
     jq -cn --arg uuid "$uuid" --arg type "$type" --arg autoconnect "$autoconnect" --arg llmnr "$llmnr" --arg mdns "$mdns" --arg mac "$mac" \
         '{uuid:$uuid,type:$type,autoconnect:$autoconnect,llmnr:$llmnr,mdns:$mdns,mac:$mac}'
 }
-connections::_connection() {
-    local uuid=$1 active_listing=$2 name type interface='' active=false active_known=true lan=false addresses='[]' subnets='[]' sources runtime record observed address subnet row_uuid row_device
+connections::_link() {
+    local uuid=$1 active_listing=$2 name type interface='' active=false lan=false addresses='[]' subnets='[]' observed address subnet row_uuid row_device
     type=$(connections::_get "$uuid" connection.type) || return 1
     case "$type" in wifi | 802-11-wireless | ethernet | 802-3-ethernet) ;; *) return 2 ;; esac
     name=$(connections::_get "$uuid" connection.id) || return 1
-    record=$(connections::_settings "$uuid" "$type") || return 1
     while IFS=: read -r row_uuid row_device; do
         if [[ $row_uuid == "$uuid" ]] && profiles::valid_interface "$row_device" && [[ $row_device != any ]]; then
             interface=$row_device active=true
@@ -220,17 +219,23 @@ connections::_connection() {
         done < <(jq -r '.[]' <<<"$addresses")
         if connections::_physical "$interface" && [[ $(jq length <<<"$subnets") -gt 0 ]]; then lan=true; fi
     fi
-    sources=${3-}
+    jq -cn --arg uuid "$uuid" --arg type "$type" --arg name "$name" --arg interface "$interface" --argjson active "$active" \
+        --argjson addresses "$addresses" --argjson subnets "$subnets" --argjson lan "$lan" '
+        {uuid:$uuid,type:$type,name:($name|gsub("[\u0000-\u001f\u007f]";" ")|.[0:256]),interface:$interface,active:$active,
+         addresses:$addresses,subnets:$subnets,lan_candidate:$lan}'
+}
+connections::_connection() {
+    local uuid=$1 active_listing=$2 sources=${3-} active_known=true link interface record runtime
+    link=$(connections::_link "$uuid" "$active_listing") || return "$?"
+    interface=$(jq -r .interface <<<"$link") || return 1
+    record=$(connections::_settings "$uuid" "$(jq -r .type <<<"$link")") || return 1
     if [[ -z $sources ]]; then sources=$(connections::_source_files "$uuid") || return 1; fi
-    record=$(jq -c --arg name "$name" --arg interface "$interface" --argjson active "$active" --argjson addresses "$addresses" \
-        --argjson subnets "$subnets" --argjson lan "$lan" --argjson sources "$sources" '
-        .+{name:($name|gsub("[\u0000-\u001f\u007f]";" ")|.[0:256]),interface:$interface,active:$active,
-           addresses:$addresses,subnets:$subnets,lan_candidate:$lan,source_files:$sources}' <<<"$record") || return 1
     if [[ $active_listing == unavailable ]]; then
         active_known=false
         runtime='{"state":"unknown","summary":"Saved settings are readable, but active connections could not be inspected."}'
     else runtime=$(connections::_runtime "$uuid" "$interface" "$record") || return 1; fi
-    jq -c --argjson runtime "$runtime" --argjson active_known "$active_known" '.+{runtime:$runtime,active_known:$active_known}' <<<"$record"
+    jq -c --argjson runtime "$runtime" --argjson active_known "$active_known" --argjson link "$link" --argjson sources "$sources" \
+        '.+$link+{runtime:$runtime,active_known:$active_known,source_files:$sources}' <<<"$record"
 }
 connections::_baseline() {
     local file

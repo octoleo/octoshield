@@ -1536,6 +1536,7 @@ static void test_guided_access_and_connections(void)
         "{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"Workshop Wi-Fi\",\"type\":\"wifi\",\"interface\":\"wlp2s0\",\"active\":true,\"lan_candidate\":true,\"subnets\":[\"192.168.20.0/24\"],\"autoconnect\":\"no\",\"mdns\":\"0\",\"llmnr\":\"0\",\"mac\":\"stable\",\"runtime\":{\"state\":\"pending\",\"summary\":\"Reconnect to apply the saved privacy settings.\"},\"source_files\":[\"/etc/NetworkManager/system-connections/workshop.nmconnection\"]},"
         "{\"uuid\":\"22222222-2222-2222-2222-222222222222\",\"name\":\"Docker bridge\",\"type\":\"bridge\",\"interface\":\"docker0\",\"active\":true,\"lan_candidate\":false,\"subnets\":[\"172.17.0.0/16\"]}]}";
     g_assert_true(json_parser_load_from_data(parser, data, -1, NULL));
+    show_lan_options(&test_app, array_member(json_node_get_object(json_parser_get_root(parser)), "connections"));
     show_connections(&test_app, json_node_get_object(json_parser_get_root(parser)));
     g_assert_true(test_app.connections_loaded);
     g_assert_cmpuint(test_app.lan_options->len, ==, 1);
@@ -1578,15 +1579,19 @@ static void test_guided_access_and_connections(void)
     g_assert_false(gtk_widget_get_visible(test_app.access_custom));
     g_assert_true(json_parser_load_from_data(parser, "{\"kind\":\"connections\",\"connections\":[]}", -1, NULL));
     g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));
+    /* An empty page of saved connections cannot withdraw an active LAN. */
+    g_assert_cmpuint(test_app.lan_options->len, ==, 1);
+    show_lan_options(&test_app, NULL);
     g_assert_cmpuint(test_app.lan_options->len, ==, 0);
     g_auto(GStrv) missing = access_arguments(&test_app, &error);
     g_assert_null(missing); g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT); g_clear_error(&error);
     g_assert_true(json_parser_load_from_data(parser, data, -1, NULL));
     g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));
-    test_app.connections_loaded = FALSE;
+    show_lan_options(&test_app, array_member(json_node_get_object(json_parser_get_root(parser)), "connections"));
+    test_app.access_loaded = FALSE;
     g_auto(GStrv) stale = access_arguments(&test_app, &error);
     g_assert_null(stale); g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT); g_clear_error(&error);
-    test_app.connections_loaded = TRUE;
+    test_app.access_loaded = TRUE;
     update_actions(&test_app);
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_submit)));
     select_page(&test_app, "office");
@@ -1608,6 +1613,7 @@ static void test_ambiguous_network_and_privacy(void)
         "{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"Workshop Wi-Fi\",\"type\":\"wifi\",\"interface\":\"wlp2s0\",\"active\":true,\"lan_candidate\":true,\"subnets\":[\"192.168.20.0/24\"],\"autoconnect\":\"unknown\",\"mdns\":\"0\",\"llmnr\":\"2\",\"mac\":\"random\"},"
         "{\"uuid\":\"33333333-3333-3333-3333-333333333333\",\"name\":\"Ethernet\",\"type\":\"ethernet\",\"interface\":\"enp1s0\",\"active\":true,\"lan_candidate\":true,\"subnets\":[\"192.168.30.0/24\"]}]}";
     g_assert_true(json_parser_load_from_data(parser, data, -1, NULL));
+    show_lan_options(&test_app, array_member(json_node_get_object(json_parser_get_root(parser)), "connections"));
     g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));
     g_assert_cmpuint(test_app.lan_options->len, ==, 2);
     /* Use a real placeholder: some GTK versions retain an existing choice
@@ -1630,6 +1636,7 @@ static void test_ambiguous_network_and_privacy(void)
     JsonNode *first = json_node_copy(json_array_get_element(connections, 0));
     json_array_remove_element(connections, 0);
     json_array_add_element(connections, first);
+    show_lan_options(&test_app, array_member(json_node_get_object(json_parser_get_root(parser)), "connections"));
     g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_network), ==, 0);
     g_auto(GStrv) reordered = access_arguments(&test_app, &error);
@@ -1658,7 +1665,7 @@ static void test_ambiguous_network_and_privacy(void)
     g_object_unref(save);
     /* A new connection can reuse the exact same subnet and interface. */
     json_object_set_string_member(json_array_get_object_element(connections, 0), "uuid", "44444444-4444-4444-4444-444444444444");
-    g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));
+    show_lan_options(&test_app, connections);
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_network), ==, 2);
     g_auto(GStrv) replaced = access_arguments(&test_app, &error);
     g_assert_null(replaced); g_assert_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT); g_clear_error(&error);
@@ -1666,7 +1673,7 @@ static void test_ambiguous_network_and_privacy(void)
      * on either the first inspection or a later refresh. */
     json_array_remove_element(connections, 0);
     for (guint i = 0; i < 2; i++) {
-        g_assert_true(show_connections(&test_app, json_node_get_object(json_parser_get_root(parser))));
+        show_lan_options(&test_app, connections);
         g_assert_cmpuint(test_app.lan_options->len, ==, 1);
         g_assert_cmpuint(gtk_drop_down_get_selected(test_app.access_network), ==, 1);
         g_auto(GStrv) disappeared = access_arguments(&test_app, &error);
@@ -2722,7 +2729,8 @@ static void test_refresh_navigation_and_failures(void)
     session = open_test_session("refresh-session");
     select_page(&test_app, "office");
     refresh_test_drain();
-    g_assert_cmpuint(session->next_request, ==, 2);
+    g_assert_cmpuint(session->next_request, ==, 1);
+    g_assert_false(test_app.connections_loaded);
     close_test_session();
 }
 

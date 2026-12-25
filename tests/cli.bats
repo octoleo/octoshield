@@ -265,8 +265,7 @@ cups.service'
 @test 'web access menu selects effective profile and detected LAN without copied IDs' {
     cli::system() {
         case "$1 $2" in
-            'access list') printf '%s\n' '{"kind":"access","profile":"office","ready":true,"summary":"Current permissions","rules":[]}' ;;
-            'connections list') printf '%s\n' '{"connections":[{"name":"Office cable","uuid":"12345678-abcd-1234-5678-123456789abc","active":true,"lan_candidate":true,"interface":"enp3s0","subnets":["192.0.2.0/24"]},{"name":"Docker","active":true,"lan_candidate":false,"interface":"docker0","subnets":["172.17.0.0/16"]}]}' ;;
+            'access list') printf '%s\n' '{"kind":"access","profile":"office","ready":true,"summary":"Current permissions","rules":[],"networks":[{"name":"Office cable","uuid":"12345678-abcd-1234-5678-123456789abc","active":true,"lan_candidate":true,"interface":"enp3s0","subnets":["192.0.2.0/24"]},{"name":"Docker","active":true,"lan_candidate":false,"interface":"docker0","subnets":["172.17.0.0/16"]}]}' ;;
             *)
                 printf 'SYSTEM'
                 printf ' <%s>' "$@"
@@ -550,9 +549,7 @@ SCRIPT
 @test 'guided edit shows the previous deadline, keeps it and reuses the selected source only explicitly' {
     cli::system() {
         if [[ $1 == access && $2 == list ]]; then
-            printf '{"profile":"office","ready":true,"summary":"Verified","rules":[{"id":"g123-4-5","label":"Web","state":"active","source":"192.0.2.0/24","interface":"enp3s0","ports":"80,443","protocol":"tcp","expires_at":1893456000,"stop_on_disconnect":%s}]}\n' "$guarded"
-        elif [[ $1 == connections && $2 == list ]]; then
-            printf '%s\n' '{"connections":[{"name":"Lab","uuid":"12345678-abcd-1234-5678-123456789abc","active":true,"lan_candidate":true,"interface":"enp3s0","subnets":["192.0.2.0/24"]}]}'
+            printf '{"profile":"office","ready":true,"summary":"Verified","rules":[{"id":"g123-4-5","label":"Web","state":"active","source":"192.0.2.0/24","interface":"enp3s0","ports":"80,443","protocol":"tcp","expires_at":1893456000,"stop_on_disconnect":%s}],"networks":[{"name":"Lab","uuid":"12345678-abcd-1234-5678-123456789abc","active":true,"lan_candidate":true,"interface":"enp3s0","subnets":["192.0.2.0/24"]}]}\n' "$guarded"
         else printf 'SYSTEM %s\n' "$*"; fi
     }
     local guarded=true
