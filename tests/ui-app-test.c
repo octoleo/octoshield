@@ -426,7 +426,9 @@ static void test_window(void)
 {
     g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.window)));
     GtkSelectionModel *pages = gtk_stack_get_pages(test_app.pages);
-    g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(pages)), ==, 8);
+    g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(pages)), ==, 7);
+    g_assert_null(gtk_stack_get_child_by_name(test_app.pages, "monitoring"));
+    g_assert_nonnull(gtk_stack_get_child_by_name(test_app.pages, "privacy"));
     g_object_unref(pages);
     g_assert_cmpuint(test_app.operation_widgets->len, >, 25);
 }
@@ -2378,7 +2380,7 @@ static void test_transient_progress_and_private_result(void)
     }
     clear_activity(&test_app);
     op.privacy_save = FALSE;
-    op.firewall_change = op.connection_change = op.switch_stopped = TRUE;
+    op.firewall_change = op.connection_change = op.profile_switch = TRUE;
     op.control = find_control("usb");
     remember_result(&op, FALSE, 4);
     g_assert_nonnull(strstr(test_app.result_summary, "USB"));
@@ -2386,7 +2388,7 @@ static void test_transient_progress_and_private_result(void)
     g_assert_nonnull(strstr(test_app.diagnostic, "Area: USB"));
     g_assert_null(strstr(test_app.diagnostic, "Firewall"));
     clear_activity(&test_app);
-    op.switch_stopped = FALSE;
+    op.profile_switch = FALSE;
     op.usb_setup = TRUE;
     remember_result(&op, FALSE, 6);
     g_assert_nonnull(row_button(GTK_WIDGET(test_app.result_window), "Set up USB protection"));

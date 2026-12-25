@@ -78,7 +78,7 @@ repair::status() {
     repair::sudo_state || return 1
     case "$REPAIR_SUDO_STATE" in
         current) state=active summary='No known retired OctoShield settings need repair.' ;;
-        pending) state=partial summary='A retired OctoShield sudo timeout policy is still installed. Review Repair system to remove it or restore the earlier configuration.' ;;
+        pending) state=partial summary='A previous sudo timeout policy remains. Open Activity → Retired settings or run octoshield repair.' ;;
         *) state=unknown summary=$REPAIR_SUDO_MESSAGE ;;
     esac
     jq -cn --arg state "$state" --arg summary "$summary" '{state:$state,summary:$summary}'

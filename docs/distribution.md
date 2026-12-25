@@ -96,7 +96,7 @@ The user-session USB prompt agent starts at desktop login through XDG autostart;
 
 The status observer is introduced and enabled on installation or migration from 1.0.0. Package replacement briefly stops that observer so it cannot use half-replaced modules; configuration restores its previous running state. Later upgrades respect a deliberately disabled or masked observer. An open administrator session is revoked during package maintenance or broker replacement; reopen the updated app and authenticate again. UFW, USBGuard and existing security-event collection keep their current state. Opening the upgraded application refreshes an already-active notifier in your own session; it never enables a notifier you disabled. Event collector code reloads on an explicit restart or later reboot. A stale status indicator remains visible until a new observation is available.
 
-To remove the packaged application:
+[Stop sharing before uninstalling](recovery.md#package-upgrades-coexistence-and-removal). Removing the observer ends disconnect cleanup.
 
 ```bash
 sudo apt remove octoshield

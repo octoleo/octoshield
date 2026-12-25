@@ -529,6 +529,8 @@ fixture_root_metadata() {
 
 @test 'restore decisions distinguish cancellation, interrupted restoration and missing verification' {
     local scenario
+    status::refresh() { :; }
+    core::refresh_status() { printf 'refresh %s\n' "$1" >>"$TEST_CALLS"; }
     profiles::restore() {
         CORE_PARTIAL=false
         core::confirm 'Restore settings?' || return 3
@@ -545,6 +547,9 @@ fixture_root_metadata() {
         esac
         core::confirm 'Restore this specific baseline?' || return 3
     }
+    run api::main monitor disable <<<'1 no'
+    [ "$status" -eq 3 ]
+    run ! grep -q '^refresh ' "$TEST_CALLS"
     scenario=decline
     run api::main profile restore network <<<$'1 yes\n2 no'
     [ "$status" -eq 3 ]
@@ -555,11 +560,14 @@ fixture_root_metadata() {
     run api::main profile restore network <<<$'1 yes\n1 no'
     [ "$status" -ne 3 ]
     run ! grep -q 'DECLINED' "$TEST_CALLS"
+    : >"$TEST_CALLS"
     scenario=earlier
     run api::main profile restore <<<$'1 yes\n2 no'
     [ "$status" -eq 4 ]
     grep -qx 'record PROFILE restore firewall' "$TEST_CALLS"
     grep -q '^record PARTIAL.*declined' "$TEST_CALLS"
+    grep -qx 'refresh usb' "$TEST_CALLS"
+    grep -qx 'refresh full' "$TEST_CALLS"
     scenario=refused
     run api::main profile restore network <<<'1 yes'
     [ "$status" -eq 6 ]

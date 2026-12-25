@@ -26,7 +26,7 @@ sudo systemctl try-restart octoshield-monitor.service
 systemctl --user try-restart octoshield-notify.service
 ```
 
-To remove the desktop package:
+**Stop sharing before uninstalling.** Package removal ends automatic cleanup when a network disconnects. A timed permission can still allow new connections until its kernel deadline. In **Firewall**, withdraw any permissions you no longer need and verify closure before removing the package.
 
 ```bash
 sudo apt remove octoshield

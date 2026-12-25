@@ -132,7 +132,7 @@ struct Operation {
     gboolean profile_save;
     gboolean preferences_saved;
     const struct Check *control;
-    gboolean switch_stopped, usb_setup;
+    gboolean profile_switch, usb_setup;
     const char *leave_after_save;
     guint editor_revision;
     gboolean profile_create;
@@ -248,6 +248,7 @@ struct App {
     GtkLabel *overview_title;
     GtkLabel *overview_summary;
     GtkLabel *checked_label;
+    AdwPreferencesGroup *system_checks;
     GtkLabel *usb_pending;
     GtkButton *profile_switch;
     gboolean switch_incomplete;
@@ -830,14 +831,13 @@ static void handle_line(Reader *reader)
         }
         break;
     case OCTOSHIELD_EVENT_LOG:
-        if (operation->profile_save && g_strcmp0(event.code, "profile_saved") == 0)
+        if (g_strcmp0(event.code, "profile_saved") == 0)
             operation->preferences_saved = TRUE;
         else if (g_strcmp0(event.code, "usb_setup") == 0) {
             operation->control = find_control("usb");
             operation->usb_setup = TRUE;
         } else if (event.code && g_str_has_prefix(event.code, "failed_")) {
             operation->control = find_control(event.code + 7);
-            operation->switch_stopped = !operation->profile_save;
         }
         /* Keep private profile records out of the operation log. */
         if (operation->inspection != PROFILE_INSPECTION) append_log(operation->app, event.text);
@@ -1002,7 +1002,7 @@ static void remember_result(Operation *op, gboolean success, int outcome)
         if (op->usb_setup) {
             title = "USB protection hasn’t been set up";
             app->result_topic = "usb_setup";
-        } else if (op->switch_stopped && area) {
+        } else if (op->profile_switch && area) {
             title = "Profile switch incomplete";
             app->result_topic = "switch";
             app->result_summary = g_strdup_printf("Stopped at %s. Earlier verified steps remain in effect.", area);
@@ -1241,6 +1241,7 @@ static void launch_request(Request *request)
     else if (g_str_equal(topic, "apply") || g_str_equal(topic, "office")) topic = args[1];
     else if (g_str_equal(topic, "diagnostics")) topic = args[2];
     else if (g_str_equal(topic, "profile")) {
+        operation->profile_switch = count == 3 && g_str_equal(args[1], "apply");
         if (count == 4 && g_str_equal(args[1], "apply")) topic = args[3];
         if (count == 3 && g_str_equal(args[1], "restore")) topic = args[2];
     }
@@ -1310,12 +1311,9 @@ static void launch_request(Request *request)
     operation->previous_usb_status = app->usb_status_not_before;
     if (request->changes && privileged) {
         gint64 now = g_get_real_time() / G_USEC_PER_SEC;
-        if (g_str_equal(request->argv[2], "usb")) app->usb_status_not_before = now;
-        else {
-            app->status_not_before = now;
-            if (g_str_equal(request->argv[2], "apply") && g_strcmp0(request->argv[3], "usb") == 0)
-                app->usb_status_not_before = now;
-        }
+        if (g_str_equal(args[0], "usb") || (g_str_equal(args[0], "apply") && g_strcmp0(args[1], "usb") == 0))
+            app->usb_status_not_before = now;
+        else app->status_not_before = now;
     }
     if (operation->inspection == PROFILE_INSPECTION) {
         gtk_label_set_text(app->editor_scope, "Loading saved preferences…");
@@ -2881,7 +2879,7 @@ static void show_usb_prompt(UsbDevice *device)
 
 static void maybe_prompt_usb(App *app)
 {
-    if ((!administrator_ready(app) && !app->usb_review_launch) || !app->usb_automatic || app->shutting_down || app->usb_devices == NULL || app->usb_prompt != NULL || !app->local_session_ready ||
+    if ((!administrator_ready(app) && !app->usb_review_launch) || !app->usb_automatic || app->shutting_down || app->usb_devices == NULL || app->usb_prompt != NULL || app->result_window || !app->local_session_ready ||
         !app->usb_cache_valid || app->operation != NULL || app->preview != NULL || app->pending_request != NULL ||
         (app->session != NULL && !app->session->ready) || app->smoke_test) return;
     for (GtkWidget *row = gtk_widget_get_first_child(GTK_WIDGET(app->usb_devices)); row; row = gtk_widget_get_next_sibling(row)) {
@@ -3236,7 +3234,7 @@ static void render_status(App *app, JsonObject *root, JsonObject *usb)
     gboolean first = g_strcmp0(active, "unmanaged") == 0;
     gboolean switching = g_str_equal(state, "switch_incomplete") || (steps && json_object_get_size(steps) > 0);
     app->switch_incomplete = switching && active && !first;
-    gboolean incomplete = FALSE;
+    gboolean incomplete = FALSE, any_pending = FALSE;
     g_autoptr(GString) summary = g_string_new(NULL);
     g_autoptr(GString) mixed = g_string_new(NULL);
     for (gsize i = 0; i < G_N_ELEMENTS(main_checks); i++) {
@@ -3246,7 +3244,8 @@ static void render_status(App *app, JsonObject *root, JsonObject *usb)
         const char *override = string_member(overrides, key, NULL);
         const char *result = string_member(object_member(results, key), "status", "");
         gboolean pending = unfinished_change(result, outcome);
-        incomplete |= pending;
+        any_pending |= pending;
+        incomplete |= pending && !g_str_equal(key, "monitor");
         gtk_widget_set_visible(GTK_WIDGET(app->unfinished_rows[i]), pending);
         const char *assignment = string_member(assignments, key, "unknown");
         g_autofree gchar *current = g_strdup_printf("Assigned to %s", assignment);
@@ -3274,7 +3273,7 @@ static void render_status(App *app, JsonObject *root, JsonObject *usb)
     else if (first) g_string_append(summary, "Choose a profile to configure your protections.");
     if (active != NULL && mixed->len)
         g_string_append_printf(summary, "%sOverrides: %s", summary->len ? "\n" : "", mixed->str);
-    gtk_widget_set_visible(app->unfinished, incomplete);
+    gtk_widget_set_visible(app->unfinished, any_pending);
     gtk_label_set_text(app->overview_title, title);
     gtk_label_set_text(app->overview_summary, summary->str);
     gtk_widget_set_visible(GTK_WIDGET(app->overview_summary), summary->len > 0);
@@ -3290,6 +3289,11 @@ static void render_status(App *app, JsonObject *root, JsonObject *usb)
     } else {
         gtk_label_set_text(app->checked_label, "No recent observation");
     }
+    gint64 system_time;
+    g_autoptr(GDateTime) observed = integer_member(root, "system_checked_at", &system_time) ?
+        g_date_time_new_from_unix_local(system_time) : NULL;
+    g_autofree gchar *stamp = observed ? g_date_time_format(observed, "Last checked %H:%M:%S") : NULL;
+    adw_preferences_group_set_description(app->system_checks, stamp);
     render_usb_status(app, usb);
 }
 
@@ -3330,7 +3334,9 @@ static JsonObject *read_observation_cache(const char *filename, gint64 max_age, 
     if (!integer_member(object, "schema", &schema) || schema != 1 ||
         !integer_member(object, "checked_at", &observed)) return NULL;
     gint64 now = g_get_real_time() / G_USEC_PER_SEC;
-    return observed >= 0 && observed >= not_before && observed <= now && now - observed <= max_age ?
+    /* A targeted write republishes one control. File time gates the write,
+     * while the original observation still governs whole-cache expiry. */
+    return observed >= 0 && info.st_mtime >= not_before && observed <= now && now - observed <= max_age ?
         json_object_ref(object) : NULL;
 }
 
@@ -3866,6 +3872,7 @@ static void build_protections(App *app)
         group_add(group, row);
     }
     group = group_new(page, "System checks", NULL);
+    app->system_checks = ADW_PREFERENCES_GROUP(group);
     static const char *const checks[][2] = {
         {"secure_boot", "Secure Boot"}, {"disk_encryption", "Storage encryption"},
         {"thunderbolt", "Thunderbolt and USB4"}, {"containers", "Docker ports"}, {"forwarding", "Network forwarding"}
@@ -4906,7 +4913,10 @@ static gboolean show_connections(App *app, JsonObject *root)
         gtk_string_list_append(names, "Previous connection unavailable");
     }
     gtk_drop_down_set_model(app->privacy_connection, G_LIST_MODEL(names));
-    if (selected_index != GTK_INVALID_LIST_POSITION) gtk_drop_down_set_selected(app->privacy_connection, selected_index);
+    if (reviewing && mismatch == GTK_INVALID_LIST_POSITION && pending == GTK_INVALID_LIST_POSITION &&
+        (notice == PRIVACY_SHARED || (unknown == GTK_INVALID_LIST_POSITION && notice == PRIVACY_NO_NOTICE)))
+        gtk_drop_down_set_selected(app->privacy_connection, GTK_INVALID_LIST_POSITION);
+    else if (selected_index != GTK_INVALID_LIST_POSITION) gtk_drop_down_set_selected(app->privacy_connection, selected_index);
     g_object_unref(names);
     app->connections_loaded = !more;
     app->privacy_syncing = FALSE;
@@ -5550,8 +5560,7 @@ static void navigation_selected(GtkListBox *list, GtkListBoxRow *row, gpointer d
     const char *page = g_object_get_data(G_OBJECT(row), "page-name");
     /* Focusing the current row when opening the drawer can reselect it. */
     gboolean changed = g_strcmp0(gtk_stack_get_visible_child_name(app->pages), page) != 0;
-    if (changed && g_strcmp0(gtk_stack_get_visible_child_name(app->pages), "protections") == 0 &&
-        gtk_widget_get_visible(app->profile_editor)) {
+    if (changed && !g_str_equal(page, "protections") && gtk_widget_get_visible(app->profile_editor)) {
         if (confirm_leave(app, page)) {
             select_page(app, "protections");
             return;

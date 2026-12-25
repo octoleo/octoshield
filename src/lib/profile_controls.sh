@@ -283,7 +283,7 @@ profile_controls::conflict() {
     snapshot=$(profile_controls::snapshot "$control") || return 1
     if [[ $control == monitor && -n ${2-} ]]; then
         [[ "$saved $snapshot" == "$2" ]] && return 0
-        core::die 'Monitoring or its recovery record changed during review. Inspect Monitoring and try again.'
+        core::die 'Monitoring or its recovery record changed during review. Check the collector in Settings.'
         return 1
     fi
     expected=$(jq -r .expected <<<"$saved") || return 1
@@ -302,7 +302,7 @@ profile_controls::conflict() {
             return 1
         fi
         if [[ $control == monitor ]]; then
-            core::die 'The collector changed outside OctoShield. Review the service in Monitoring before applying the profile.'
+            core::die 'Monitoring changed outside OctoShield. Check octoshield monitor status.'
             return 1
         fi
         core::die "$control changed outside OctoShield, or a previous operation was interrupted. Review the current policy and saved baseline before continuing; no external changes were overwritten."
@@ -438,7 +438,7 @@ profile_controls::preflight() {
             if jq -e .enabled <<<"$config" >/dev/null; then core::log 'Enable system monitoring.'; else core::log 'Disable system monitoring.'; fi
             value=$(systemctl show --property=LoadState --value octoshield-monitor.service) || return 1
             [[ $value == loaded ]] || {
-                core::die 'The monitor service is missing or masked. Inspect the service in Monitoring before retrying.'
+                core::die 'The collector is missing or masked. Check octoshield monitor status.'
                 return 1
             }
             ;;
@@ -916,7 +916,7 @@ profile_controls::verify() {
         if [[ $control != network && $(profile_controls::_hash <<<"$current") != "$expected" ]]; then
             state=partial
             if [[ $control == monitor ]]; then
-                summary='The collector changed outside OctoShield. Use Enable or Disable in Monitoring to review the service.'
+                summary='Monitoring changed outside OctoShield. Review the collector in Settings.'
             else summary='Native policy differs from the last applied profile; review external changes.'; fi
         elif [[ $(jq -r .desired <<<"$saved") != "$desired" ]]; then
             state=partial

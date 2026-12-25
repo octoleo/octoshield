@@ -360,7 +360,7 @@ connections::verify_runtime() {
     if ((pending)); then
         status::result partial 'Check active local discovery or reconnect to use saved settings.'
     elif ((unknown)); then
-        status::result unknown 'Saved privacy policy matches; some active settings could not be verified. Open Connections for details.'
+        status::result unknown 'Saved settings match. Open Network privacy to check unverified active settings.'
     elif ((checked)); then
         status::result active 'Saved privacy policy, active connections and resolver discovery settings match.'
     else status::result active 'Saved privacy policy matches. No active Wi-Fi or Ethernet connection currently needs verification.'; fi
@@ -618,7 +618,7 @@ connections::_activate() {
         return 1
     fi
     core::record "CONNECTION $verb $uuid" || return 1
-    core::log 'The selected connection is active. Refresh Connections to review its effective settings.'
+    core::log 'The connection is active. Check Network privacy for effective settings.'
 }
 
 connections::dispatch() {

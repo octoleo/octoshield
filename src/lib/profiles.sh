@@ -386,7 +386,7 @@ profiles::apply() {
         # Only a direct collector decision may replace a changed service state.
         # Bind it to both the live unit and the original recovery record.
         saved=$(profile_controls::_read monitor) || {
-            core::die 'Cannot read the saved monitoring baseline. Inspect Monitoring before retrying.'
+            core::die 'Cannot read the monitoring baseline. Check the collector in Settings.'
             return 1
         }
         snapshots[monitor]=$(profile_controls::snapshot monitor) || return 1

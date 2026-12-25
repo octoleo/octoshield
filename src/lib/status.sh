@@ -743,7 +743,7 @@ status::collect() {
     elif declare -F repair::status >/dev/null && repairs=$(repair::status 2>/dev/null); then
         repairs=$(jq -cse 'select(length == 1) | .[0] | {state,summary}' <<<"$repairs" 2>/dev/null) || repairs=
     else repairs=; fi
-    status::valid_result <<<"$repairs" || repairs=$(status::result unknown 'System repair status could not be verified. Run Repair system to inspect known retired settings.')
+    status::valid_result <<<"$repairs" || repairs=$(status::result unknown 'Retired settings could not be verified. Run octoshield repair to review them.')
     network=$(status::network_snapshot) || return 1
     checked=$(date +%s) || return 1
     if [[ $system_time == 0 ]]; then system_time=$now; fi
