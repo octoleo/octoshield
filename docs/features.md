@@ -10,7 +10,7 @@ Open the affected row for a specific change or inspection. **Sharing services** 
 
 ## Firewall
 
-**Allow service** offers HTTP and HTTPS as one permission, SSH or custom ports. Select a network or custom scope and a duration, then choose **Allow access**. Starting the service is a separate decision. The equivalent terminal menu is `octoshield access`.
+**Add firewall rule…** offers HTTP and HTTPS as one permission, SSH or custom ports. Select the scope and duration, then choose **Review rule…** and confirm with **Apply change**. Starting the service is a separate decision. The equivalent terminal menu is `octoshield access`.
 
 **Edit** updates one permission and preserves the deadline unless you replace it. **Stop sharing** withdraws that permission’s verified rules. A saved permission may be inactive. If closure is unconfirmed, inspect the rules and test a fresh connection. Existing sessions may continue. See [firewall recovery](recovery.md#recover-a-failed-firewall-change).
 

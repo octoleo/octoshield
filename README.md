@@ -143,7 +143,7 @@ The terminal accepts `network.autoconnect`, `network.discovery` and `monitor.ena
 
 ## Guided access and actionable findings
 
-Open **Firewall → Allow service**, choose **Web server · HTTP + HTTPS**, then select the network and duration. **Allow access** reviews TCP ports 80 and 443 as one permission for the selected firewall profile. Other choices include incoming SSH and custom ports. The equivalent terminal workflow is `octoshield access`.
+Open **Firewall → Add firewall rule…**, choose **Web server · HTTP + HTTPS**, then select the network and duration. Select **Review rule…** to check TCP ports 80 and 443 together. Choose **Apply change** to confirm. Other choices include incoming SSH and custom ports. The equivalent terminal workflow is `octoshield access`.
 
 Use **Edit** to change one permission or **Stop sharing** to withdraw its verified rules. Edits preserve the deadline unless you change it. Saved but inactive permissions grant no access. When closure is uncertain, inspect the firewall and test a new connection. Established sessions may continue.
 
@@ -159,7 +159,7 @@ Use Ubuntu’s network settings to join, rename, reconnect or remove a network. 
 
 Apply the profile setting or keep a supported current value as an exception for that network. In `connections save`, use `restore` or `accept` respectively. The `keep` argument leaves the field untouched. See [reviewing external changes](docs/recovery.md#network-profiles).
 
-Saving never interrupts the link. Automatic connection needs no reconnect. A pending address change takes effect after reconnection. Local discovery can remain unverified if the resolver cannot report its state.
+Saving never interrupts the link. Automatic connection needs no reconnect. A pending address change takes effect after reconnection. Network privacy checks the active connection and its resolver separately. If verification fails, the page shows which check failed.
 
 **Dashboard → Sharing services** shows expected and observed service states. After resolving a difference, choose **Recheck this service**. The terminal equivalent is `sudo octoshield diagnostics show services`.
 

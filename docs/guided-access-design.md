@@ -28,7 +28,7 @@ A stable private Wi-Fi address applies while connected. Scan randomization is se
 
 ## Firewall failure and recovery
 
-**Firewall → Allow service** reviews the target, ports and lifetime. Edits keep the deadline by default (`access update` accepts `keep`). Routine changes affect one group and verify both address families and remaining rules. **Stop sharing** works independently of pending drafts or a stopped observer. First adoption, profile switching and restoration can require a wider reviewed change.
+**Firewall → Add firewall rule…** opens the editor. **Review rule…** shows the target, ports and lifetime before confirmation. Edits keep the deadline by default (`access update` accepts `keep`). Routine changes affect one group and verify both address families and remaining rules. **Stop sharing** works independently of pending drafts or a stopped observer. First adoption, profile switching and restoration can require a wider reviewed change.
 
 **Firewall recovery** offers actions supported by current evidence. It keeps failed results separate from current observations and preserves the pending form. If first adoption fails, OctoShield attempts to withdraw the verified grant before asking to restore the original firewall. Failed verification leaves closure unconfirmed. When forwarding is off, UFW can report `disabled (routed)`. Verification checks configured defaults and both IPv4 and IPv6 input paths.
 

@@ -4234,8 +4234,10 @@ static void focus_reviewed_row(App *app)
             first : GTK_WIDGET(app->usb_action);
     } else if (g_str_equal(topic, "firewall") && g_strcmp0(page, "office") == 0) {
         if (app->alert_targets) target = affected_permissions(app);
-        else if (app->access_ready) target = gtk_widget_get_first_child(GTK_WIDGET(app->access_rules));
-        else if (app->access_can_reconcile) target = GTK_WIDGET(app->access_reconcile);
+        else if (app->access_ready) {
+            GtkWidget *first = gtk_widget_get_first_child(GTK_WIDGET(app->access_rules));
+            target = first && g_object_get_data(G_OBJECT(first), "access-rule") ? first : GTK_WIDGET(app->access_toggle);
+        } else if (app->access_can_reconcile) target = GTK_WIDGET(app->access_reconcile);
         else if (gtk_widget_get_visible(GTK_WIDGET(app->access_last_change))) target = GTK_WIDGET(app->access_last_change);
         if (target == NULL) target = GTK_WIDGET(app->access_profile);
     } else if (g_str_equal(topic, "network") && g_strcmp0(page, "privacy") == 0) {
@@ -4375,10 +4377,10 @@ static void access_cancel_edit(GtkButton *button, gpointer data)
     gtk_editable_set_text(app->access_source, "");
     gtk_editable_set_text(app->access_interface, "");
     gtk_label_set_text(app->access_editing, "");
-    gtk_button_set_label(GTK_BUTTON(app->access_toggle), "Allow service");
+    gtk_button_set_label(GTK_BUTTON(app->access_toggle), "Add firewall rule…");
     gtk_toggle_button_set_active(app->access_toggle, FALSE);
     gtk_widget_set_visible(GTK_WIDGET(app->access_editing), FALSE);
-    gtk_button_set_label(app->access_submit, "Allow access…");
+    gtk_button_set_label(app->access_submit, "Review rule…");
 }
 
 static GStrv access_arguments(App *app, GError **error)
@@ -4693,6 +4695,8 @@ static gboolean show_access(App *app, JsonObject *root)
     if (gtk_widget_get_first_child(GTK_WIDGET(app->access_rules)) == NULL) {
         GtkWidget *empty = adw_action_row_new();
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(empty), "No verified active permissions for this profile.");
+        if (app->access_ready)
+            adw_action_row_set_subtitle(ADW_ACTION_ROW(empty), "Choose Add firewall rule to allow a service or custom ports.");
         gtk_list_box_append(app->access_rules, empty);
     }
     gtk_widget_set_visible(app->access_pending, gtk_widget_get_first_child(GTK_WIDGET(app->access_saved)) != NULL);
@@ -4827,20 +4831,21 @@ static void privacy_selected(GObject *object, GParamSpec *property, gpointer dat
     }
     gtk_widget_set_visible(GTK_WIDGET(app->privacy_findings), visible && !editing);
     const char *state = string_member(runtime, "state", "");
+    const char *detail = string_member(runtime, "summary", "");
     const char *summary = stale ? "Connection changed. Cancel your edit and review the new settings." :
         !item ? "Choose a saved connection." :
         g_str_equal(state, "verified") ? "Active settings verified." :
         g_str_equal(state, "inactive") ? "Saved · Not connected" :
         g_str_equal(state, "pending") ? (boolean_member(runtime, "reconnect") ?
             "Takes effect next time you connect." : "Local discovery differs in Ubuntu. Check the active resolver.") :
-        "Couldn’t verify local discovery.";
+        *detail ? detail : "Couldn’t verify active settings.";
     g_autofree gchar *message = g_strdup_printf("%s%s", summary,
         *app->privacy_next_cursor ? "\nMore saved connections are available." :
         app->connections_incomplete ? "\nSome connections could not be inspected. Refresh to retry." : "");
     g_autofree gchar *safe_message = octoshield_text_sanitize(message, -1);
     gtk_label_set_text(app->privacy_summary, safe_message);
     privacy_actions(app, administrator_ready(app) && app->operation == NULL);
-    GString *sources = g_string_new(string_member(runtime, "summary", ""));
+    GString *sources = g_string_new(g_str_equal(summary, detail) ? "" : detail);
     if (sources->len) g_string_append_c(sources, '\n');
     g_string_append(sources, "Configuration sources");
     JsonArray *files = array_member(item, "source_files");
@@ -5352,7 +5357,7 @@ static void build_office(App *app)
 {
     GtkWidget *page = page_new(app, "office", "Firewall");
     GtkWidget *group = group_new(page, "Incoming access", NULL);
-    app->access_toggle = GTK_TOGGLE_BUTTON(gtk_toggle_button_new_with_label("Allow service"));
+    app->access_toggle = GTK_TOGGLE_BUTTON(gtk_toggle_button_new_with_label("Add firewall rule…"));
     gtk_widget_add_css_class(GTK_WIDGET(app->access_toggle), "suggested-action");
     adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), GTK_WIDGET(app->access_toggle));
     g_ptr_array_add(app->operation_widgets, app->access_toggle);
@@ -5425,7 +5430,7 @@ static void build_office(App *app)
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(buttons, GTK_ALIGN_END);
     gtk_box_append(GTK_BOX(buttons), managed_button(app, "Cancel", G_CALLBACK(access_cancel_edit)));
-    app->access_submit = GTK_BUTTON(managed_button(app, "Allow access…", G_CALLBACK(access_allow_clicked)));
+    app->access_submit = GTK_BUTTON(managed_button(app, "Review rule…", G_CALLBACK(access_allow_clicked)));
     gtk_widget_add_css_class(GTK_WIDGET(app->access_submit), "suggested-action");
     gtk_box_append(GTK_BOX(buttons), GTK_WIDGET(app->access_submit));
     gtk_box_append(GTK_BOX(form), buttons);
@@ -6010,15 +6015,15 @@ static void activate(GApplication *application, gpointer data)
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(viewport), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_widget_set_vexpand(viewport, TRUE);
     GtkWidget *locked = gtk_box_new(GTK_ORIENTATION_VERTICAL, 16);
-    gtk_widget_set_halign(locked, GTK_ALIGN_CENTER);
     gtk_widget_set_valign(locked, GTK_ALIGN_CENTER);
-    gtk_widget_set_margin_start(locked, 24);
-    gtk_widget_set_margin_end(locked, 24);
     gtk_box_append(GTK_BOX(locked), ui_backdrop(brand_widget(app, 166), TRUE));
     GtkWidget *heading = text_label("OctoShield is locked", "title-1");
     gtk_widget_set_halign(heading, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(locked), heading);
     app->access_status = GTK_LABEL(text_label("Unlock to manage protection.", NULL));
+    gtk_widget_set_halign(GTK_WIDGET(app->access_status), GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_start(GTK_WIDGET(app->access_status), 24);
+    gtk_widget_set_margin_end(GTK_WIDGET(app->access_status), 24);
     gtk_label_set_max_width_chars(app->access_status, 50);
     gtk_label_set_justify(app->access_status, GTK_JUSTIFY_CENTER);
     gtk_label_set_xalign(app->access_status, .5);
