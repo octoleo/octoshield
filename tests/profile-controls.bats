@@ -1030,3 +1030,26 @@ RULES
     [ "$(cat "$UNITS")" = "$current" ]
     profile_controls::_read services >/dev/null
 }
+
+@test 'Office enables only the chosen service group in the effective profile' {
+    bats_require_minimum_version 1.5.0
+    controls::local_console() { :; }
+    printf '{"ssh.service":{"enabled":"masked","active":"inactive"},"cups.service":{"enabled":"masked","active":"inactive"},"cups.socket":{"enabled":"masked","active":"inactive"}}' >"$UNITS"
+    profiles::apply conference services
+    : >"$CALLS"
+    office::service cups.service
+    profiles::state | jq -e '.profiles.conference.services.printing=="enabled" and .profiles.office.services.printing=="baseline"'
+    profile_controls::verify services | jq -e '.state=="active"'
+    run ! grep -E '^systemctl (mask|unmask|enable|disable).*ssh.service' "$CALLS"
+    : >"$CALLS"
+    profiles::apply conference services
+    run ! grep -E '^systemctl (mask|unmask|enable|disable|start|stop)' "$CALLS"
+}
+
+@test 'switching to equivalent verified firewall settings leaves UFW untouched' {
+    profile_controls::apply firewall conference
+    : >"$CALLS"
+    profile_controls::apply firewall public
+    run grep -E '^ufw (reload|default|--force|logging|allow)' "$CALLS"
+    [ "$status" -eq 1 ]
+}

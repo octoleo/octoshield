@@ -588,9 +588,9 @@ status::profile_snapshot() {
           then .value="unverified" else . end) |
         .state = (if .available!=true then "unknown"
           elif (.switch|length)>0 then "switch_incomplete"
-          elif any(.results[]; .status|IN("failed","pending","applying")) then "changes_incomplete"
+          elif any(.results|del(.monitor)[]; .status|IN("failed","pending","applying")) then "changes_incomplete"
           elif .global=="unmanaged" then "unmanaged"
-          elif all("firewall","usb","network","services","monitor"; . as $key |
+          elif all("firewall","usb","network","services"; . as $key |
             $p.assignments[$key] as $id |
             $id!=null and ($id==$p.global or $id==$p.overrides[$key]) and
             $p.results[$key].status==(if $id=="unmanaged" then "unmanaged" else "applied" end))

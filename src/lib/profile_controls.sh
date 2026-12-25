@@ -384,20 +384,32 @@ profile_controls::_firewall_replacement() {
     printf '%s\n' "$preview" >&2
 }
 
+# Equivalent profiles can share verified host policy. A timed grant still
+# belongs to its original profile and activation.
+profile_controls::_same_firewall() {
+    local saved
+    saved=$(profile_controls::_read firewall 2>/dev/null) || return 1
+    jq -e --argjson target "$1" '.policy==$target and all(.policy.rules[]; .expires_at==0)' <<<"$saved" >/dev/null &&
+        profile_controls::_firewall_verified "$1" >/dev/null 2>&1
+}
+
 profile_controls::preflight() {
     local control=$1 profile=$2 config=${3-} command value
     [[ -n $config ]] || config=$(profiles::get "$profile" "$control") || return 1
     case "$control" in
         firewall)
             if ! command -v ufw >/dev/null 2>&1 || ! command -v iptables-save >/dev/null 2>&1 || ! command -v ip6tables-save >/dev/null 2>&1; then
-                core::confirm "Prepare firewall profiles by installing the missing UFW package? Policy changes require the next separate confirmation." || return 3
-                CORE_PARTIAL=true
-                core::install_packages ufw || return 1
-                core::log 'UFW was installed. Cancelling the profile switch leaves UFW installed.'
+                core::die 'Install UFW and its packet filter tools before switching firewall profiles.'
+                return 1
             fi
             for command in ufw iptables ip6tables iptables-save ip6tables-save; do command -v "$command" >/dev/null 2>&1 || return 1; done
             [[ -f $PROFILE_ETC/default/ufw && -d $PROFILE_ETC/ufw ]] || return 1
             profile_controls::_standard_ufw_hooks || return 1
+            if profile_controls::_same_firewall "$config"; then
+                core::log 'Existing firewall permissions verified. No replacement needed.'
+                profile_controls::conflict firewall
+                return
+            fi
             profile_controls::_firewall_replacement review || return 1
             profile_controls::_expiry_ready "$config" || return 1
             core::log 'Multicast discovery (mDNS/SSDP) requires explicit firewall exceptions in every profile; essential DHCP, ICMP and established connections remain available.'
@@ -415,11 +427,11 @@ profile_controls::preflight() {
             ;;
         services)
             core::log 'Disabled services stop and are masked. SSH or remote desktop sessions may disconnect. Keep a wired or built-in keyboard available before disabling Bluetooth.'
-            jq -r 'to_entries[] | "  " + ({"ssh":"SSH","remote_desktop":"System remote desktop","samba":"File sharing",
-                "discovery":"Local discovery","printing":"Printing","bluetooth":"Bluetooth"}[.key]) + " " +
-                (if .value=="baseline" then "restore original Ubuntu state" else .value end)' <<<"$config" >&2 || return 1
             value=$(profile_controls::_services_snapshot services) || return 1
-            value=$(profile_controls::_service_checks "$value" "$config" '{}') || return 1
+            local baseline
+            baseline=$(profile_controls::_read services 2>/dev/null) || baseline=$(jq -c '{before:.}' <<<"$value") || return 1
+            value=$(profile_controls::_service_checks "$value" "$config" "$baseline") || return 1
+            jq -r '[.[]|select(.verified|not)] | unique_by(.group)[] | "  " + (.group | gsub("_"; " ") | (.[0:1]|ascii_upcase) + .[1:]) + " " + .policy' <<<"$value" >&2 || return 1
             profile_controls::_required_services "$value" || return 1
             ;;
         monitor)
@@ -582,16 +594,21 @@ profile_controls::_required_services() {
     }
 }
 profile_controls::_services_apply() {
-    local profile=$1 config baseline snapshot checks plan unit policy primary enabled active
+    local profile=$1 config baseline snapshot checks
     config=$(profiles::get "$profile" services) || return 1
     baseline=$(profile_controls::_read services) || return 1
     snapshot=$(profile_controls::_services_snapshot services) || return 1
     checks=$(profile_controls::_service_checks "$snapshot" "$config" "$baseline") || return 1
     profile_controls::_required_services "$checks" || return 1
-    plan=$(jq -r '.[]|select(.actual)|[.unit,.policy,.primary,.original.enabled,.original.active]|@tsv' <<<"$checks") || return 1
+    profile_controls::_write_services "$checks"
+}
+profile_controls::_write_services() {
+    local plan unit policy primary enabled active
+    plan=$(jq -r '.[]|select(.actual and (.verified|not))|[.unit,.policy,.primary,.original.enabled,.original.active]|@tsv' <<<"$1") || return 1
     [[ -n $plan ]] || return 0
     # Socket/path dependencies must be unmasked before any primary is started.
     while IFS=$'\t' read -r unit policy _; do
+        core::backup "/etc/systemd/system/$unit" || return 1
         [[ $policy == disabled ]] || systemctl unmask "$unit" || return 1
     done <<<"$plan"
     while IFS=$'\t' read -r unit policy primary enabled active; do
@@ -607,7 +624,11 @@ profile_controls::apply() {
     local control=$1 profile=$2 success=0 value current
     if [[ $control == network ]]; then value=$(profiles::get "$profile" network) || return 1; fi
     profile_controls::conflict "$control" "${3-}" "${value-}" || return 1
-    [[ $control != firewall ]] || profile_controls::_firewall_replacement || return 1
+    if [[ $control == firewall ]]; then
+        value=$(profiles::get "$profile" firewall) || return 1
+        profile_controls::_same_firewall "$value" && return 0
+        profile_controls::_firewall_replacement || return 1
+    fi
     profile_controls::_capture "$control" || return 1
     case "$control" in
         firewall) profile_controls::_firewall_apply "$profile" && success=1 ;;
