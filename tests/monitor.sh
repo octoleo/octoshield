@@ -45,8 +45,8 @@ AUDIT
 notify::message() { printf '%s\n' "$1"; }
 [[ -z $(notify::changes 'v1 1-2-3 1 0 0' 'v1 1-2-3 1 0 0') ]]
 [[ -z $(notify::changes 'v1 1-2-3 1 0 0' 'v1 2-3-4 0 0 0') ]]
-[[ $(notify::changes 'v1 1-2-3 0 1 0' 'v1 2-3-4 0 1 0') == 'USB device blocked' ]]
-[[ $(notify::changes 'v1 1-2-3 0 0 0' 'v1 1-2-3 1 1 1') == $'Repeated firewall blocks\nUSB device blocked\nRepeated authentication failures' ]]
+[[ $(notify::changes 'v1 1-2-3 0 1 0' 'v1 2-3-4 0 1 0') == '' ]]
+[[ $(notify::changes 'v1 1-2-3 0 0 0' 'v1 1-2-3 1 1 1') == $'Repeated firewall blocks\nRepeated authentication failures' ]]
 
 # End-to-end C stream -> bounded state. EOF intentionally exits nonzero.
 mkdir "$temp/state"

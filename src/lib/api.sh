@@ -289,14 +289,20 @@ api::change() {
     core::begin "$label" || return 1
     if [[ $frontend == gui ]]; then API_CHANGE_STARTED=true; fi
     api::dispatch "$@" || result=$?
-    # Refresh under the same writer lock. GUI device actions need only the fast cache.
-    if declare -F status::refresh >/dev/null; then
-        if [[ $frontend == cli || $1 != usb ]]; then
-            core::refresh_status full >/dev/null 2>&1 || core::log 'Live status refresh failed; the background collector will retry.'
+    # Publish only the changed protection under the writer lock.
+    if ((result != 3)) && declare -F status::refresh >/dev/null; then
+        local scope=full
+        case "$1:${2-}" in
+            usb:* | apply:usb) scope=usb ;;
+            access:* | office:firewall | apply:firewall) scope=firewall ;;
+            connections:* | office:network | apply:network) scope=network ;;
+            office:service | apply:services) scope=services ;;
+            monitor:* | apply:monitor) scope=monitor ;;
+        esac
+        if [[ $1 == profile && ($2 == apply || $2 == restore) ]]; then
+            core::refresh_status usb >/dev/null 2>&1 || core::log 'USB inspection unavailable.'
         fi
-        if [[ $frontend == gui && ($1 == usb || $1 == profile || ($1 == apply && $2 == usb)) ]] && declare -F status::refresh_usb >/dev/null; then
-            core::refresh_status usb >/dev/null 2>&1 || core::log 'USB status refresh failed; the background collector will retry.'
-        fi
+        core::refresh_status "$scope" >/dev/null 2>&1 || core::log 'Status refresh failed. The background observer will retry.'
     fi
     core::finish_change "$result"
 }

@@ -257,7 +257,7 @@ core::timeout() {
 core::refresh_status() {
     local deadline grace
     case "${1-}" in
-        full) deadline=60s grace=3s ;;
+        full | firewall | network | services | monitor) deadline=60s grace=3s ;;
         usb) deadline=8s grace=1s ;;
         *) return 2 ;;
     esac

@@ -7,41 +7,19 @@ notify::message() {
         --expire-time=15000 "OctoShield: $1" "$2"
 }
 
-notify::snapshot() {
-    local file=/run/octoshield/events metadata modified now state
-    [[ -f $file && ! -L $file && ! -L /run/octoshield ]] || return 1
-    metadata=$(stat -c '%u:%a' /run/octoshield) || return 1
-    [[ $metadata == 0:755 ]] || return 1
-    metadata=$(stat -c '%u:%a:%s:%Y' "$file") || return 1
-    [[ $metadata =~ ^0:644:([0-9]{1,3}):([0-9]+)$ ]] || return 1
-    ((BASH_REMATCH[1] <= 255)) || return 1
-    modified=${BASH_REMATCH[2]}
-    now=$(date +%s) || return 1
-    # Modest wall-clock adjustments are allowed; a stopped service goes stale.
-    ((now - modified <= 45 && modified - now <= 45)) || return 1
-    IFS= read -r state <"$file" || return 1
-    [[ $state =~ ^v1\ [0-9]+-[0-9]+-[0-9]+\ [0-9]{1,20}\ [0-9]{1,20}\ [0-9]{1,20}$ ]] || return 1
-    printf '%s\n' "$state"
-}
-
 notify::changes() {
-    local previous=$1 current=$2 _version old_instance new_instance old_fw old_usb old_auth fw usb auth
-    read -r _version old_instance old_fw old_usb old_auth <<<"$previous"
-    read -r _version new_instance fw usb auth <<<"$current"
+    local previous=$1 current=$2 _version old_instance new_instance old_fw _usb old_auth fw auth
+    read -r _version old_instance old_fw _usb old_auth <<<"$previous"
+    read -r _version new_instance fw _usb auth <<<"$current"
     # A restarted collector has new counters. Its first alert may arrive before
     # our next poll; compare against zero instead of dropping that alert.
     if [[ $old_instance != "$new_instance" ]]; then
         old_fw=0
-        old_usb=0
         old_auth=0
     fi
     if [[ $fw != "$old_fw" ]]; then
         notify::message 'Repeated firewall blocks' \
             'At least 5 firewall block log events occurred within 60 seconds. This is not proof of compromise. Review your network; disconnect Wi-Fi or Ethernet if concerned.' || :
-    fi
-    if [[ $usb != "$old_usb" ]]; then
-        notify::message 'USB device blocked' \
-            'USBGuard blocked or rejected a device. Leave unfamiliar devices blocked. Run octoshield usb list to inspect and octoshield usb allow for administrator-authenticated approval.' || :
     fi
     if [[ $auth != "$old_auth" ]]; then
         notify::message 'Repeated authentication failures' \
@@ -161,6 +139,10 @@ notify::poll_status() {
     local status_current
     if status_current=$(status::read 2>/dev/null); then
         if status::unlocked; then
+            local fast
+            if fast=$(status::read_usb 2>/dev/null); then
+                status_current=$(jq -c --argjson fast "$fast" '.usb=$fast.usb' <<<"$status_current") || return 1
+            fi
             if ((status_unavailable)); then
                 notify::message 'Live status resumed' 'OctoShield can verify protection status again.' || :
             fi
@@ -184,16 +166,15 @@ notify::run() {
     }
     local previous='' current='' unavailable=0 status_previous='' status_unavailable=0
     while :; do
-        if current=$(notify::snapshot 2>/dev/null); then
-            if ((unavailable == 1)); then notify::message 'Monitoring resumed' 'The security event monitor is reporting again.' || :; fi
+        if current=$(status::_heartbeat counters 2>/dev/null) && [[ $current == "v1 "* ]]; then
             if [[ -n $previous ]]; then notify::changes "$previous" "$current"; fi
             previous=$current
             unavailable=0
         elif ((unavailable == 0)); then
-            if status::read 2>/dev/null | jq -e '.controls.monitor.disabled_by_profile==true' >/dev/null; then
+            if status::read 2>/dev/null | jq -e '.controls.monitor | .disabled_by_profile==true or (.state=="inactive" and .profile=="unmanaged")' >/dev/null; then
                 unavailable=2
             else
-                notify::open_message 'Monitoring unavailable' 'OctoShield cannot confirm event collection. Check the collector in Monitoring.' monitor &
+                notify::open_message 'Monitoring unavailable' 'OctoShield cannot confirm event collection. Check activity alerts in Settings.' monitor &
                 unavailable=1
             fi
         fi

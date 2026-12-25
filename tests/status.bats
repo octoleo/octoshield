@@ -169,13 +169,13 @@ fixture() {
     [[ $output != *not-for-publication* ]]
 }
 
-@test 'failed and pending profile transitions never report green controls' {
+@test 'unfinished operations are separate from live protection evidence' {
     profiles::public_status() {
         printf '%s\n' '{"global":"conference","active":{},"overrides":{},"catalog":[],"results":{"firewall":{"status":"failed","message":"details"},"usb":{"status":"pending","message":"details"}}}'
     }
     run status::collect
     [ "$status" -eq 0 ]
-    jq -e '.profiles.state=="changes_incomplete" and .profiles.active!="conference" and .controls.firewall.state == "partial" and .controls.usb.state == "partial" and (.controls.firewall.summary | contains("failed"))' <<<"$output"
+    jq -e '.profiles.state=="changes_incomplete" and .profiles.active!="conference" and .controls.firewall.state == "active" and .controls.usb.state == "active" and .profiles.results.firewall.status=="failed"' <<<"$output"
 }
 @test 'CLI and sanitized cache distinguish failed, unverified and skipped switch work from overrides' {
     profiles::public_status() {
@@ -186,7 +186,7 @@ fixture() {
     run status::read
     [ "$status" -eq 0 ]
     jq -e '.profiles.state=="switch_incomplete" and .profiles.active!="conference" and .profiles.switch == {firewall:"verified",usb:"failed",network:"unverified",services:"skipped"} and
-        .controls.firewall.state=="active" and .controls.usb.state=="partial" and .controls.network.state=="partial" and .controls.services.state=="partial"' <<<"$output"
+        .controls.firewall.state=="active" and .controls.usb.state=="active" and .controls.network.state=="active" and .controls.services.state=="active"' <<<"$output"
     source "$BATS_TEST_DIRNAME/../src/lib/cli.sh"
     run cli::main status
     [ "$status" -eq 0 ]
@@ -685,4 +685,26 @@ usb_fixture() {
     jq -e --arg key "${token%% *}" --arg other "$(status::_digest r2-3-4)" --argjson old "$before" '
       (.shares|length)==3 and .shares[$key]!=$old.shares[$key] and .shares[$other]==.shares[$key] and
       (.shares|del(.[$key],.[$other]))==($old.shares|del(.[$key],.[$other]))' <<<"$after"
+}
+
+@test 'one scoped edit and a background cycle reuse fresh inventory without retiming unrelated evidence' {
+    local calls="$BATS_TEST_TMPDIR/inspections" old current
+    status::collect_usb >"$STATUS_DIRECTORY/usb.json"
+    fixture
+    old=$(date -d '10 seconds ago' +%s)
+    jq --argjson old "$old" '.checked_at=$old|.system_checked_at=$old' "$STATUS_DIRECTORY/status.json" >"$STATUS_DIRECTORY/temp"
+    mv "$STATUS_DIRECTORY/temp" "$STATUS_DIRECTORY/status.json"
+    status::control() { echo "$1" >>"$calls"; status::result active "Verified $1"; }
+    usb::profile_snapshot() { echo usb >>"$calls"; printf '%s\n' "$USB_SNAPSHOT"; }
+    status::disk_encryption() { echo disk >>"$calls"; status::result unknown 'Test'; }
+    repair::status() { echo repair >>"$calls"; status::result unknown 'Test'; }
+    current=$(status::collect network)
+    [ "$(cat "$calls")" = network ]
+    jq -e --argjson old "$old" '.checked_at==$old and .controls.network.summary=="Verified network"' <<<"$current"
+    : >"$calls"
+    current=$(status::collect cycle)
+    grep -qx firewall "$calls"
+    run grep -Ex 'usb|disk|repair' "$calls"
+    [ "$status" -eq 1 ]
+    jq -e --argjson old "$old" '.system_checked_at==$old and .usb.checked_at>=$old' <<<"$current"
 }

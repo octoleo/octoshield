@@ -224,3 +224,10 @@ notify_fixture::recover() {
     notify_fixture::status_changes "$failed" "$failed"
     [ "$(cat "$NOTIFY_LOG")" = monitor ]
 }
+
+@test 'USB counts never duplicate an approval prompt or its fallback' {
+    notify::changes 'v1 1-2-3 1 0 0' 'v1 1-2-3 1 1 0'
+    [ ! -e "$NOTIFY_LOG" ]
+    notify_fixture::status_changes '' "$CURRENT"
+    [ "$(cat "$NOTIFY_LOG")" = 'USB approval required' ]
+}
