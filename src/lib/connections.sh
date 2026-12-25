@@ -124,7 +124,7 @@ connections::_applied() {
     jq -cn --arg llmnr "$1" --arg mdns "$2" --arg mac "$3" --arg state "$4" --arg summary "$5" --argjson reconnect "${6:-false}" '{state:$state,summary:$summary,llmnr:$llmnr,mdns:$mdns,mac:$mac,reconnect:$reconnect}'
 }
 connections::_runtime() {
-    local uuid=$1 interface=$2 expected=$3 device applied modes llmnr mdns mac desired_mac desired_llmnr desired_mdns index property observed desired
+    local uuid=$1 interface=$2 expected=$3 device applied modes llmnr mdns mac desired_mac desired_llmnr desired_mdns index link property observed desired
     if [[ -z $interface ]]; then
         jq -cn '{state:"inactive",summary:"Saved settings will be used on the next connection."}'
         return
@@ -160,22 +160,26 @@ connections::_runtime() {
         connections::_applied "$llmnr" "$mdns" "$mac" pending 'The saved Wi-Fi address policy differs from the active connection. Reconnect to activate it.' true
         return
     fi
-    if [[ ! $desired_llmnr =~ ^[012]$ || ! $desired_mdns =~ ^[012]$ || -z $mdns || -z $llmnr || (-n $desired_mac && -z $mac) ]]; then
-        connections::_applied "$llmnr" "$mdns" "$mac" unknown 'Some active discovery or Wi-Fi address settings could not be verified.'
+    if [[ -n $desired_mac && -z $mac ]]; then
+        connections::_applied "$llmnr" "$mdns" "$mac" unknown 'The active Wi-Fi address policy could not be verified.'
         return
     fi
-    # NM applied options alone do not prove the DNS backend honors discovery.
-    index=''
-    [[ ! -r $CONNECTIONS_SYS/class/net/$interface/ifindex ]] || read -r index <"$CONNECTIONS_SYS/class/net/$interface/ifindex"
-    if [[ ! $index =~ ^[1-9][0-9]{0,9}$ ]]; then
-        connections::_applied "$llmnr" "$mdns" "$mac" unknown 'NetworkManager applied the saved settings. DNS discovery could not be verified.'
+    if [[ ! $desired_llmnr =~ ^[012]$ || ! $desired_mdns =~ ^[012]$ || -z $mdns || -z $llmnr ]]; then
+        connections::_applied "$llmnr" "$mdns" "$mac" unknown 'NetworkManager discovery settings are inherited or unavailable.'
+        return
+    fi
+    # Ask resolved for the link. Its object path encodes the interface index.
+    if ! read -r index 2>/dev/null <"$CONNECTIONS_SYS/class/net/$interface/ifindex" || [[ ! $index =~ ^[1-9][0-9]{0,9}$ ]] ||
+        ! link=$(connections::_run busctl --system --auto-start=no --json=short call org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.resolve1.Manager GetLink i "$index") ||
+        ! link=$(jq -er 'select(.type=="o")|.data[0]|select(type=="string" and test("^/org/freedesktop/resolve1/link/[A-Za-z0-9_]+$"))' <<<"$link" 2>/dev/null); then
+        connections::_applied "$llmnr" "$mdns" "$mac" unknown 'NetworkManager applied the saved settings. The DNS resolver link could not be verified.'
         return
     fi
     for property in LLMNR MulticastDNS; do
         if [[ $property == LLMNR ]]; then desired=$llmnr; else desired=$mdns; fi
         case "$desired" in 0) desired=no ;; 1) desired=resolve ;; 2) desired=yes ;; *) desired=unknown ;; esac
-        observed=$(connections::_run busctl --system --auto-start=no --json=short get-property org.freedesktop.resolve1 "/org/freedesktop/resolve1/link/_$index" org.freedesktop.resolve1.Link "$property") || observed='{}'
-        observed=$(jq -r 'if .type=="s" and (.data|type)=="string" then .data else "unknown" end' <<<"$observed" 2>/dev/null) || observed=unknown
+        observed=$(connections::_run busctl --system --auto-start=no --json=short get-property org.freedesktop.resolve1 "$link" org.freedesktop.resolve1.Link "$property") || observed='{}'
+        observed=$(jq -er 'select(.type=="s")|.data|select(IN("no","yes","resolve"))' <<<"$observed" 2>/dev/null) || observed=unknown
         if [[ $desired == unknown || $observed == unknown ]]; then
             connections::_applied "$llmnr" "$mdns" "$mac" unknown 'NetworkManager applied the saved settings. DNS discovery could not be verified.'
             return
