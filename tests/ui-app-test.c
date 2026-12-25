@@ -1599,10 +1599,16 @@ static void test_guided_access_and_connections(void)
     update_actions(&test_app);
     g_assert_true(gtk_widget_get_sensitive(GTK_WIDGET(test_app.access_submit)));
     select_page(&test_app, "office");
-    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(test_app.access_toggle)), ==, "Allow service");
+    GtkWidget *empty = gtk_widget_get_first_child(GTK_WIDGET(test_app.access_rules));
+    g_assert_nonnull(strstr(adw_action_row_get_subtitle(ADW_ACTION_ROW(empty)), "Add firewall rule"));
+    test_app.review_focus = "firewall";
+    focus_reviewed_row(&test_app);
+    g_assert_true(gtk_window_get_focus(test_app.window) == GTK_WIDGET(test_app.access_toggle));
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(test_app.access_toggle)), ==, "Add firewall rule…");
     g_signal_emit_by_name(test_app.access_toggle, "clicked");
     g_assert_true(gtk_toggle_button_get_active(test_app.access_toggle));
-    g_assert_cmpstr(gtk_button_get_label(test_app.access_submit), ==, "Allow access…");
+    g_assert_cmpstr(gtk_button_get_label(test_app.access_submit), ==, "Review rule…");
+    g_assert_null(test_app.operation);
     gtk_toggle_button_set_active(test_app.access_toggle, FALSE);
     select_page(&test_app, "privacy");
 }
@@ -2456,7 +2462,7 @@ static void test_privacy_review_pages(void)
     refresh_test_drain();
     g_assert_null(test_app.privacy_fallback);
     g_assert_true(gtk_widget_get_visible(test_app.privacy_next));
-    g_assert_nonnull(strstr(gtk_label_get_text(test_app.privacy_summary), "Couldn’t verify local discovery"));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.privacy_summary), "Resolver unavailable"));
     g_signal_emit_by_name(test_app.privacy_next, "clicked");
     refresh_test_drain();
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 1);
@@ -2497,6 +2503,7 @@ static void test_offline_privacy_draft(void)
     g_assert_true(show_connections(&test_app, root));
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_connection), ==, 1);
     gtk_drop_down_set_selected(test_app.privacy_connection, 0);
+    g_assert_cmpstr(gtk_label_get_text(test_app.privacy_summary), ==, "DNS discovery cannot be verified.");
     g_assert_false(gtk_widget_get_visible(test_app.privacy_mac_row));
     g_assert_false(gtk_widget_get_visible(test_app.privacy_connect));
     g_assert_false(gtk_widget_get_visible(gtk_widget_get_first_child(GTK_WIDGET(test_app.privacy_findings))));
@@ -2622,6 +2629,17 @@ static void test_privacy_review_shared(void)
     select_page(&test_app, "overview");
 }
 
+static void check_locked_width(void)
+{
+    gtk_stack_set_visible_child_name(test_app.access_pages, "locked");
+    settle_window();
+    GtkWidget *column = gtk_widget_get_parent(GTK_WIDGET(test_app.access_status));
+    GtkWidget *backdrop = gtk_widget_get_first_child(column);
+    g_assert_cmpint(gtk_widget_get_width(backdrop), >, 0);
+    g_assert_cmpint(gtk_widget_get_width(backdrop), ==, gtk_widget_get_width(gtk_widget_get_parent(column)));
+    gtk_stack_set_visible_child_name(test_app.access_pages, "application");
+}
+
 static void test_adaptive_window(void)
 {
     GtkSettings *settings = gtk_settings_get_default();
@@ -2632,12 +2650,14 @@ static void test_adaptive_window(void)
     gtk_window_set_default_size(test_app.window, 1366, 768);
     settle_window();
     g_assert_false(adw_overlay_split_view_get_collapsed(test_app.split));
+    check_locked_width();
     g_object_set(settings, "gtk-font-name", "Sans 14", NULL);
     gtk_window_set_default_size(test_app.window, 800, 600);
     settle_window();
     g_assert_true(adw_overlay_split_view_get_collapsed(test_app.split));
     g_assert_cmpint(gtk_widget_get_width(GTK_WIDGET(test_app.window)), <=, 800);
     g_assert_cmpint(gtk_widget_get_height(GTK_WIDGET(test_app.window)), <=, 600);
+    check_locked_width();
     adw_overlay_split_view_set_show_sidebar(test_app.split, FALSE);
     settle_window();
     g_assert_false(adw_overlay_split_view_get_show_sidebar(test_app.split));
