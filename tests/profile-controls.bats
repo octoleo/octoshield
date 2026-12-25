@@ -527,8 +527,13 @@ RULES
     profile_firewall::verify() {
         jq -e '.rules|length==255 and all(.[];.expires_at==0)' <<<"$1" >/dev/null
     }
+    profile_firewall::temporary_apply() {
+        [[ $2 == delete ]] && jq -e '[.rules[].port]==[10001]' <<<"$1" >/dev/null || return 1
+        printf 'delete 10001\n' >>"$CALLS"
+    }
     : >"$CALLS"
     profile_controls::expire conference
+    grep -qx 'delete 10001' "$CALLS"
     [ "$(jq '.policy.rules|length' "$CORE_STATE/profiles/controls/firewall.json")" -eq 255 ]
     run grep -E '^ufw (allow|reload|default|--force)' "$CALLS"
     [ "$status" -eq 1 ]

@@ -244,13 +244,13 @@ fixture_config() {
     [ ! -s "$TEST_MUTATIONS" ]
 }
 
-@test 'partial address-family failure narrows back to the saved permanent UFW policy' {
+@test 'partial address-family failure retracts the exact inserted rule without reloading UFW' {
     local expires
     expires=$(($(date +%s) + 3600))
     TEST_FAIL_IPV6=yes
     run profile_firewall::temporary_apply "$(fixture_config any any tcp 443 "$expires")"
     [ "$status" -ne 0 ]
-    [ "$(tail -n 1 "$TEST_MUTATIONS")" = 'ufw reload' ]
+    [ "$(tail -n 1 "$TEST_MUTATIONS")" = "$(head -n 1 "$TEST_MUTATIONS" | sed 's/ -A / -D /')" ]
     [ "$(wc -l <"$TEST_MUTATIONS")" -eq 3 ]
 }
 
@@ -436,4 +436,12 @@ fixture_config() {
     [ "$(wc -l <"$TEST_MUTATIONS")" -eq 2 ]
     grep -Fx "iptables -w 5 -D ufw-user-input -i eth0 -p tcp --dport 443 -m time --datestop $stop -j ACCEPT" "$TEST_MUTATIONS"
     grep -Fx "ip6tables -w 5 -D ufw6-user-input -i eth0 -p tcp --dport 443 -m time --datestop $stop -j ACCEPT" "$TEST_MUTATIONS"
+}
+
+@test 'expiry removes only the exact owned expired entry in each applicable family' {
+    local expired
+    expired=$(fixture_config 192.0.2.0/24 eth0 tcp 443 1)
+    run profile_firewall::temporary_apply "$expired" delete
+    [ "$status" -eq 0 ]
+    [ "$(cat "$TEST_MUTATIONS")" = "iptables -w 5 -D ufw-user-input -s 192.0.2.0/24 -i eth0 -p tcp --dport 443 -m time --datestop 1970-01-01T00:00:00 -j ACCEPT" ]
 }

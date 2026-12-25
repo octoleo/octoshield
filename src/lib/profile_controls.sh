@@ -64,6 +64,18 @@ profile_controls::_firewall_snapshot() {
     jq -cn --arg config "$config" --arg status "$status" --arg ipv4 "$ipv4" --arg ipv6 "$ipv6" '{config:$config,status:$status,ipv4:$ipv4,ipv6:$ipv6}'
 }
 
+# Targeted host edits leave Docker's jumps alone. Full replacement and
+# recovery still compare the complete observation in conflict().
+profile_controls::_host_matches() {
+    local saved=$1 current=$2 expected old
+    expected=$(jq -er .expected <<<"$saved") || return 1
+    [[ $(profile_controls::_hash <<<"$current") != "$expected" ]] || return 0
+    old=$(jq -ce '.observed' <<<"$saved") || return 1
+    [[ $(profile_controls::_hash <<<"$old") == "$expected" ]] || return 1
+    jq -es 'def host: (.ipv4,.ipv6) |= (split("\n") | map(select(test("^-A FORWARD -j DOCKER(-[A-Z0-9-]+)?$")|not)) | join("\n"));
+        (.[0]|host)==(.[1]|host)' <<<"$old $current" >/dev/null 2>&1
+}
+
 profile_controls::_firewall_trusted_tree() (
     set -o pipefail
     local directory=$1 path count=0
@@ -437,9 +449,9 @@ profile_controls::_permanent_rules() {
     done < <(jq -r '.rules[]|[.id,.port,.protocol,.source,.interface,.expires_at]|@tsv' <<<"$config")
 }
 profile_controls::_firewall_apply() {
-    local profile=$1 defaults listing count index config=${2-} mode=${3-}
-    [[ -n $config ]] || config=$(profiles::get "$profile" firewall) || return 1
-    [[ $mode == expire ]] || profile_controls::_expiry_ready "$config" || return 1
+    local profile=$1 defaults listing count index config
+    config=$(profiles::get "$profile" firewall) || return 1
+    profile_controls::_expiry_ready "$config" || return 1
     if [[ $config == *'"activation"'* ]]; then access::check_activations "$config" || return 1; fi
     profile_controls::_restrict_discovery || return 1
     defaults=$(controls::ufw_defaults "$PROFILE_ETC/default/ufw") || return 1
@@ -925,13 +937,12 @@ profile_controls::expiry_due() {
     jq -e --argjson now "$now" 'any(.rules[]; .expires_at>0 and .expires_at<=$now)' <<<"$desired" >/dev/null
 }
 profile_controls::expire() {
-    local saved policy now current checked expected
+    local saved policy now current checked expired
     profiles::valid_name "${1-}" || return 1
     saved=$(profile_controls::_read firewall) || return 1
     policy=$(jq -ce .policy <<<"$saved") || return 1
     current=$(profile_controls::snapshot firewall) || return 1
-    expected=$(jq -r .expected <<<"$saved") || return 1
-    if [[ $(profile_controls::_hash <<<"$current") != "$expected" ]]; then
+    if ! profile_controls::_host_matches "$saved" "$current"; then
         if profile_controls::_runtime_narrowed "$saved" "$current"; then
             policy=$(jq -c '.rules|=map(select(.expires_at==0))' <<<"$policy") || return 1
         else
@@ -940,20 +951,32 @@ profile_controls::expire() {
         fi
     fi
     now=$(date +%s) || return 1
-    policy=$(jq -c --argjson now "$now" '.rules|=map(select(.expires_at==0 or .expires_at>$now))' <<<"$policy") || return 1
-    # The kernel time matcher already closes expired grants. Verify that effective
-    # policy and update bookkeeping only: replaying hundreds of UFW rules here
-    # could exceed the observer deadline and interrupt unrelated protection.
-    # Inert expired kernel rules remain bounded by the 256-rule profile limit and
-    # disappear at the next explicitly authorized Apply or native firewall reload.
+    # Kernel deadlines already block new traffic. Remove only our matching
+    # inert entries so cycles of short grants cannot exhaust the verifier.
+    expired=$(jq -c --argjson now "$now" '.rules|=map(select(.expires_at>0 and .expires_at<=$now))' <<<"$policy") || return 1
+    policy=$(jq -c --argjson expired "$expired" '.rules -= $expired.rules' <<<"$policy") || return 1
     profile_firewall::verify "$policy" || return 1
     checked=$(profile_controls::snapshot firewall) || return 1
-    [[ $(profile_controls::_hash <<<"$checked") == "$(profile_controls::_hash <<<"$current")" ]] || {
+    [[ $checked == "$current" ]] || {
         core::die 'Firewall policy changed during expiry verification; retrying on the next observation.'
         return 1
     }
-    saved=$(jq -c --arg expected "$(profile_controls::_hash <<<"$current")" --arg desired "$(profile_controls::_hash <<<"$policy")" --argjson observed "$current" --argjson policy "$policy" '.expected=$expected|.desired=$desired|.policy=$policy|.observed=$observed' <<<"$saved") || return 1
-    profile_controls::_write firewall "$saved"
+    if jq -e '.rules|length>0' <<<"$expired" >/dev/null; then
+        profile_firewall::temporary_apply "$expired" delete || return 1
+        current=$(profile_controls::snapshot firewall) || return 1
+        [[ $(jq -r .config <<<"$current") == "$(jq -r .config <<<"$checked")" ]] || return 1
+        profile_firewall::verify "$policy" || return 1
+    fi
+    profile_controls::_record_firewall "$saved" "$current" "$policy"
+}
+
+profile_controls::_record_firewall() {
+    local expected desired updated
+    expected=$(profile_controls::_hash <<<"$2") || return 1
+    desired=$(profile_controls::_hash <<<"$3") || return 1
+    updated=$(jq -c --arg expected "$expected" --arg desired "$desired" --argjson observed "$2" --argjson policy "$3" \
+        '.expected=$expected|.observed=$observed|.policy=$policy|.desired=$desired' <<<"$1") || return 1
+    profile_controls::_write firewall "$updated"
 }
 
 # UFW's user rules cannot constrain arbitrary administrator before/after hooks.
