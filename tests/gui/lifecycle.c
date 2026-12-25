@@ -110,15 +110,16 @@ static void test_result_metadata(Fixture *fixture, gconstpointer data)
 {
     (void)data;
     Operation *op = &fixture->operation;
-    op->profile_save = TRUE;
+    /* A collector toggle saves its assigned profile without opening the editor. */
+    g_assert_null(op->control);
     receive(fixture, "{\"type\":\"log\",\"text\":\"OctoShield: Saved profile synthetic.\"}");
     receive(fixture, "{\"type\":\"log\",\"text\":\"ERROR: device label\"}");
     g_assert_false(op->preferences_saved);
     receive(fixture, "{\"type\":\"log\",\"text\":\"Recorded\",\"code\":\"profile_saved\"}");
     receive(fixture, "{\"type\":\"log\",\"text\":\"Apply failed\",\"code\":\"error\"}");
-    receive(fixture, "{\"type\":\"log\",\"text\":\"Firewall\",\"code\":\"failed_usb\"}");
-    g_assert_true(op->control == find_control("usb"));
-    g_assert_false(op->switch_stopped);
+    receive(fixture, "{\"type\":\"log\",\"text\":\"Firewall\",\"code\":\"failed_monitor\"}");
+    g_assert_true(op->control == find_control("monitor"));
+    g_assert_false(op->profile_switch);
     receive(fixture, "{\"type\":\"done\",\"success\":false,\"change_started\":true}");
     g_assert_true(op->preferences_saved);
     g_assert_nonnull(strstr(op->review->str, "Apply failed"));

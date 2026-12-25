@@ -140,9 +140,8 @@ notify::poll_status() {
     if status_current=$(status::read 2>/dev/null); then
         if status::unlocked; then
             local fast
-            if fast=$(status::read_usb 2>/dev/null); then
-                status_current=$(jq -c --argjson fast "$fast" '.usb=$fast.usb' <<<"$status_current") || return 1
-            fi
+            fast=$(status::read_usb 2>/dev/null) || fast=null
+            status_current=$(jq -c --argjson fast "$fast" '.usb=($fast.usb//{devices:[],pending:null})' <<<"$status_current") || return 1
             if ((status_unavailable)); then
                 notify::message 'Live status resumed' 'OctoShield can verify protection status again.' || :
             fi

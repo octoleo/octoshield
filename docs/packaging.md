@@ -52,7 +52,7 @@ The package also supplies an XDG autostart entry for the normal-user USB prompt 
 
 The package declares GUI runtime dependencies. The independent `bash src/octoshield install` path installs the CLI only, without GTK/libadwaita/GNOME dependencies; it locally compiles the C monitor.
 
-Applying timed firewall permissions requires an enabled, running observer, but their UTC deadline is enforced by the kernel independently of the application. An upgrade pause, stopped observer or uninstall cannot extend a timed rule's permission for new connections; established connections are not forcibly terminated. The observer maintains status and reconciles expired permissions; inert rules remain until the next Apply or reload. UFW persists permanent exceptions only, so reboot/reload drops timed grants sooner and does not reopen them from disk. Native `ufw status` omits runtime-only permissions; inspect OctoShield's status and profile configuration as well.
+Applying timed firewall permissions requires an enabled, running observer, but their UTC deadline is enforced by the kernel independently of the application. An upgrade pause, stopped observer or uninstall cannot extend a timed rule's permission for new connections; established connections are not forcibly terminated. The observer verifies expiry and removes the expired runtime rules. UFW persists permanent exceptions only, so reboot/reload drops timed grants sooner and does not reopen them from disk. Native `ufw status` omits runtime-only permissions; inspect OctoShield's status and profile configuration as well.
 
 ## Download and publication model
 

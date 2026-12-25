@@ -293,8 +293,8 @@ api::change() {
     core::begin "$label" || return 1
     if [[ $frontend == gui ]]; then API_CHANGE_STARTED=true; fi
     api::dispatch "$@" || result=$?
-    # Publish only the changed protection under the writer lock.
-    if ((result != 3)) && declare -F status::refresh >/dev/null; then
+    # A later decline can leave approved work in effect. Only skip a clean cancellation.
+    if [[ ${CORE_DECLINED:-false} != true || ${CORE_PARTIAL:-unknown} == true ]] && declare -F status::refresh >/dev/null; then
         local scope=full
         case "$1:${2-}" in
             usb:* | apply:usb) scope=usb ;;
