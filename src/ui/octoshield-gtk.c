@@ -3398,17 +3398,20 @@ static gboolean refresh_status(gpointer data)
 
 static void refresh_clicked(GtkButton *button, gpointer data)
 {
-    (void)button;
     App *app = data;
     if (!administrator_ready(app) || app->shutting_down) return;
     const char *page = gtk_stack_get_visible_child_name(app->pages);
     if (g_strcmp0(page, "office") == 0) refresh_access(app);
-    else if (g_strcmp0(page, "privacy") == 0) queue_private_refresh(app, CONNECTIONS_INSPECTION);
+    else if (g_strcmp0(page, "privacy") == 0 && GTK_WIDGET(button) != app->privacy_recheck)
+        queue_private_refresh(app, CONNECTIONS_INSPECTION);
     else if (g_strcmp0(page, "diagnostics") == 0 && app->diagnostics_topic != NULL) {
         inspect_diagnostics(app, app->diagnostics_topic, 0, *app->diagnostics_target ? app->diagnostics_target : NULL);
     } else {
         const char *args[] = {"inspect"};
         start_action(app, "Check protections", NULL, TRUE, FALSE, G_N_ELEMENTS(args), args);
+        /* Check again refreshes the dashboard and then the selected connection. */
+        if (button && GTK_WIDGET(button) == app->privacy_recheck)
+            queue_private_refresh(app, CONNECTIONS_INSPECTION);
     }
 }
 
@@ -5025,8 +5028,7 @@ static gboolean show_connections(App *app, JsonObject *root)
         gtk_string_list_append(names, "Previous connection unavailable");
     }
     gtk_drop_down_set_model(app->privacy_connection, G_LIST_MODEL(names));
-    if (reviewing && mismatch == GTK_INVALID_LIST_POSITION && pending == GTK_INVALID_LIST_POSITION &&
-        (notice == PRIVACY_SHARED || (unknown == GTK_INVALID_LIST_POSITION && notice == PRIVACY_NO_NOTICE)))
+    if (reviewing && mismatch == GTK_INVALID_LIST_POSITION && pending == GTK_INVALID_LIST_POSITION && notice == PRIVACY_SHARED)
         gtk_drop_down_set_selected(app->privacy_connection, GTK_INVALID_LIST_POSITION);
     else if (selected_index != GTK_INVALID_LIST_POSITION) gtk_drop_down_set_selected(app->privacy_connection, selected_index);
     g_object_unref(names);
