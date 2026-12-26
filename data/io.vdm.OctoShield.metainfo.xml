@@ -69,32 +69,32 @@
     <keyword>Ubuntu</keyword>
     <keyword>Octoleo</keyword>
   </keywords>
-  <!-- Captured application images are attached by the v1.4.2 release workflow.
+  <!-- Captured application images are attached by the v1.4.3 release workflow.
        Public store indexing also requires anonymously accessible release assets. -->
   <screenshots>
     <screenshot type="default">
       <caption>Review your laptop's protections from the light overview (demonstration)</caption>
-      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.2/OctoShield-overview-light.png</image>
+      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.3/OctoShield-overview-light.png</image>
     </screenshot>
     <screenshot>
       <caption>Inspect the same security overview in the dark theme (demonstration)</caption>
-      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.2/OctoShield-overview-dark.png</image>
+      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.3/OctoShield-overview-dark.png</image>
     </screenshot>
     <screenshot>
       <caption>Choose a profile and manage activity alerts (demonstration)</caption>
-      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.2/OctoShield-protections-light.png</image>
+      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.3/OctoShield-protections-light.png</image>
     </screenshot>
     <screenshot>
       <caption>Review USB devices before authorizing access (demonstration)</caption>
-      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.2/OctoShield-usb-dark.png</image>
+      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.3/OctoShield-usb-dark.png</image>
     </screenshot>
     <screenshot>
       <caption>Allow narrowly scoped access for trusted office resources (demonstration)</caption>
-      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.2/OctoShield-office-light.png</image>
+      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.3/OctoShield-office-light.png</image>
     </screenshot>
     <screenshot>
       <caption>Review privacy settings for a selected connection (demonstration)</caption>
-      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.2/OctoShield-privacy-dark.png</image>
+      <image type="source">https://github.com/octoleo/octoshield/releases/download/v1.4.3/OctoShield-privacy-dark.png</image>
     </screenshot>
   </screenshots>
   <provides>
@@ -106,6 +106,9 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="1.4.3" date="2026-12-26">
+      <description><p>Review and remember connection settings from the dashboard. Use shortcuts for each protection and see extra details on demand. OctoShield offers authentication once on launch and avoids repeated monitoring alerts.</p></description>
+    </release>
     <release version="1.4.2" date="2026-12-26">
       <description>
         <p>Network privacy now checks local discovery on the selected connection

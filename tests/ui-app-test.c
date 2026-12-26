@@ -492,6 +492,20 @@ static void test_observed_status_and_overrides(void)
     StatusRow *usb = g_ptr_array_index(test_app.status_rows, 1);
     g_assert_cmpstr(gtk_label_get_text(firewall->badge), ==, "Protected");
     g_assert_cmpstr(gtk_button_get_label(firewall->review), ==, "Edit rules");
+    for (guint i = 0; i < 4; i++) {
+        StatusRow *row = g_ptr_array_index(test_app.status_rows, i);
+        GtkWidget *menu = GTK_WIDGET(gtk_menu_button_get_popover(row->more));
+        g_assert_nonnull(row_button(menu, gtk_button_get_label(row->review)));
+        g_assert_nonnull(row_button(menu, "Refresh status"));
+        g_assert_nonnull(row_button(menu, "Details…"));
+    }
+    GtkWidget *actions = GTK_WIDGET(gtk_menu_button_get_popover(firewall->more));
+    g_signal_emit_by_name(row_button(actions, "Details…"), "clicked");
+    g_assert_nonnull(test_app.result_window);
+    g_assert_cmpstr(gtk_window_get_title(test_app.result_window), ==, "Network firewall");
+    GtkButton *report = row_button(GTK_WIDGET(test_app.result_window), "Copy diagnostic report");
+    g_assert_null(strstr(g_object_get_data(G_OBJECT(report), "report"), "Native firewall"));
+    close_result(&test_app);
     g_assert_cmpstr(gtk_label_get_text(usb->badge), ==, "Awaiting approval");
     g_assert_cmpstr(adw_action_row_get_subtitle(usb->row), ==, "office (override)");
     g_assert_cmpstr(adw_action_row_get_subtitle(test_app.assignment_rows[1]), ==, "Assigned to office");
@@ -1386,6 +1400,39 @@ static void test_login_requires_local_unlocked_graphical_owner(void)
     g_assert_false(login_properties_eligible(inactive));
     g_assert_false(login_properties_eligible(tty));
     g_assert_false(login_properties_eligible(other));
+}
+
+static void test_launch_unlock_once(void)
+{
+    /* Feed cached session properties to the real login handler. Smoke mode
+     * prevents the test from ever invoking the system password dialog. */
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
+    g_assert_no_error(error);
+    GDBusProxy *proxy = g_dbus_proxy_new_sync(bus, G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES,
+        NULL, g_dbus_connection_get_unique_name(bus), "/test/session", "org.freedesktop.login1.Session", NULL, &error);
+    g_assert_no_error(error);
+    g_autoptr(GVariant) properties = login_fixture(TRUE, FALSE, FALSE, "wayland", getuid());
+    GVariantIter iter;
+    const char *key;
+    GVariant *value;
+    g_variant_iter_init(&iter, properties);
+    while (g_variant_iter_loop(&iter, "{&sv}", &key, &value))
+        g_dbus_proxy_set_cached_property(proxy, key, value);
+    test_app.login_session = proxy;
+    test_app.smoke_test = TRUE;
+    test_app.local_session_ready = FALSE;
+    test_app.unlock_on_launch = TRUE;
+    login_changed(proxy, NULL, NULL, &test_app);
+    g_assert_true(test_app.local_session_ready);
+    g_assert_false(test_app.unlock_on_launch);
+    g_dbus_proxy_set_cached_property(proxy, "LockedHint", g_variant_new_boolean(TRUE));
+    login_changed(proxy, NULL, NULL, &test_app);
+    g_assert_false(test_app.local_session_ready);
+    g_assert_false(test_app.unlock_on_launch);
+    test_app.smoke_test = FALSE;
+    g_clear_object(&test_app.login_session);
+    update_actions(&test_app);
 }
 
 static Session *open_test_session(const char *fixture_name)
@@ -2442,7 +2489,7 @@ static void test_privacy_review_pages(void)
     g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, OFFLINE_UUID);
     g_assert_true(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_findings)));
     g_assert_null(test_app.preview);
-    GtkButton *decision = row_button(GTK_WIDGET(test_app.privacy_findings), "Restore Off");
+    GtkButton *decision = row_button(GTK_WIDGET(test_app.privacy_findings), "Use profile");
     g_assert_true(gtk_widget_get_visible(test_app.privacy_first));
     g_assert_false(gtk_widget_get_visible(test_app.privacy_next));
     g_signal_emit_by_name(decision, "clicked");
@@ -2534,13 +2581,14 @@ static void test_offline_privacy_draft(void)
     focus_reviewed_row(&test_app);
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_connection), ==, 1);
     GtkStringList *choices = GTK_STRING_LIST(gtk_drop_down_get_model(test_app.privacy_connection));
-    for (guint i = 0; i < 2; i++) g_assert_nonnull(strstr(gtk_string_list_get_string(choices, i), "Review"));
+    g_assert_null(strstr(gtk_string_list_get_string(choices, 0), "Review"));
+    g_assert_nonnull(strstr(gtk_string_list_get_string(choices, 1), "Review"));
     g_assert_cmpstr(string_member(selected_connection(&test_app), "uuid", NULL), ==, offline);
     g_assert_true(gtk_widget_get_visible(test_app.privacy_mac_row));
     g_assert_true(gtk_widget_get_visible(test_app.privacy_connect));
     g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(test_app.privacy_connect)), ==, "Connect…");
-    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.privacy_findings), "Restore Off"));
-    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.privacy_findings), "Keep On in Office"));
+    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.privacy_findings), "Use profile"));
+    g_assert_true(widget_has_label_text(GTK_WIDGET(test_app.privacy_findings), "Approve & remember"));
     g_assert_cmpuint(gtk_drop_down_get_selected(test_app.privacy_discovery), ==, 2);
     g_auto(GStrv) restore = privacy_request(&test_app, selected_connection(&test_app), 0, "restore");
     g_assert_nonnull(restore);
@@ -2592,6 +2640,42 @@ static void test_offline_privacy_draft(void)
     select_page(&test_app, "overview");
 }
 
+static void test_privacy_runtime_review(void)
+{
+    clear_private_state(&test_app);
+    select_page(&test_app, "privacy");
+    g_autoptr(JsonParser) parser = json_parser_new();
+    const char *data = "{\"profile\":\"office\",\"findings\":[],\"connections\":[{\"uuid\":\"" OFFLINE_UUID "\","
+        "\"token\":\"" OFFLINE_TOKEN "\",\"type\":\"wifi\",\"active\":true,\"autoconnect\":\"yes\","
+        "\"mdns\":\"2\",\"llmnr\":\"2\",\"mac\":\"stable\",\"runtime\":{\"state\":\"verified\","
+        "\"summary\":\"Ubuntu limits local discovery (LLMNR).\"}}]}";
+    g_assert_true(json_parser_load_from_data(parser, data, -1, NULL));
+    JsonObject *root = json_node_get_object(json_parser_get_root(parser));
+    g_assert_true(show_connections(&test_app, root));
+    g_assert_nonnull(strstr(gtk_label_get_text(test_app.privacy_source), "LLMNR"));
+    g_assert_false(gtk_widget_get_visible(test_app.privacy_recheck));
+    g_assert_false(gtk_widget_get_visible(test_app.privacy_connect));
+    g_signal_emit_by_name(test_app.privacy_edit, "clicked");
+    g_assert_false(gtk_widget_get_sensitive(test_app.privacy_save));
+    g_assert_nonnull(gtk_widget_get_tooltip_text(test_app.privacy_save));
+    select_page(&test_app, "overview");
+    g_assert_null(test_app.privacy_target);
+    select_page(&test_app, "privacy");
+    JsonObject *runtime = object_member(json_array_get_object_element(array_member(root, "connections"), 0), "runtime");
+    json_object_set_string_member(runtime, "state", "pending");
+    json_object_set_string_member(runtime, "summary", "Ubuntu allows more local discovery than saved (LLMNR).");
+    g_assert_true(show_connections(&test_app, root));
+    g_assert_true(gtk_widget_get_visible(test_app.privacy_recheck));
+    g_assert_false(gtk_widget_get_visible(test_app.privacy_connect));
+    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_findings)));
+    json_object_set_boolean_member(runtime, "reconnect", TRUE);
+    g_assert_true(show_connections(&test_app, root));
+    g_assert_false(gtk_widget_get_visible(test_app.privacy_recheck));
+    g_assert_true(gtk_widget_get_visible(test_app.privacy_connect));
+    clear_private_state(&test_app);
+    select_page(&test_app, "overview");
+}
+
 static void test_privacy_review_shared(void)
 {
     select_page(&test_app, "privacy");
@@ -2608,8 +2692,8 @@ static void test_privacy_review_shared(void)
     GtkWidget *list = GTK_WIDGET(test_app.privacy_findings);
     g_assert_false(gtk_expander_get_expanded(test_app.privacy_details));
     g_assert_true(widget_has_label_text(list, "Changed settings already match the profile"));
-    g_assert_false(widget_has_label_text(list, "Restore On"));
-    g_assert_false(widget_has_label_text(list, "Keep On in Office"));
+    g_assert_false(widget_has_label_text(list, "Use profile"));
+    g_assert_false(widget_has_label_text(list, "Approve & remember"));
     JsonObject *finding = json_array_get_object_element(array_member(root, "findings"), 0);
     json_object_set_string_member(finding, "field", "shared");
     json_object_set_string_member(finding, "uuid", "");
@@ -2857,6 +2941,7 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/status/overview-requests-new-evidence", test_overview_requests_new_evidence);
     g_test_add_func("/ui/privacy/offline-drift-preserved-draft", test_offline_privacy_draft);
     g_test_add_func("/ui/privacy/review-pages", test_privacy_review_pages);
+    g_test_add_func("/ui/privacy/runtime-review", test_privacy_runtime_review);
     g_test_add_func("/ui/privacy/review-shared", test_privacy_review_shared);
     g_test_add_func("/ui/access/guided-web-and-physical-networks", test_guided_access_and_connections);
     g_test_add_func("/ui/access/ambiguous-networks-and-unknown-privacy", test_ambiguous_network_and_privacy);
@@ -2876,6 +2961,7 @@ int main(int argc, char **argv)
     g_test_add_func("/ui/session/lock-clears-private-preview", test_lock_clears_private_preview);
     g_test_add_func("/ui/session/authentication-cancel-retry", test_cancel_authentication_and_retry);
     g_test_add_func("/ui/session/local-unlocked-graphical-owner", test_login_requires_local_unlocked_graphical_owner);
+    g_test_add_func("/ui/session/launch-unlock-once", test_launch_unlock_once);
     g_test_add_func("/ui/session/reuses-authenticated-transport", test_session_reuses_authenticated_transport);
     g_test_add_func("/ui/session/firewall-recovery-reuses-session-and-retains-failure", test_access_recovery_uses_session_and_retains_failure);
     g_test_add_func("/ui/refresh/alert-keeps-service", test_alert_rechecks_same_service);

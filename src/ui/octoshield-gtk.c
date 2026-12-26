@@ -53,7 +53,7 @@ typedef enum { PRIVACY_NO_NOTICE, PRIVACY_EXTERNAL, PRIVACY_SHARED } PrivacyNoti
 #define BRAND_RESOURCE_LIGHT "/io/vdm/OctoShield/branding/OctoShield-light.png"
 
 #ifndef OCTOSHIELD_VERSION
-#define OCTOSHIELD_VERSION "1.4.2"
+#define OCTOSHIELD_VERSION "1.4.3"
 #endif
 
 typedef struct App App;
@@ -342,6 +342,7 @@ struct App {
     GtkWidget *privacy_save;
     GtkExpander *privacy_details;
     GtkWidget *privacy_connect;
+    GtkWidget *privacy_recheck;
     GtkWidget *privacy_discard;
     GtkWidget *privacy_first;
     GtkWidget *privacy_next;
@@ -371,6 +372,7 @@ struct App {
     GtkWidget *usb_records;
     GtkListBox *usb_devices;
     GtkListBox *usb_saved;
+    GtkWidget *usb_prompts;
     GtkLabel *usb_saved_summary;
     GtkButton *usb_action;
     gboolean usb_activation;
@@ -404,7 +406,7 @@ struct App {
     gboolean cache_valid;
     gboolean usb_cache_valid;
     gint64 usb_status_not_before;
-    gboolean refresh_session_service;
+    gboolean unlock_on_launch;
     gboolean smoke_test;
 };
 
@@ -437,6 +439,7 @@ static gboolean show_access(App *app, JsonObject *root);
 static gboolean show_connections(App *app, JsonObject *root);
 static void privacy_actions(App *app, gboolean enabled);
 static void privacy_clear_draft(App *app);
+static void privacy_edit_clicked(GtkButton *button, gpointer data);
 static GtkDropDown *privacy_field(App *app, guint i);
 static PrivacyNotice privacy_findings(App *app, JsonObject *root);
 static void inspect_diagnostics(App *app, const char *topic, guint offset, const char *target);
@@ -1071,7 +1074,10 @@ static void operation_maybe_finish(Operation *operation)
     gboolean changed_access = operation->access_change;
     gboolean changed_firewall = operation->firewall_change;
     gboolean changed_connection = operation->connection_change;
-    if (success && operation->privacy_save) privacy_clear_draft(app);
+    if (success && operation->privacy_save) {
+        privacy_clear_draft(app);
+        toast(app, "Connection settings saved");
+    }
     gboolean changed_container = operation->container_change;
     if (success && operation->data_output != NULL && !operation->data_truncated)
         handle_data_log(app, operation->data_output->str);
@@ -1434,6 +1440,7 @@ static void clear_private_state(App *app)
     gtk_label_set_text(app->history_note, "Refresh to inspect recent changes.");
     gtk_drop_down_set_model(app->privacy_connection, NULL);
     gtk_widget_set_visible(app->privacy_connect, FALSE);
+    gtk_widget_set_visible(app->privacy_recheck, FALSE);
     for (guint i = 0; i < 3; i++) adw_action_row_set_subtitle(app->privacy_rows[i], NULL);
     gtk_drop_down_set_model(app->access_network, NULL);
     for (guint i = 0; i < 3; i++)
@@ -1459,6 +1466,7 @@ static void clear_private_state(App *app)
 
 static void session_revoke(App *app, const char *reason)
 {
+    app->unlock_on_launch = FALSE;
     Session *session = app->session;
     if (session != NULL && !session->closed) {
         gboolean awaiting_authentication = !session->ready && session->next_request == 0 && !session->exited;
@@ -1745,7 +1753,10 @@ static void login_changed(GDBusProxy *proxy, GVariant *changed, const gchar *con
     else if (!was_ready) {
         gtk_label_set_text(app->access_status, "Unlock to manage protection.");
         update_actions(app);
-        maybe_prompt_usb(app);
+        if (app->unlock_on_launch) {
+            app->unlock_on_launch = FALSE;
+            session_unlock(app);
+        } else maybe_prompt_usb(app);
     }
 }
 
@@ -2276,7 +2287,8 @@ typedef struct {
     GtkImage *icon;
     GtkButton *review;
     gboolean issue;
-    GtkLabel *detail;
+    GtkMenuButton *more;
+    GtkWidget *edit_profile;
 } StatusRow;
 
 static JsonObject *object_member(JsonObject *object, const char *name)
@@ -2539,6 +2551,51 @@ static void enroll_devices(GtkButton *button, gpointer data)
                  TRUE, TRUE, G_N_ELEMENTS(args), args);
 }
 
+static void refresh_clicked(GtkButton *button, gpointer data);
+static void dashboard_shortcut(GtkButton *button, gpointer data);
+
+static GtkWidget *menu_item(GtkBox *menu, StatusRow *row, App *app, const char *label, GCallback action)
+{
+    GtkWidget *item = gtk_button_new_with_label(label);
+    gtk_widget_add_css_class(item, "flat");
+    g_object_set_data(G_OBJECT(item), "status-row", row);
+    g_object_set_data(G_OBJECT(item), "topic", (gpointer)row->key);
+    g_signal_connect_swapped(item, "clicked", G_CALLBACK(gtk_menu_button_popdown), row->more);
+    g_signal_connect(item, "clicked", action, app);
+    gtk_box_append(menu, item);
+    return item;
+}
+
+static void protection_menu(App *app, StatusRow *row)
+{
+    GtkMenuButton *more = row->more = GTK_MENU_BUTTON(gtk_menu_button_new());
+    gtk_menu_button_set_icon_name(more, "view-more-symbolic");
+    gtk_widget_set_valign(GTK_WIDGET(more), GTK_ALIGN_CENTER);
+    g_autofree gchar *label = g_strdup_printf("More actions for %s", find_control(row->key)->title);
+    gtk_widget_set_tooltip_text(GTK_WIDGET(more), label);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(more), GTK_ACCESSIBLE_PROPERTY_LABEL, label, -1);
+    GtkWidget *popover = gtk_popover_new();
+    GtkBox *menu = GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL, 2));
+    gtk_popover_set_child(GTK_POPOVER(popover), GTK_WIDGET(menu));
+    gtk_menu_button_set_popover(more, popover);
+    g_ptr_array_add(app->operation_widgets, menu);
+    GtkWidget *primary = menu_item(menu, row, app, "", G_CALLBACK(review_status_clicked));
+    g_object_bind_property(row->review, "label", primary, "label", G_BINDING_SYNC_CREATE);
+    if (g_str_equal(row->key, "firewall"))
+        menu_item(menu, row, app, "Add firewall rule…", G_CALLBACK(dashboard_shortcut));
+    else if (g_str_equal(row->key, "usb"))
+        menu_item(menu, row, app, "Device prompts", G_CALLBACK(dashboard_shortcut));
+    else if (g_str_equal(row->key, "network"))
+        menu_item(menu, row, app, "Edit privacy settings", G_CALLBACK(dashboard_shortcut));
+    row->edit_profile = menu_item(menu, row, app, g_str_equal(row->key, "services") ?
+        "Edit sharing settings" : "Edit assigned profile", G_CALLBACK(dashboard_shortcut));
+    gtk_widget_set_visible(row->edit_profile, FALSE);
+    gtk_box_append(menu, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    menu_item(menu, row, app, "Refresh status", G_CALLBACK(refresh_clicked));
+    menu_item(menu, row, app, "Details…", G_CALLBACK(result_clicked));
+    adw_action_row_add_suffix(row->row, GTK_WIDGET(more));
+}
+
 static GtkWidget *status_row(App *app, const char *section, const char *key, const char *title,
                              const char *action, const char *icon)
 {
@@ -2571,16 +2628,7 @@ static GtkWidget *status_row(App *app, const char *section, const char *key, con
         adw_action_row_set_activatable_widget(binding->row, review);
         if (icon) {
             gtk_widget_add_css_class(review, "suggested-action");
-            GtkWidget *more = gtk_menu_button_new();
-            gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(more), "view-more-symbolic");
-            gtk_widget_set_tooltip_text(more, "Protection details");
-            gtk_widget_set_valign(more, GTK_ALIGN_CENTER);
-            GtkWidget *details = gtk_popover_new();
-            binding->detail = GTK_LABEL(text_label("", NULL));
-            gtk_label_set_max_width_chars(binding->detail, 42);
-            gtk_popover_set_child(GTK_POPOVER(details), GTK_WIDGET(binding->detail));
-            gtk_menu_button_set_popover(GTK_MENU_BUTTON(more), details);
-            adw_action_row_add_suffix(binding->row, more);
+            protection_menu(app, binding);
         }
     }
     g_ptr_array_add(app->status_rows, binding);
@@ -2611,7 +2659,7 @@ static void update_status_row(StatusRow *row, JsonObject *root, JsonObject *usb)
         }
     }
     JsonObject *profile_state = object_member(root, "profiles");
-    gboolean managed = row->detail != NULL || device;
+    gboolean managed = row->more != NULL || device;
     if (managed && boolean_member_valid(profile_state, "available") && !boolean_member(profile_state, "available"))
         state = "unknown";
     gboolean disabled = boolean_member(data, "disabled_by_profile") &&
@@ -2661,14 +2709,14 @@ static void update_status_row(StatusRow *row, JsonObject *root, JsonObject *usb)
     GtkWidget *enable = g_object_get_data(G_OBJECT(row->row), "enable");
     if (enable) gtk_widget_set_visible(enable, g_str_equal(state, "inactive"));
     gtk_label_set_text(row->badge, label);
-    if (!row->detail) gtk_image_set_from_icon_name(row->icon, icon);
+    if (!row->more) gtk_image_set_from_icon_name(row->icon, icon);
     static const char *const classes[] = {"dim-label", "success", "warning"};
     for (gsize i = 0; i < G_N_ELEMENTS(classes); i++) {
         gtk_widget_remove_css_class(GTK_WIDGET(row->badge), classes[i]);
         gtk_widget_remove_css_class(GTK_WIDGET(row->icon), classes[i]);
     }
     gtk_widget_add_css_class(GTK_WIDGET(row->badge), css);
-    if (!row->detail) gtk_widget_add_css_class(GTK_WIDGET(row->icon), css);
+    if (!row->more) gtk_widget_add_css_class(GTK_WIDGET(row->icon), css);
     const char *summary = string_member(data, "summary", repairs ?
         "Refresh to check for retired settings." :
         "No recent verified observation. Check the status service or run an inspection.");
@@ -2676,9 +2724,11 @@ static void update_status_row(StatusRow *row, JsonObject *root, JsonObject *usb)
     const char *assignment = device ? string_member(usb, "profile", "not assigned") :
         g_str_equal(row->section, "controls") ? string_member(object_member(profile_state, "assignments"), row->key, NULL) : NULL;
     const char *override = g_str_equal(row->section, "controls") ? string_member(object_member(profile_state, "overrides"), row->key, NULL) : NULL;
-    if (row->detail) {
+    if (row->more) {
         g_autofree gchar *note = override ? g_strdup_printf("%s (override)", override) : NULL;
-        gtk_label_set_text(row->detail, safe);
+        g_object_set_data_full(G_OBJECT(row->more), "summary", g_steal_pointer(&safe), g_free);
+        const char *id = string_member(object_member(profile_state, "assignments"), row->key, NULL);
+        gtk_widget_set_visible(row->edit_profile, id && !g_str_equal(id, "unmanaged"));
         adw_action_row_set_subtitle(row->row, note);
     } else {
         g_autofree gchar *subtitle = assignment ? g_strdup_printf("%s · %s", assignment, safe) : NULL;
@@ -3977,7 +4027,7 @@ static void build_usb(App *app)
     app->usb_saved = boxed_list();
     gtk_box_append(GTK_BOX(app->usb_records), GTK_WIDGET(app->usb_saved));
     group = group_new(page, "Device decisions", NULL);
-    GtkWidget *automatic = gtk_switch_new();
+    GtkWidget *automatic = app->usb_prompts = gtk_switch_new();
     gtk_switch_set_active(GTK_SWITCH(automatic), app->usb_automatic);
     g_signal_connect(automatic, "notify::active", G_CALLBACK(usb_automatic_changed), app);
     group_add(group, control_row("Ask when a new device is connected", "Independent of desktop alerts.", automatic));
@@ -4240,8 +4290,16 @@ static void focus_reviewed_row(App *app)
         } else if (app->access_can_reconcile) target = GTK_WIDGET(app->access_reconcile);
         else if (gtk_widget_get_visible(GTK_WIDGET(app->access_last_change))) target = GTK_WIDGET(app->access_last_change);
         if (target == NULL) target = GTK_WIDGET(app->access_profile);
+    } else if (g_str_equal(topic, "edit-network") && g_strcmp0(page, "privacy") == 0) {
+        if (gtk_widget_is_sensitive(app->privacy_edit)) privacy_edit_clicked(NULL, app);
+        else gtk_widget_grab_focus(GTK_WIDGET(app->privacy_connection));
+        return;
+    } else if (g_str_equal(topic, "edit-services") && g_strcmp0(page, "protections") == 0) {
+        target = g_hash_table_lookup(app->setting_choices, "services.printing");
     } else if (g_str_equal(topic, "network") && g_strcmp0(page, "privacy") == 0) {
         target = GTK_WIDGET(app->privacy_connection);
+        if (gtk_widget_get_visible(app->privacy_connect)) target = app->privacy_connect;
+        if (gtk_widget_get_visible(app->privacy_recheck)) target = app->privacy_recheck;
         if (gtk_widget_get_visible(GTK_WIDGET(app->privacy_findings))) {
             GtkWidget *first = gtk_widget_get_first_child(GTK_WIDGET(app->privacy_findings));
             while (first && !gtk_widget_get_visible(first)) first = gtk_widget_get_next_sibling(first);
@@ -4263,12 +4321,42 @@ static void focus_reviewed_row(App *app)
 static void review_connections(App *app, gboolean warning)
 {
     select_page(app, "privacy");
-    if (warning && !app->privacy_target) {
+    if (app->privacy_target) {
+        toast(app, "Save or cancel your current edit first.");
+        return;
+    }
+    if (warning) {
         gtk_expander_set_expanded(app->privacy_details, FALSE);
         app->review_focus = "network";
         *app->privacy_cursor = 0;
     }
     queue_private_refresh(app, CONNECTIONS_INSPECTION);
+}
+
+static void dashboard_shortcut(GtkButton *button, gpointer data)
+{
+    App *app = data;
+    StatusRow *row = g_object_get_data(G_OBJECT(button), "status-row");
+    if (!administrator_ready(app) || app->operation || app->preview) return;
+    if (GTK_WIDGET(button) == row->edit_profile) {
+        const char *id = string_member(app->profile_assignments, row->key, NULL);
+        select_page(app, "protections");
+        if (!id || g_str_equal(id, "unmanaged")) return;
+        if (g_str_equal(row->key, "services")) app->review_focus = "edit-services";
+        open_profile_editor(app, id);
+    } else if (g_str_equal(row->key, "network")) {
+        if (!app->privacy_target) app->review_focus = "edit-network";
+        review_connections(app, FALSE);
+    } else if (g_str_equal(row->key, "usb")) {
+        select_page(app, "usb");
+        gtk_widget_grab_focus(app->usb_prompts);
+    } else if (g_str_equal(row->key, "firewall")) {
+        review_status_clicked(row->review, app);
+        if (app->access_edit_id) return;
+        app->review_focus = NULL;
+        gtk_toggle_button_set_active(app->access_toggle, TRUE);
+        gtk_widget_grab_focus(GTK_WIDGET(app->access_preset));
+    }
 }
 
 static void review_status_clicked(GtkButton *button, gpointer data)
@@ -4750,6 +4838,15 @@ static void privacy_clear_draft(App *app)
     g_clear_pointer(&app->privacy_token, g_free);
 }
 
+static gboolean privacy_dirty(App *app, JsonObject *item)
+{
+    for (guint i = 0; i < 3; i++) {
+        guint choice = gtk_drop_down_get_selected(privacy_field(app, i));
+        if (choice < 2 && choice != privacy_value(item, i)) return TRUE;
+    }
+    return FALSE;
+}
+
 static void privacy_actions(App *app, gboolean enabled)
 {
     if (!app->privacy_save) return;
@@ -4757,11 +4854,9 @@ static void privacy_actions(App *app, gboolean enabled)
     const char *token = string_member(item, "token", NULL);
     gboolean ready = enabled && app->connections_loaded && token != NULL;
     gboolean editing = app->privacy_target != NULL;
-    gboolean dirty = FALSE;
+    gboolean dirty = editing && privacy_dirty(app, item);
     for (guint i = 0; i < 3; i++) {
         GtkDropDown *field = privacy_field(app, i);
-        guint choice = gtk_drop_down_get_selected(field);
-        if (choice < 2 && choice != privacy_value(item, i)) dirty = TRUE;
         gtk_widget_set_visible(GTK_WIDGET(field), editing);
         gtk_widget_set_sensitive(GTK_WIDGET(field), ready);
     }
@@ -4771,11 +4866,13 @@ static void privacy_actions(App *app, gboolean enabled)
     gtk_widget_set_visible(app->privacy_edit, !editing);
     gtk_widget_set_sensitive(app->privacy_edit, ready);
     gtk_widget_set_visible(app->privacy_save, editing);
-    gtk_widget_set_sensitive(app->privacy_save, ready && editing && dirty && g_strcmp0(token, app->privacy_token) == 0 &&
+    gtk_widget_set_tooltip_text(app->privacy_save, dirty ? "Review changes before saving" : "Change a setting to enable Save");
+    gtk_widget_set_sensitive(app->privacy_save, ready && dirty && g_strcmp0(token, app->privacy_token) == 0 &&
         g_strcmp0(app->privacy_target, string_member(item, "uuid", NULL)) == 0);
     gtk_widget_set_visible(app->privacy_discard, editing);
     gtk_widget_set_sensitive(app->privacy_discard, enabled);
     gtk_widget_set_sensitive(app->privacy_connect, ready && !editing);
+    gtk_widget_set_sensitive(app->privacy_recheck, enabled && !editing);
     gtk_widget_set_sensitive(GTK_WIDGET(app->privacy_findings), enabled && app->connections_loaded && !editing);
     gtk_widget_set_visible(GTK_WIDGET(app->privacy_details), !editing);
 }
@@ -4832,12 +4929,16 @@ static void privacy_selected(GObject *object, GParamSpec *property, gpointer dat
     gtk_widget_set_visible(GTK_WIDGET(app->privacy_findings), visible && !editing);
     const char *state = string_member(runtime, "state", "");
     const char *detail = string_member(runtime, "summary", "");
+    gboolean reconnect = boolean_member(runtime, "reconnect");
+    gboolean check = g_str_equal(state, "unknown") || (g_str_equal(state, "pending") && !reconnect);
+    gtk_widget_set_visible(app->privacy_recheck, !editing && check);
     const char *summary = stale ? "Connection changed. Cancel your edit and review the new settings." :
         !item ? "Choose a saved connection." :
+        boolean_member(item, "review") && !editing ? "Choose which settings to keep." :
         g_str_equal(state, "verified") ? "Active settings verified." :
         g_str_equal(state, "inactive") ? "Saved · Not connected" :
-        g_str_equal(state, "pending") ? (boolean_member(runtime, "reconnect") ?
-            "Takes effect next time you connect." : "Local discovery differs in Ubuntu. Check the active resolver.") :
+        g_str_equal(state, "pending") ? (reconnect ?
+            "Reconnect to use the saved settings." : "Ubuntu allows more local discovery than saved. See Advanced.") :
         *detail ? detail : "Couldn’t verify active settings.";
     g_autofree gchar *message = g_strdup_printf("%s%s", summary,
         *app->privacy_next_cursor ? "\nMore saved connections are available." :
@@ -4889,14 +4990,14 @@ static gboolean show_connections(App *app, JsonObject *root)
         gboolean active = boolean_member(connection, "active");
         gboolean changed = boolean_member(connection, "review");
         const char *state = string_member(object_member(connection, "runtime"), "state", "");
-        gboolean reconnect = active && g_str_equal(state, "pending");
+        gboolean waiting = active && g_str_equal(state, "pending");
         g_autofree gchar *raw = g_strdup_printf("%.100s%s", string_member(connection, "name", "Saved connection"), active ? " · connected" : "");
         g_autofree gchar *name = octoshield_text_sanitize(raw, -1);
-        g_autofree gchar *marked = changed || reconnect ? g_strconcat("Review · ", name, NULL) : NULL;
+        g_autofree gchar *marked = changed ? g_strconcat("Review · ", name, NULL) : NULL;
         gtk_string_list_append(names, marked ? marked : name);
         guint index = json_array_get_length(app->connection_data);
         if (changed && mismatch == GTK_INVALID_LIST_POSITION) mismatch = index;
-        if (reconnect && pending == GTK_INVALID_LIST_POSITION) pending = index;
+        if (waiting && pending == GTK_INVALID_LIST_POSITION) pending = index;
         if (g_str_equal(state, "unknown") && unknown == GTK_INVALID_LIST_POSITION) unknown = index;
         if (*selected ? g_str_equal(selected, uuid) : !missing && active && selected_index == GTK_INVALID_LIST_POSITION)
             selected_index = index;
@@ -5006,6 +5107,9 @@ static void privacy_save_clicked(GtkButton *button, gpointer data)
 static GtkWidget *privacy_resolution(App *app, const char *uuid, int field, const char *decision, const char *label)
 {
     GtkWidget *button = clicked_button(label, G_CALLBACK(privacy_save_clicked), app);
+    gtk_widget_set_tooltip_text(button, g_str_equal(decision, "accept") ?
+        "Remember the saved value for this connection in the assigned profile" :
+        "Use the assigned profile’s setting for this connection");
     g_object_set_data_full(G_OBJECT(button), "target-uuid", g_strdup(uuid), g_free);
     g_object_set_data(G_OBJECT(button), "field", GINT_TO_POINTER(field));
     g_object_set_data(G_OBJECT(button), "decision", (gpointer)decision);
@@ -5065,17 +5169,15 @@ static PrivacyNotice privacy_findings(App *app, JsonObject *root)
             if (g_strcmp0(uuid, string_member(candidate, "uuid", NULL)) == 0) { item = candidate; break; }
         }
         if (!item || !g_uuid_string_is_valid(uuid)) continue;
-        g_autofree gchar *summary = g_strdup_printf("Saved %s · Expected %s", saved, expected);
+        g_autofree gchar *summary = g_strdup_printf("Saved %s · %s %s", saved, profile, expected);
         GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
         if (string_member(item, "token", NULL)) {
-            g_autofree gchar *restore = g_strdup_printf("Restore %s", expected);
-            g_autofree gchar *keep = g_strdup_printf("Keep %s in %s", saved, profile);
             guint wanted = privacy_value(object_member(item, "expected"), key);
             guint actual = privacy_value(item, key);
             if (wanted < 2 && wanted != actual)
-                gtk_box_append(GTK_BOX(buttons), privacy_resolution(app, uuid, key, "restore", restore));
+                gtk_box_append(GTK_BOX(buttons), privacy_resolution(app, uuid, key, "restore", "Use profile"));
             if (actual < 2)
-                gtk_box_append(GTK_BOX(buttons), privacy_resolution(app, uuid, key, "accept", keep));
+                gtk_box_append(GTK_BOX(buttons), privacy_resolution(app, uuid, key, "accept", "Approve & remember"));
         }
         GtkWidget *row = control_row(privacy_names[key], summary, buttons);
         g_object_set_data_full(G_OBJECT(row), "uuid", g_strdup(uuid), g_free);
@@ -5124,8 +5226,11 @@ static void build_privacy(App *app)
     g_ptr_array_add(app->operation_widgets, app->privacy_connection);
     app->privacy_connect = clicked_button("Connect…", G_CALLBACK(privacy_reconnect_clicked), app);
     gtk_widget_set_visible(app->privacy_connect, FALSE);
+    app->privacy_recheck = clicked_button("Check again", G_CALLBACK(refresh_clicked), app);
+    gtk_widget_set_visible(app->privacy_recheck, FALSE);
     GtkWidget *connection = control_row("Connection", NULL, GTK_WIDGET(app->privacy_connection));
     adw_action_row_add_suffix(ADW_ACTION_ROW(connection), app->privacy_connect);
+    adw_action_row_add_suffix(ADW_ACTION_ROW(connection), app->privacy_recheck);
     group_add(group, connection);
     app->privacy_summary = GTK_LABEL(text_label("Refresh connections to inspect your networks.", "dim-label"));
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->privacy_summary));
@@ -5138,7 +5243,7 @@ static void build_privacy(App *app)
     gtk_widget_set_visible(app->privacy_next, FALSE);
     gtk_box_append(GTK_BOX(page), pages);
     gtk_box_append(GTK_BOX(page), GTK_WIDGET(app->privacy_findings));
-    group = group_new(page, "Privacy settings", "Local discovery affects finding services on this network.");
+    group = group_new(page, "Privacy settings", NULL);
     app->privacy_autoconnect = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Connect automatically", "Connect manually", NULL}));
     app->privacy_discovery = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Allow local name discovery", "Disable local name discovery", NULL}));
     app->privacy_mac = GTK_DROP_DOWN(gtk_drop_down_new_from_strings((const char *const[]){"Private stable address", "Hardware address", NULL}));
@@ -5147,6 +5252,7 @@ static void build_privacy(App *app)
         g_signal_connect_swapped(choice, "notify::selected", G_CALLBACK(privacy_changed), app);
         GtkWidget *row = control_row(privacy_names[i], NULL, GTK_WIDGET(choice));
         app->privacy_rows[i] = ADW_ACTION_ROW(row);
+        if (i == 1) gtk_widget_set_tooltip_text(row, "Find devices and services by name on this network");
         if (i == 2) app->privacy_mac_row = row;
         group_add(group, row);
     }
@@ -5571,6 +5677,9 @@ static void navigation_selected(GtkListBox *list, GtkListBoxRow *row, gpointer d
     const char *page = g_object_get_data(G_OBJECT(row), "page-name");
     /* Focusing the current row when opening the drawer can reselect it. */
     gboolean changed = g_strcmp0(gtk_stack_get_visible_child_name(app->pages), page) != 0;
+    if (app->privacy_target && g_strcmp0(gtk_stack_get_visible_child_name(app->pages), "privacy") == 0 &&
+        !privacy_dirty(app, selected_connection(app)))
+        privacy_discard_clicked(NULL, app);
     if (changed && !g_str_equal(page, "protections") && gtk_widget_get_visible(app->profile_editor)) {
         if (confirm_leave(app, page)) {
             select_page(app, "protections");
@@ -5725,8 +5834,10 @@ static gchar *diagnostic_report(Operation *operation, int outcome)
 static void copy_clicked(GtkButton *button, gpointer data)
 {
     App *app = data;
-    if (!administrator_ready(app) || app->diagnostic == NULL) return;
-    gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(button)), app->diagnostic);
+    const char *report = g_object_get_data(G_OBJECT(button), "report");
+    if (!report) report = app->diagnostic;
+    if (!administrator_ready(app) || !report) return;
+    gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(button)), report);
     gtk_button_set_label(button, "Redacted report copied");
 }
 
@@ -5769,9 +5880,10 @@ static void result_action_clicked(GtkButton *button, gpointer data)
 
 static void result_clicked(GtkButton *button, gpointer data)
 {
-    (void)button;
     App *app = data;
-    if (!administrator_ready(app) || !app->result_title || app->shutting_down) return;
+    StatusRow *row = button ? g_object_get_data(G_OBJECT(button), "status-row") : NULL;
+    const char *title = row ? find_control(row->key)->title : app->result_title;
+    if (!administrator_ready(app) || !title || app->shutting_down) return;
     if (app->result_window != NULL) {
         gtk_window_present(app->result_window);
         return;
@@ -5782,12 +5894,14 @@ static void result_clicked(GtkButton *button, gpointer data)
     gtk_window_set_transient_for(window, app->window);
     gtk_window_set_destroy_with_parent(window, TRUE);
     gtk_window_set_modal(window, TRUE);
-    gtk_window_set_title(window, app->result_title);
-    gtk_window_set_default_size(window, 520, app->result_topic ? 300 : app->result_summary ? 250 : 410);
+    const char *topic = row ? NULL : app->result_topic;
+    const char *summary = row ? gtk_label_get_text(row->badge) : app->result_summary;
+    gtk_window_set_title(window, title);
+    gtk_window_set_default_size(window, 520, topic ? 300 : summary ? 250 : 410);
     gtk_widget_add_css_class(GTK_WIDGET(window), "shield-dialog");
     GtkWidget *layout = adw_toolbar_view_new();
     GtkWidget *bar = adw_header_bar_new();
-    adw_header_bar_set_title_widget(ADW_HEADER_BAR(bar), adw_window_title_new(app->result_title, NULL));
+    adw_header_bar_set_title_widget(ADW_HEADER_BAR(bar), adw_window_title_new(title, NULL));
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(layout), bar);
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -5796,15 +5910,18 @@ static void result_clicked(GtkButton *button, gpointer data)
     gtk_widget_set_margin_bottom(body, 20);
     gtk_widget_set_margin_start(body, 20);
     gtk_widget_set_margin_end(body, 20);
-    GtkTextIter start, end;
-    gtk_text_buffer_get_bounds(app->log, &start, &end);
-    g_autofree gchar *text = gtk_text_buffer_get_text(app->log, &start, &end, FALSE);
-    GtkWidget *details = plain_text_scroller(text);
-    if (app->result_summary) {
-        GtkWidget *summary = text_label(app->result_summary, NULL);
-        gtk_label_set_selectable(GTK_LABEL(summary), TRUE);
-        gtk_box_append(GTK_BOX(body), summary);
-        const char *topic = app->result_topic;
+    g_autofree gchar *text = NULL;
+    if (row) text = g_strdup(g_object_get_data(G_OBJECT(row->more), "summary"));
+    else {
+        GtkTextIter start, end;
+        gtk_text_buffer_get_bounds(app->log, &start, &end);
+        text = gtk_text_buffer_get_text(app->log, &start, &end, FALSE);
+    }
+    GtkWidget *details = plain_text_scroller(text ? text : "Refresh status to check this protection.");
+    if (summary) {
+        GtkWidget *message = text_label(summary, NULL);
+        gtk_label_set_selectable(GTK_LABEL(message), TRUE);
+        gtk_box_append(GTK_BOX(body), message);
         if (topic) {
             const char *next = g_str_equal(topic, "switch") ? "Retry switch" :
                 g_str_equal(topic, "usb_setup") ? "Set up USB protection" :
@@ -5816,13 +5933,18 @@ static void result_clicked(GtkButton *button, gpointer data)
         }
         GtkWidget *expander = gtk_expander_new("Technical details");
         gtk_expander_set_child(GTK_EXPANDER(expander), details);
+        gtk_expander_set_expanded(GTK_EXPANDER(expander), row != NULL);
         gtk_box_append(GTK_BOX(body), expander);
     } else {
         gtk_widget_set_vexpand(details, TRUE);
         gtk_box_append(GTK_BOX(body), details);
     }
     GtkWidget *copy = clicked_button("Copy diagnostic report", G_CALLBACK(copy_clicked), app);
-    gtk_widget_set_tooltip_text(copy, "Only versions, operation category, outcome and exit code are copied");
+    if (row) {
+        g_object_set_data_full(G_OBJECT(copy), "report",
+            g_strdup_printf("OctoShield %s\n%s: %s", OCTOSHIELD_VERSION, title, summary), g_free);
+        gtk_widget_set_tooltip_text(copy, "Copy only the version, protection and status");
+    } else gtk_widget_set_tooltip_text(copy, "Only versions, operation category, outcome and exit code are copied");
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget *close = gtk_button_new_with_label("Close");
     g_signal_connect_swapped(close, "clicked", G_CALLBACK(close_result), app);
@@ -5914,21 +6036,6 @@ static gboolean smoke_finished(gpointer data)
     App *app = data;
     gtk_window_close(app->window);
     return G_SOURCE_REMOVE;
-}
-
-static void refresh_session_services(void)
-{
-    /* Reload an already-running notifier after package upgrade. try-restart
-     * preserves a user's choice to leave notifications disabled. The fixed
-     * user-service invocation cannot request system privileges. */
-    const char *const commands[][5] = {
-        {"/usr/bin/systemctl", "--user", "try-restart", "octoshield-notify.service", NULL},
-        {"/usr/bin/systemctl", "--user", "start", "octoshield-usb-agent.service", NULL}
-    };
-    for (gsize i = 0; i < G_N_ELEMENTS(commands); i++) {
-        GSubprocess *process = g_subprocess_newv(commands[i], G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
-        g_clear_object(&process);
-    }
 }
 
 static void activate(GApplication *application, gpointer data)
@@ -6041,9 +6148,10 @@ static void activate(GApplication *application, gpointer data)
     refresh_status(app);
     app->refresh_timer = g_timeout_add_seconds(2, refresh_status, app);
     gtk_window_present(app->window);
-    if (app->refresh_session_service && !app->smoke_test)
-        refresh_session_services();
     if (app->auth_required && !app->smoke_test) {
+        /* Leave the opt-in notifier and its alert history alone. */
+        g_autoptr(GSubprocess) agent = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+            NULL, "/usr/bin/systemctl", "--user", "start", "octoshield-usb-agent.service", NULL);
         login_check(app);
     }
     if (app->smoke_test)
@@ -6161,7 +6269,8 @@ int main(int argc, char **argv)
     App app = {0};
     app.smoke_test = smoke_test;
     app.auth_required = !smoke_test;
-    app.refresh_session_service = TRUE;
+    /* Only a fresh, ordinary launch offers authentication automatically. */
+    app.unlock_on_launch = argc == 1 && !smoke_test;
     app.application = adw_application_new(OCTOSHIELD_APPLICATION_ID, smoke_test ? G_APPLICATION_NON_UNIQUE : G_APPLICATION_HANDLES_COMMAND_LINE);
     g_signal_connect(app.application, "activate", G_CALLBACK(activate), &app);
     if (!smoke_test) g_signal_connect(app.application, "command-line", G_CALLBACK(application_command_line), &app);
