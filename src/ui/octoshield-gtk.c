@@ -53,7 +53,7 @@ typedef enum { PRIVACY_NO_NOTICE, PRIVACY_EXTERNAL, PRIVACY_SHARED } PrivacyNoti
 #define BRAND_RESOURCE_LIGHT "/io/vdm/OctoShield/branding/OctoShield-light.png"
 
 #ifndef OCTOSHIELD_VERSION
-#define OCTOSHIELD_VERSION "1.4.1"
+#define OCTOSHIELD_VERSION "1.4.2"
 #endif
 
 typedef struct App App;

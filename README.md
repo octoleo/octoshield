@@ -32,12 +32,12 @@ Check that the candidate comes from `get.vastdevelopmentmethod.com` and the matc
 
 ### Desktop application and CLI: install the package
 
-Download an installable package from the public [latest release](https://github.com/octoleo/octoshield/releases/latest). No GitHub account or source checkout is needed. Use the links below once v1.4.1 is published.
+Download an installable package from the public [latest release](https://github.com/octoleo/octoshield/releases/latest). No GitHub account or source checkout is needed. Use the links below once v1.4.2 is published.
 
-| Ubuntu / architecture | Download | Package install command for version 1.4.1 |
+| Ubuntu / architecture | Download | Package install command for version 1.4.2 |
 | --- | --- | --- |
-| Ubuntu 24.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.4.1/octoshield_1.4.1_ubuntu24.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.4.1/SHA256SUMS-ubuntu24.04) | `sudo apt install ./octoshield_1.4.1_ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.4.1/octoshield_1.4.1_ubuntu26.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.4.1/SHA256SUMS-ubuntu26.04) | `sudo apt install ./octoshield_1.4.1_ubuntu26.04_amd64.deb` |
+| Ubuntu 24.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.4.2/octoshield_1.4.2_ubuntu24.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.4.2/SHA256SUMS-ubuntu24.04) | `sudo apt install ./octoshield_1.4.2_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.4.2/octoshield_1.4.2_ubuntu26.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.4.2/SHA256SUMS-ubuntu26.04) | `sudo apt install ./octoshield_1.4.2_ubuntu26.04_amd64.deb` |
 
 Choose the package matching **both your Ubuntu release and CPU architecture**:
 
@@ -80,7 +80,7 @@ If you previously installed the standalone version, `/usr/local/bin/octoshield` 
 For CLI-only use, install from the public release checkout. With Git available:
 
 ```bash
-git clone --branch v1.4.1 --depth 1 https://github.com/octoleo/octoshield.git
+git clone --branch v1.4.2 --depth 1 https://github.com/octoleo/octoshield.git
 cd octoshield
 bash src/octoshield install
 ```

@@ -1,3 +1,14 @@
+octoshield (1.4.2) unstable; urgency=medium
+
+  * Ask systemd-resolved for the active link when checking local discovery
+    and explain which network privacy setting could not be verified.
+  * Use native UFW multiport rules for permanent port groups. Keep existing
+    single-port rules editable and respect the 15-port limit per rule.
+  * Clarify how to add a firewall rule and extend the lock screen waves
+    across the window.
+
+ -- OctoLeo <octoleo@users.noreply.github.com>  Sat, 26 Dec 2026 06:52:42 +0000
+
 octoshield (1.4.1) unstable; urgency=medium
 
   * Simplify the protection dashboard, connection editing and activity.
