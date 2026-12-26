@@ -26,7 +26,7 @@ setup() {
     printf '[{"uuid":"%s","name":"Office Wi-Fi","type":"802-11-wireless","interface":"wlan0","autoconnect":"yes","llmnr":"0","mdns":"0","mac":"stable"},{"uuid":"%s","name":"Docker virtual cable","type":"802-3-ethernet","interface":"veth0","autoconnect":"yes","llmnr":"0","mdns":"0","mac":""}]\n' "$UUID" "$SECOND" >"$NET"
     printf '[connection]\nid=Office Wi-Fi\nuuid=%s\n[wifi-security]\npsk=DO-NOT-EXPOSE\n' "$UUID" >"$PROFILE_ETC/NetworkManager/system-connections/office.nmconnection"
     : >"$CALLS"
-    FAIL='' APPLIED_LLMNR=0 RESOLVED_LLMNR=no APPROVE=yes
+    FAIL='' APPLIED_LLMNR=0 APPLIED_MDNS=0 RESOLVED_LLMNR=no RESOLVED_MDNS=no APPROVE=yes
     RESOLVED_LINK=/org/freedesktop/resolve1/link/_33
     core::require_root() { :; }
     controls::local_console() { :; }
@@ -99,14 +99,14 @@ setup() {
         [[ $FAIL != bus ]] || return 1
         case "$*" in
             *'GetDeviceByIpIface s '*) printf '{"type":"o","data":["/org/freedesktop/NetworkManager/Devices/3"]}\n' ;;
-            *'GetAppliedConnection u 0') printf '{"type":"a{sa{sv}}t","data":[{"connection":{"uuid":{"type":"s","data":"%s"},"llmnr":{"type":"i","data":%s},"mdns":{"type":"i","data":0}},"802-11-wireless":{"assigned-mac-address":{"type":"s","data":"stable"}}},1]}\n' "$UUID" "$APPLIED_LLMNR" ;;
+            *'GetAppliedConnection u 0') printf '{"type":"a{sa{sv}}t","data":[{"connection":{"uuid":{"type":"s","data":"%s"},"llmnr":{"type":"i","data":%s},"mdns":{"type":"i","data":%s}},"802-11-wireless":{"assigned-mac-address":{"type":"s","data":"stable"}}},1]}\n' "$UUID" "$APPLIED_LLMNR" "$APPLIED_MDNS" ;;
             *'call org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.resolve1.Manager GetLink i '*)
                 printf '%s\n' "${*: -1}" >>"$BATS_TEST_TMPDIR/lookups"
                 [[ $FAIL != resolver ]] || return 1
                 printf '{"type":"o","data":["%s"]}\n' "$RESOLVED_LINK"
                 ;;
             *"get-property org.freedesktop.resolve1 $RESOLVED_LINK org.freedesktop.resolve1.Link LLMNR") printf '{"type":"s","data":"%s"}\n' "$RESOLVED_LLMNR" ;;
-            *"get-property org.freedesktop.resolve1 $RESOLVED_LINK org.freedesktop.resolve1.Link MulticastDNS") printf '{"type":"s","data":"no"}\n' ;;
+            *"get-property org.freedesktop.resolve1 $RESOLVED_LINK org.freedesktop.resolve1.Link MulticastDNS") printf '{"type":"s","data":"%s"}\n' "$RESOLVED_MDNS" ;;
             *) return 1 ;;
         esac
     }
@@ -151,6 +151,31 @@ setup() {
     APPLIED_LLMNR=2
     run connections::_connection "$UUID" "$UUID:wlan0"
     jq -e '.runtime.state=="pending" and (.runtime.summary|contains("Reconnect"))' <<<"$output"
+}
+
+@test 'a remembered discovery allowance stays verified when Ubuntu limits discovery' {
+    jq '.[1].interface=""' "$NET" >"$NET.tmp" && mv "$NET.tmp" "$NET"
+    managed_network office
+    connections::set "$UUID" discovery true
+    APPLIED_LLMNR=2 APPLIED_MDNS=2 RESOLVED_LLMNR=resolve RESOLVED_MDNS=no
+    : >"$CALLS"
+    profile_controls::verify network | jq -e '.state=="active"'
+    connections::list | jq -e '.findings==[] and (.connections[0] |
+        .review==false and .runtime.state=="verified" and .runtime.reconnect==false
+        and (.runtime.summary|contains("LLMNR, MulticastDNS")))'
+    profiles::get office network | jq -e --arg id "$UUID" '.connections[$id].discovery==true'
+    [ ! -s "$CALLS" ]
+}
+
+@test 'a stricter resolver setting cannot hide another protocol that is unknown or more permissive' {
+    local record
+    record=$(jq -c '.[0] | .llmnr="1"' "$NET")
+    APPLIED_LLMNR=1 RESOLVED_LLMNR=no RESOLVED_MDNS=unknown
+    connections::_runtime "$UUID" wlan0 "$record" | jq -e '.state=="unknown"'
+    RESOLVED_MDNS=resolve
+    connections::_runtime "$UUID" wlan0 "$record" | jq -e '.state=="pending" and .reconnect==false and (.summary|contains("MulticastDNS"))'
+    RESOLVED_LLMNR=yes RESOLVED_MDNS=no
+    connections::_runtime "$UUID" wlan0 "$record" | jq -e '.state=="pending" and .reconnect==false and (.summary|contains("LLMNR"))'
 }
 
 @test 'resolver checks use GetLink once per interface and never confuse index 32 with link 2' {

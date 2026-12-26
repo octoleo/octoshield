@@ -175,20 +175,30 @@ connections::_runtime() {
         connections::_applied "$llmnr" "$mdns" "$mac" unknown 'NetworkManager applied the saved settings. The DNS resolver link could not be verified.'
         return
     fi
+    # "Allow discovery" is a ceiling. Ubuntu can limit either protocol
+    # independently. A restriction on one must never hide exposure on the other.
+    local limited='' extra='' unavailable=0
     for property in LLMNR MulticastDNS; do
         if [[ $property == LLMNR ]]; then desired=$llmnr; else desired=$mdns; fi
         case "$desired" in 0) desired=no ;; 1) desired=resolve ;; 2) desired=yes ;; *) desired=unknown ;; esac
         observed=$(connections::_run busctl --system --auto-start=no --json=short get-property org.freedesktop.resolve1 "$link" org.freedesktop.resolve1.Link "$property") || observed='{}'
         observed=$(jq -er 'select(.type=="s")|.data|select(IN("no","yes","resolve"))' <<<"$observed" 2>/dev/null) || observed=unknown
-        if [[ $desired == unknown || $observed == unknown ]]; then
-            connections::_applied "$llmnr" "$mdns" "$mac" unknown 'NetworkManager applied the saved settings. DNS discovery could not be verified.'
-            return
-        elif [[ $observed != "$desired" ]]; then
-            connections::_applied "$llmnr" "$mdns" "$mac" pending 'DNS discovery differs from the saved settings. Check your DNS resolver.'
-            return
-        fi
+        case "$desired:$observed" in
+            unknown:* | *:unknown) unavailable=1 ;;
+            no:no | resolve:resolve | yes:yes) ;;
+            yes:resolve | yes:no | resolve:no) limited+="${limited:+, }$property" ;;
+            *) extra+="${extra:+, }$property" ;;
+        esac
     done
-    connections::_applied "$llmnr" "$mdns" "$mac" verified 'Active settings and DNS discovery match the saved settings.'
+    if [[ -n $extra ]]; then
+        connections::_applied "$llmnr" "$mdns" "$mac" pending "Ubuntu allows more local discovery than saved ($extra)."
+    elif ((unavailable)); then
+        connections::_applied "$llmnr" "$mdns" "$mac" unknown 'NetworkManager applied the saved settings. DNS discovery could not be verified.'
+    elif [[ -n $limited ]]; then
+        connections::_applied "$llmnr" "$mdns" "$mac" verified "Ubuntu limits local discovery ($limited)."
+    else
+        connections::_applied "$llmnr" "$mdns" "$mac" verified 'Active settings and DNS discovery match the saved settings.'
+    fi
 }
 # Both the editor and the recovery snapshot read these exact saved fields.
 # Never include live observations or a network name in the snapshot.
@@ -362,11 +372,11 @@ connections::verify_runtime() {
         case "$state" in verified) ;; pending) pending=$((pending + 1)) ;; *) unknown=$((unknown + 1)) ;; esac
     done <<<"$active"
     if ((pending)); then
-        status::result partial 'Check active local discovery or reconnect to use saved settings.'
+        status::result partial 'Open Network privacy to review the active connection.'
     elif ((unknown)); then
         status::result unknown 'Saved settings match. Open Network privacy to check unverified active settings.'
     elif ((checked)); then
-        status::result active 'Saved privacy policy, active connections and resolver discovery settings match.'
+        status::result active 'Active connections meet the saved privacy settings.'
     else status::result active 'Saved privacy policy matches. No active Wi-Fi or Ethernet connection currently needs verification.'; fi
 }
 # Update only the fields this operation owns. In particular, an unrelated native

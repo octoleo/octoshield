@@ -213,6 +213,23 @@ notify_fixture::recover() {
     [ "$(cat "$NOTIFY_LOG")" = 'containers fresh' ]
 }
 
+@test 'event monitoring reports a confirmed loss once and resets after recovery' {
+    local active partial inactive
+    active=$(jq '.usb.pending=0 | .controls.monitor={state:"active"}' <<<"$CURRENT")
+    partial=$(jq '.controls.monitor.state="partial"' <<<"$active")
+    inactive=$(jq '.controls.monitor.state="inactive"' <<<"$active")
+    notify_fixture::status_changes '' "$partial"
+    notify_fixture::status_changes "$partial" "$active"
+    [ ! -e "$NOTIFY_LOG" ]
+    notify_fixture::status_changes "$active" "$partial"
+    notify_fixture::status_changes "$partial" "$inactive"
+    notify_fixture::status_changes "$inactive" "$inactive"
+    [ "$(cat "$NOTIFY_LOG")" = 'Check event monitoring' ]
+    notify_fixture::status_changes "$inactive" "$active"
+    notify_fixture::status_changes "$active" "$inactive"
+    [ "$(wc -l <"$NOTIFY_LOG")" -eq 2 ]
+}
+
 @test 'deliberately disabled monitoring is quiet and a failed protection opens the right control' {
     local off failed
     notify::open_message() { printf '%s\n' "$3" >>"$NOTIFY_LOG"; }

@@ -91,7 +91,10 @@ notify::reviews() {
                 notify::open_message 'Network connection changed' \
                     'An uplink changed. Review the affected incoming permissions before continuing to share.' firewall "$token" &
                 ;;
-            firewall | usb | network | services | monitor | updates | apparmor)
+            monitor)
+                notify::open_message 'Check event monitoring' 'Inspect the system event collector in Settings.' monitor &
+                ;;
+            firewall | usb | network | services | updates | apparmor)
                 notify::open_message 'Protection status changed' \
                     "Review $target in OctoShield. A protection check needs attention." "$target" &
                 ;;
@@ -114,7 +117,7 @@ notify::reviews() {
         (.controls | to_entries[] | $old.controls[.key] as $last |
           select(.value.disabled_by_profile!=true and
             ((.value.state|IN("partial","inactive")) and ($last.state|IN("active","partial","inactive")) and
-             ($last.state!=.value.state or $last.disabled_by_profile==true) or
+             (if .key=="monitor" then $last.state=="active" else $last.state!=.value.state end or $last.disabled_by_profile==true) or
              ($now.profiles.results[.key].status=="failed" and $old.profiles.results[.key].status!="failed"))) | .key)
         ' <<<"$previous $current")
 }
@@ -163,19 +166,13 @@ notify::run() {
         printf 'Run the notifier as your desktop user.\n' >&2
         return 1
     }
-    local previous='' current='' unavailable=0 status_previous='' status_unavailable=0
+    local previous='' current='' status_previous='' status_unavailable=0
     while :; do
+        # Use the heartbeat for counters only. The status collector already
+        # checks its freshness and notify::reviews reports a loss once.
         if current=$(status::_heartbeat counters 2>/dev/null) && [[ $current == "v1 "* ]]; then
             if [[ -n $previous ]]; then notify::changes "$previous" "$current"; fi
             previous=$current
-            unavailable=0
-        elif ((unavailable == 0)); then
-            if status::read 2>/dev/null | jq -e '.controls.monitor | .disabled_by_profile==true or (.state=="inactive" and .profile=="unmanaged")' >/dev/null; then
-                unavailable=2
-            else
-                notify::open_message 'Monitoring unavailable' 'OctoShield cannot confirm event collection. Check activity alerts in Settings.' monitor &
-                unavailable=1
-            fi
         fi
         notify::poll_status
         sleep 3

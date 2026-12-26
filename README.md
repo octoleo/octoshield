@@ -32,12 +32,12 @@ Check that the candidate comes from `get.vastdevelopmentmethod.com` and the matc
 
 ### Desktop application and CLI: install the package
 
-Download an installable package from the public [latest release](https://github.com/octoleo/octoshield/releases/latest). No GitHub account or source checkout is needed. Use the links below once v1.4.2 is published.
+Download an installable package from the public [latest release](https://github.com/octoleo/octoshield/releases/latest). No GitHub account or source checkout is needed. Use the links below once v1.4.3 is published.
 
-| Ubuntu / architecture | Download | Package install command for version 1.4.2 |
+| Ubuntu / architecture | Download | Package install command for version 1.4.3 |
 | --- | --- | --- |
-| Ubuntu 24.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.4.2/octoshield_1.4.2_ubuntu24.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.4.2/SHA256SUMS-ubuntu24.04) | `sudo apt install ./octoshield_1.4.2_ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.4.2/octoshield_1.4.2_ubuntu26.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.4.2/SHA256SUMS-ubuntu26.04) | `sudo apt install ./octoshield_1.4.2_ubuntu26.04_amd64.deb` |
+| Ubuntu 24.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.4.3/octoshield_1.4.3_ubuntu24.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.4.3/SHA256SUMS-ubuntu24.04) | `sudo apt install ./octoshield_1.4.3_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 / amd64 | [Package](https://github.com/octoleo/octoshield/releases/download/v1.4.3/octoshield_1.4.3_ubuntu26.04_amd64.deb) · [Checksums](https://github.com/octoleo/octoshield/releases/download/v1.4.3/SHA256SUMS-ubuntu26.04) | `sudo apt install ./octoshield_1.4.3_ubuntu26.04_amd64.deb` |
 
 Choose the package matching **both your Ubuntu release and CPU architecture**:
 
@@ -59,7 +59,7 @@ else
 fi
 ```
 
-Open **OctoShield** from GNOME or run `octoshield-gtk` as your normal desktop user. **Unlock OctoShield** opens Ubuntu’s administrator dialog. Only the fixed helper receives administrator privileges. Installation starts the background status observer. Profile selection, USB enrollment and security-event collection all require your approval.
+Open **OctoShield** from GNOME or run `octoshield-gtk` as your normal desktop user. OctoShield offers Ubuntu’s administrator dialog once at launch. Cancel to stay locked and choose **Unlock OctoShield** when ready. Only the fixed helper receives administrator privileges. Installation starts the background status observer. Profile selection, USB enrollment and security-event collection all require your approval.
 
 Open **About OctoShield → Application updates** for a manual release check. **Download Debian package** appears only for an exact matching newer build. **View releases** opens GitHub. If the check fails, the previous package link is cleared.
 
@@ -80,7 +80,7 @@ If you previously installed the standalone version, `/usr/local/bin/octoshield` 
 For CLI-only use, install from the public release checkout. With Git available:
 
 ```bash
-git clone --branch v1.4.2 --depth 1 https://github.com/octoleo/octoshield.git
+git clone --branch v1.4.3 --depth 1 https://github.com/octoleo/octoshield.git
 cd octoshield
 bash src/octoshield install
 ```
@@ -155,11 +155,11 @@ UFW matches the subnet and interface. Another network can reuse both before clea
 
 For a failed change, open **Firewall → Firewall recovery**. Review the available actions before applying a saved profile, accepting external changes or restoring the original firewall. The pending permission requires separate approval. See [firewall recovery](docs/recovery.md#recover-a-failed-firewall-change).
 
-Use Ubuntu’s network settings to join, rename, reconnect or remove a network. In **Settings → Profiles**, review automatic connection, local discovery and the private Wi-Fi address. The **Network privacy** action opens the affected setting, including for offline networks. A new or renamed connection alone requires no review.
+Use Ubuntu’s network settings to join, rename, reconnect or remove a network. In **Settings → Profiles**, review automatic connection, local discovery and the private Wi-Fi address. On the dashboard, each protection’s **⋮** menu gives you shortcuts, a status refresh and optional details. **Review privacy** opens the affected setting, including for offline networks. A new or renamed connection alone requires no review.
 
-Apply the profile setting or keep a supported current value as an exception for that network. In `connections save`, use `restore` or `accept` respectively. The `keep` argument leaves the field untouched. See [reviewing external changes](docs/recovery.md#network-profiles).
+Choose **Use profile** to apply the profile setting or **Approve & remember** to keep a supported value for this connection in the assigned profile. This choice leaves firewall access unchanged. In `connections save`, use `restore` or `accept` respectively. The `keep` argument leaves the field untouched. See [reviewing external changes](docs/recovery.md#network-profiles).
 
-Saving never interrupts the link. Automatic connection needs no reconnect. A pending address change takes effect after reconnection. Network privacy checks the active connection and its resolver separately. If verification fails, the page shows which check failed.
+Saving never interrupts the link. Automatic connection needs no reconnect. A pending address change takes effect after reconnection. Network privacy checks the active connection and its resolver separately. If Ubuntu restricts discovery further, **Advanced** explains the difference. If it allows more than requested or the check cannot finish, use **Check again**. **Reconnect** appears when saved settings need a new connection.
 
 **Dashboard → Sharing services** shows expected and observed service states. After resolving a difference, choose **Recheck this service**. The terminal equivalent is `sudo octoshield diagnostics show services`.
 
@@ -267,7 +267,7 @@ CLI USB approval expires sudo's cached authentication timestamp. The GUI unlocks
 
 ## Security notifications
 
-The optional collector counts new UFW blocks, sudo/SSH authentication failures and USBGuard decisions. The desktop notifier reads counters without access to raw logs. A pending USB device uses the approval prompt or a fallback notification. Counting a USB event sends no second prompt.
+The optional collector counts new UFW blocks, sudo/SSH authentication failures and USBGuard decisions. The desktop notifier reads counters without access to raw logs. Opening the app leaves the running notifier alone. A verified loss of monitoring triggers one alert until recovery. A pending USB device uses the approval prompt or a fallback notification. Counting a USB event sends no second prompt.
 
 Desktop notifications are optional for the standalone CLI. On a GNOME system, install `libnotify-bin` if `notify-send` is missing, then enable notifications for your user. The `.deb` includes it as a runtime dependency. The collector itself does not require desktop libraries.
 
