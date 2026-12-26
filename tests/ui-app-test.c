@@ -124,7 +124,7 @@ static int refresh_session_fixture(gboolean privacy)
         gint64 id = json_object_get_int_member(request, "id");
         JsonArray *args = array_member(request, "args");
         if (args != NULL && json_array_get_length(args) == 1 && g_str_equal(json_array_get_string_element(args, 0), "inspect")) {
-            gboolean success = id == 1;
+            gboolean success = privacy || id == 1;
             if (!success) fixture_text_event("log", id, "Inspection failed on private-network");
             printf("{\"type\":\"done\",\"request\":%" G_GINT64_FORMAT ",\"success\":%s,\"change_started\":false}\n", id, success ? "true" : "false");
             printf("{\"type\":\"finished\",\"request\":%" G_GINT64_FORMAT ",\"exit_code\":%d}\n", id, success ? 0 : 1);
@@ -147,6 +147,7 @@ static int refresh_session_fixture(gboolean privacy)
             if (json_array_get_length(args) == 2) {
                 fixture_text_event("data", id, "{\"kind\":\"connections\",\"incomplete\":true,\"next_cursor\":\"" OFFLINE_UUID "\","
                     "\"connections\":[{\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"Wired\",\"active\":true,"
+                    "\"token\":\"" OFFLINE_TOKEN "\",\"autoconnect\":\"yes\","
                     "\"runtime\":{\"state\":\"unknown\",\"summary\":\"Resolver unavailable\"}}]}");
             } else if (saved && ++saved_reads >= 4) {
                 fixture_text_event("data", id, "{\"kind\":\"connections\",\"cursor\":\"" OFFLINE_UUID "\","
@@ -2473,7 +2474,7 @@ static void test_privacy_review_pages(void)
     select_page(&test_app, "overview");
     /* Start a new session after the missing-selection fixture. */
     clear_private_state(&test_app);
-    open_test_session("privacy-session");
+    Session *session = open_test_session("privacy-session");
     StatusRow *network = g_ptr_array_index(test_app.status_rows, 2);
     network->issue = FALSE;
     review_status_clicked(network->review, &test_app);
@@ -2482,7 +2483,20 @@ static void test_privacy_review_pages(void)
     g_assert_cmpstr(string_member(selected_connection(&test_app), "name", NULL), ==, "Wired");
     g_assert_true(gtk_widget_get_visible(test_app.privacy_next));
     g_assert_false(gtk_widget_get_visible(GTK_WIDGET(test_app.privacy_findings)));
+    guint64 before = session->next_request;
+    g_signal_emit_by_name(test_app.privacy_recheck, "clicked");
+    g_assert_true(test_app.operation && test_app.operation->status_refresh);
+    refresh_test_drain();
+    g_assert_cmpuint(session->next_request, ==, before + 2);
+    g_assert_true(test_app.connections_loaded);
     select_page(&test_app, "overview");
+    GtkWidget *menu = GTK_WIDGET(gtk_menu_button_get_popover(network->more));
+    g_signal_emit_by_name(row_button(menu, "Edit privacy settings"), "clicked");
+    refresh_test_drain();
+    g_assert_nonnull(test_app.privacy_target);
+    g_assert_false(gtk_widget_get_sensitive(test_app.privacy_save));
+    select_page(&test_app, "overview");
+    g_assert_null(test_app.privacy_target);
     network->issue = TRUE;
     review_status_clicked(network->review, &test_app);
     refresh_test_drain();
