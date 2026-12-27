@@ -19,10 +19,19 @@ Read the [feature guide](docs/features.md) for the complete capability overview 
 
 ### Subscribe to the OctoLeo APT feed
 
-After the first VDM publication, the [OctoLeo installation page](https://get.vastdevelopmentmethod.com/assets/install.html?owner=octoleo) lists `octoshield` for Ubuntu 24.04 (`noble`) and 26.04 (`resolute`), both `amd64`. OctoVault and OctoShield share this subscription. Configure it once using the installation page or run the following from an OctoShield checkout containing the publishing workflow. The setup checks the registry key against the [fingerprint in this repository](.github/vdm-apt-fingerprint) and selects the suite for the installed OS.
+After the first VDM publication, the [OctoLeo installation page](https://get.vastdevelopmentmethod.com/assets/install.html?owner=octoleo) lists `octoshield` for Ubuntu 24.04 (`noble`) and 26.04 (`resolute`), both `amd64`. OctoVault and OctoShield share this subscription.
+
+Set up the feed once per machine. From a trusted checkout, run
+`sudo bash scripts/configure-vdm-apt.sh` to verify the [signing key fingerprint](.github/vdm-apt-fingerprint)
+and create `vdm-octoleo.sources`.
+
+If you already use the feed, skip setup. To avoid requests for the `i386` index,
+check the OctoLeo entry in `/etc/apt/sources.list.d/` and keep its suite and keyring.
+
+- In a `.sources` file, add `Architectures: amd64` above `Signed-By:` if missing.
+- In `gitea.list`, put `arch=amd64` before `signed-by=` inside the brackets on the OctoLeo line.
 
 ```bash
-sudo bash scripts/configure-vdm-apt.sh
 sudo apt update
 apt-cache policy octoshield
 sudo apt install octoshield
